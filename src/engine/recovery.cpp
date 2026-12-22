@@ -124,6 +124,7 @@ class Opening {
     if (!report.ok()) return report.status().with_context("read the log");
     next_group_ = report->next_group;
     epoch_ = std::max(epoch_, report->last_epoch);
+    files_.highest = std::max(files_.highest, report->last_number);
     opened_.report.dropped_file = report->dropped_file;
     opened_.report.dropped_at = report->dropped_at;
     opened_.report.dropped_bytes = report->dropped_bytes;

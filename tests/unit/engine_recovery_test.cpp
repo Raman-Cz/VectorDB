@@ -303,3 +303,34 @@ TEST_CASE("a graph that is damaged or missing is no reason to refuse") {
     CHECK(contents(*m.db) == before);
   }
 }
+
+TEST_CASE("a request from the log that cannot fit the state is damage") {
+  Bench b;
+  must(b.commit(CreateCall{docs_spec("second")}));
+  must(b.commit(DropCall{"second"}));
+  State state(b.shared);
+  store::Manifest manifest;
+  manifest.schemas = {*b.schema()};
+  manifest.next_collection = 3;  // 1 is "docs", 2 was dropped
+  manifest.flushed_seq = 5;
+  state.start(manifest);
+  const uint64_t docs = b.schema()->collection;
+  const auto code_of = [&](Request request) { return state.check_logged(std::move(request)).status().code(); };
+  CHECK(code_of(DeleteRows{docs, {"a"}}) == Code::kOk);  // it can be gone already, see A5
+  CHECK(code_of(DeleteRows{docs, {"a", ""}}) == Code::kDamaged);
+  CHECK(code_of(DeleteRows{docs, {std::string(kMaxIdBytes + 1, 'x')}}) == Code::kDamaged);
+  CHECK(code_of(DeleteRows{2, {"a"}}) == Code::kDamaged);
+  CHECK(code_of(DropCollection{2}) == Code::kDamaged);
+  CHECK(code_of(PutRows{2, {}}) == Code::kDamaged);
+  CHECK(code_of(PutRows{docs, {StoredRow{"a", {}, {}, bytes_of("not metadata")}}}) == Code::kDamaged);
+  store::Schema schema = *b.schema();
+  CHECK(code_of(SetSchema{schema}) == Code::kDamaged);  // the same version again
+  schema.collection = 2;                                // a number that was used
+  schema.name = "third";
+  schema.version = 6;
+  CHECK(code_of(SetSchema{schema}) == Code::kDamaged);
+  schema.collection = 3;
+  CHECK(code_of(SetSchema{schema}) == Code::kOk);
+  schema.name = "docs";  // the name of another collection
+  CHECK(code_of(SetSchema{schema}) == Code::kDamaged);
+}

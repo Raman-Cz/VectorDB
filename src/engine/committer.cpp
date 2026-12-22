@@ -76,6 +76,8 @@ void Committer::write_group(Group& group, const std::vector<Waiting*>& members, 
   if (!log_.has_unsynced()) unsynced_since_ms_ = last_write_ms_;
   Status written = log_.append(static_cast<uint32_t>(members.size()), state_.seq() + 1, time_ms, group.payload()).status();
   if (written.ok()) ++groups_since_seal_;
+  // The flush worker can fail between the write and the sync. No sync may follow then.
+  if (written.ok() && sync) written = check_health();
   if (written.ok() && sync && !VW_PLANT("engine.answers_before_sync")) written = log_.sync();
   if (!written.ok()) {
     static_cast<void>(stop_on(written));

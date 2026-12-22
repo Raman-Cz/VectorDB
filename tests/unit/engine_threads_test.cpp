@@ -224,10 +224,17 @@ TEST_CASE("a failed sync of a flush ends every caller that waits") {
     CHECK(wrong_codes == 0);
     if (!t.db->stats().read_only) continue;
     ++read_only;
-    const uint64_t operations = t.fs.operations();
+    const size_t known = t.fs.trace().size();
     CHECK_CODE(t.db->put("docs", {numbered_row("late", 1)}).status(), Code::kReadOnly);
     REQUIRE_OK(t.db->close());
-    CHECK(t.fs.operations() == operations);
+    // The flush worker may be in the middle of its new file, and it ends that file. Nobody publishes
+    // it. Nothing else happens: no sync of a log or of the folder, no rename, no delete.
+    const std::vector<std::string> trace = t.fs.trace();
+    for (size_t i = known; i < trace.size(); ++i) {
+      CAPTURE(trace[i]);
+      CHECK(trace[i].find(".seg") != std::string::npos);
+      CHECK(trace[i].find("remove") == std::string::npos);
+    }
     t.fs.power_cut();
     t.open();
   }

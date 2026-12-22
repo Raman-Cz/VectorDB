@@ -71,6 +71,11 @@ Result<Change> State::check_logged(Request request) const {
   }, request);
   const Collection* collection = find(number);
   if (collection == nullptr) return damaged("the log changes collection " + std::to_string(number) + ", which does not exist");
+  if (const auto* removed = std::get_if<DeleteRows>(&request)) {
+    for (const std::string& id : removed->ids) {
+      if (const Status legal = check_id(id); !legal.ok()) return damaged("the log deletes a row with a bad id: " + legal.message());
+    }
+  }
   // A deleted row may be missing here: the manifest holds every mark that was known when it was
   // written, also marks of requests that are only in the log.
   if (VW_PLANT("engine.replayed_delete_must_find_its_row") && std::holds_alternative<DeleteRows>(request)) {
