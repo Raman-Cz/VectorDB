@@ -33,8 +33,8 @@ struct StoredValue {
 StoredValue read_value(ByteReader& in);
 std::string_view read_key(ByteReader& in);
 
-std::optional<StoredValue> find_field(ByteSpan object, std::string_view field);
-bool equal(const StoredValue& a, const Value& b);
+// The same answers as total_order and compare for two values of type Value.
+int total_order(const StoredValue& a, const Value& b);
 std::optional<int> compare(const StoredValue& a, const Value& b);
 
 }  // namespace vw::filter

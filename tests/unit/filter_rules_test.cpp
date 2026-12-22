@@ -11,6 +11,18 @@ using namespace vw::filter;
 
 namespace {
 
+// find_rows without a time limit.
+Bitmap rows_of(const Filter& filter, uint32_t rows, const std::map<std::string, const FieldIndex*>& indexes,
+               const std::function<ByteSpan(uint32_t)>& read) {
+  FoundRows found = test::must(find_rows(filter, rows, indexes, read, [] { return false; }));
+  CHECK_FALSE(found.stopped);
+  return std::move(found.rows);
+}
+
+FieldIndex index_of(FieldType type, const std::vector<std::optional<Value>>& values) {
+  return test::must(FieldIndex::build(type, values));
+}
+
 constexpr int64_t kSmallest = std::numeric_limits<int64_t>::min();
 constexpr int64_t kLargest = std::numeric_limits<int64_t>::max();
 constexpr double kHugeFloat = std::numeric_limits<double>::max();
@@ -33,17 +45,17 @@ bool holds(const Filter& filter, const Object& object) {
   const bool expected = matches(filter, object);
   CHECK(matches_stored(filter, bytes) == expected);
   const auto read = [&](uint32_t) { return ByteSpan(bytes); };
-  CHECK(test::must(find_rows(filter, 1, {}, read)).test(0) == expected);
+  CHECK(rows_of(filter, 1, {}, read).test(0) == expected);
   for (FieldType type : {FieldType::kString, FieldType::kInt, FieldType::kFloat, FieldType::kBool}) {
     std::map<std::string, FieldIndex> indexes;
     for (const std::string& field : fields_of(filter)) {
       const auto entry = object.find(field);
       if (entry != object.end() && !accepts(type, entry->second)) continue;
-      indexes.emplace(field, FieldIndex::build(type, {entry == object.end() ? std::nullopt : std::optional(entry->second)}));
+      indexes.emplace(field, index_of(type, {entry == object.end() ? std::nullopt : std::optional(entry->second)}));
     }
     std::map<std::string, const FieldIndex*> pointers;
     for (const auto& [field, index] : indexes) pointers[field] = &index;
-    CHECK_MESSAGE(test::must(find_rows(filter, 1, pointers, read)).test(0) == expected, field_type_name(type));
+    CHECK_MESSAGE(rows_of(filter, 1, pointers, read).test(0) == expected, field_type_name(type));
   }
   return expected;
 }

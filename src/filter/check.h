@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 #include "base/status.h"
@@ -11,9 +12,8 @@
 
 namespace vw::filter {
 
-// Valid UTF-8 without surrogates or overlong forms. The text module has the same rule, but this
-// module may not use it (DESIGN.md section 2).
-bool is_utf8(std::string_view text);
+// A name for an error message, in quotes. A long name is cut after a whole character near 64 bytes.
+std::string quoted(std::string_view name);
 
 // Finite numbers, valid UTF-8 and the depth limit. `level` is the level that a list or object at
 // this place has. Adds the number of values, with all items inside, to `count`.

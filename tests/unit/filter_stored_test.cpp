@@ -12,6 +12,10 @@ using namespace vw::filter;
 
 namespace {
 
+FieldIndex index_of(FieldType type, const std::vector<std::optional<Value>>& values) {
+  return test::must(FieldIndex::build(type, values));
+}
+
 Bytes stored(const Object& object) {
   ByteWriter out;
   write_object(out, object);
@@ -165,7 +169,7 @@ TEST_CASE("metadata with a bad number or bad UTF-8 is refused at every depth") {
 TEST_CASE("a field index survives a round trip") {
   for (FieldType type : kTypes) {
     CAPTURE(field_type_name(type));
-    const FieldIndex index = FieldIndex::build(type, sample_values(type));
+    const FieldIndex index = index_of(type, sample_values(type));
     const Bytes bytes = stored(index);
     const FieldIndex back = test::must(FieldIndex::read(bytes, type, 6));
     CHECK(stored(back) == bytes);
@@ -177,12 +181,12 @@ TEST_CASE("a field index survives a round trip") {
 }
 
 TEST_CASE("a field index counts the memory of long keys") {
-  const FieldIndex index = FieldIndex::build(FieldType::kString, {{{std::string(100'000, 'x')}}});
+  const FieldIndex index = index_of(FieldType::kString, {{{std::string(100'000, 'x')}}});
   CHECK(index.memory_bytes() > 100'000);
 }
 
 TEST_CASE("a field index with another type or row count is refused") {
-  const Bytes bytes = stored(FieldIndex::build(FieldType::kInt, sample_values(FieldType::kInt)));
+  const Bytes bytes = stored(index_of(FieldType::kInt, sample_values(FieldType::kInt)));
   CHECK_CODE(FieldIndex::read(bytes, FieldType::kBool, 6).status(), Code::kDamaged);
   CHECK_CODE(FieldIndex::read(bytes, FieldType::kInt, 5).status(), Code::kDamaged);
   CHECK_CODE(FieldIndex::read(bytes, FieldType::kInt, 7).status(), Code::kDamaged);
@@ -234,16 +238,45 @@ TEST_CASE("a field index refuses wrong rows, keys and counts") {
   CHECK_FALSE(accepts_parts({.float_keys = UINT64_MAX}));    // must not reserve this much memory
 }
 
+// Reads the bytes of an index apart from the code under test and gives the value of each row.
+std::vector<std::optional<Value>> values_in(const Bytes& bytes) {
+  ByteReader in(bytes);
+  const auto type = static_cast<FieldType>(in.get<uint8_t>());
+  std::vector<std::optional<Value>> values(in.get<uint32_t>());
+  for (uint64_t left = in.get<uint64_t>(); left > 0; --left) values.at(in.get<uint32_t>()) = Value{nullptr};
+  const auto read_table = [&](const auto& read_key) {
+    std::vector<Value> keys;
+    for (uint64_t left = in.get<uint64_t>(); left > 0; --left) keys.push_back(read_key());
+    std::vector<uint32_t> ends;
+    for (size_t i = 0; i < keys.size(); ++i) ends.push_back(in.get<uint32_t>());
+    const uint64_t rows = in.get<uint64_t>();
+    for (uint64_t at = 0, key = 0; at < rows; ++at) {
+      while (at >= ends.at(key)) ++key;
+      values.at(in.get<uint32_t>()) = keys.at(key);
+    }
+  };
+  read_table([&] { return Value{std::string(in.get_string(1000))}; });
+  read_table([&] {
+    const int64_t number = in.get<int64_t>();
+    return type == FieldType::kBool ? Value{number == 1} : Value{number};
+  });
+  read_table([&] { return Value{in.get<double>()}; });
+  REQUIRE(in.ok());
+  REQUIRE(in.at_end());
+  return values;
+}
+
 TEST_CASE("a damaged field index never breaks a reader, and accepted bytes are the one stored form") {
   const uint64_t seed = test::seed_or(11);
   CAPTURE(seed);
   for (FieldType type : kTypes) {
     uint64_t accepted = 0;
-    with_damage(stored(FieldIndex::build(type, sample_values(type))), seed, 20'000, [&](const Bytes& bytes) {
+    with_damage(stored(index_of(type, sample_values(type))), seed, 20'000, [&](const Bytes& bytes) {
       const Result<FieldIndex> index = FieldIndex::read(bytes, type, 6);
       if (!index.ok()) return;
       ++accepted;
       REQUIRE(stored(index.value()) == bytes);
+      REQUIRE(stored(index_of(type, values_in(bytes))) == bytes);  // build gives the same bytes
       for (Op op : {Op::kEq, Op::kNe, Op::kLt, Op::kGte, Op::kExists}) {
         for (const auto& value : sample_values(type)) {
           if (value) static_cast<void>(index->find({op, "", {*value}, {}}));
@@ -252,4 +285,61 @@ TEST_CASE("a damaged field index never breaks a reader, and accepted bytes are t
     });
     CHECK_MESSAGE(accepted > 0, field_type_name(type));
   }
+}
+
+TEST_CASE("a float index refuses a number that build stores in another way") {
+  // One row, and one key in the table of integers or in the table of floats.
+  const auto accepts_key = [](std::optional<int64_t> integer, std::optional<double> number) {
+    ByteWriter out;
+    out.put(uint8_t{3});
+    out.put(uint32_t{1});
+    for (int zeros = 0; zeros < 3; ++zeros) out.put(uint64_t{0});  // nulls, string keys, their rows
+    const auto put_table = [&](const auto& key) {
+      out.put(uint64_t{key ? 1U : 0U});
+      if (key) out.put(*key);
+      if (key) out.put(uint32_t{1});
+      out.put(uint64_t{key ? 1U : 0U});
+      if (key) out.put(uint32_t{0});
+    };
+    put_table(integer);
+    put_table(number);
+    return FieldIndex::read(out.span(), FieldType::kFloat, 1).ok();
+  };
+  CHECK(accepts_key(std::nullopt, 0.0));
+  CHECK_FALSE(accepts_key(std::nullopt, -0.0));  // equal to 0.0
+  CHECK_FALSE(accepts_key(std::nullopt, std::numeric_limits<double>::infinity()));
+  CHECK_FALSE(accepts_key(std::nullopt, std::numeric_limits<double>::quiet_NaN()));
+  CHECK(accepts_key((1LL << 53) + 1, std::nullopt));  // no float is equal to it
+  CHECK_FALSE(accepts_key(1LL << 53, std::nullopt));
+  CHECK_FALSE(accepts_key(0, std::nullopt));
+  CHECK_FALSE(accepts_key(INT64_MIN, std::nullopt));
+}
+
+TEST_CASE("a field index is not built from values of another type") {
+  // A merge reads the values from files, so this is damage and no reason to stop the process.
+  const auto build = [](FieldType type, const Value& value) { return FieldIndex::build(type, {std::nullopt, value}).status(); };
+  CHECK(build(FieldType::kFloat, {1}).ok());
+  CHECK(build(FieldType::kInt, {nullptr}).ok());
+  CHECK_CODE(build(FieldType::kInt, {1.0}), Code::kDamaged);
+  CHECK_CODE(build(FieldType::kInt, {true}), Code::kDamaged);
+  CHECK_CODE(build(FieldType::kInt, {"1"}), Code::kDamaged);
+  CHECK_CODE(build(FieldType::kBool, {1}), Code::kDamaged);
+  CHECK_CODE(build(FieldType::kFloat, {false}), Code::kDamaged);
+  CHECK_CODE(build(FieldType::kString, {List{{"x"}}}), Code::kDamaged);
+  CHECK_CODE(build(FieldType::kString, {Object{}}), Code::kDamaged);
+}
+
+TEST_CASE("an error message holds the start of a long field name only") {
+  const std::string name = std::string(63, 'k') + "\u5317" + std::string(100'000, 'x');  // byte 64 is inside a character
+  const std::string shown = "'" + std::string(63, 'k') + "...'";
+  const Status in_row = check_metadata({{name, {std::numeric_limits<double>::infinity()}}});
+  CHECK_CODE(in_row, Code::kInvalidArgument);
+  CHECK(in_row.message().find(shown) != std::string::npos);
+  CHECK(in_row.message().size() < 300);
+  const Status in_search = find_rows({Op::kExists, "a", {}, {}}, 1, {{name, nullptr}}, [](uint32_t) { return ByteSpan(); },
+                                     [] { return false; }).status();
+  CHECK(in_search.message().find(shown) != std::string::npos);
+  CHECK(in_search.message().size() < 300);
+  const Status short_name = check_metadata({{std::string(64, 'k'), {std::numeric_limits<double>::infinity()}}});
+  CHECK(short_name.message().find("'" + std::string(64, 'k') + "'") != std::string::npos);
 }

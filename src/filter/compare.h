@@ -1,5 +1,6 @@
-// Comparison rules for single values, shared by Value and by values in stored bytes.
-// Promise: numbers compare by exact value, never after rounding.
+// Comparison rules, shared by Value and by values in stored bytes.
+// Promise: numbers compare by exact value, never after rounding. total_order gives 0 exactly for
+// the pairs that equal() calls equal.
 // Design: docs/API.md section 6.
 #pragma once
 
@@ -11,6 +12,7 @@
 #include <variant>
 
 #include "base/plant.h"
+#include "filter/filter.h"
 
 namespace vw::filter {
 
@@ -51,6 +53,38 @@ bool equal_single(const A& a, const B& b) {
     return a == b;
   } else {
     return order_of(a, b) == 0;
+  }
+}
+
+// Users see an order only between two numbers or two strings. This wider one is for sorting and for
+// binary search: null, false, true, numbers, strings, lists, objects. Lists and objects compare
+// item by item, objects also by their keys.
+int total_order(const Value& a, const Value& b);
+
+// The place of a kind in this order. Value and StoredValue list their kinds in the same sequence.
+template <class Variant>
+int kind_order(const Variant& data) {
+  const int index = static_cast<int>(data.index());
+  return index < 3 ? index : index - 1;  // 2 and 3 are integers and floats: one kind
+}
+
+// The order of two single values of one kind.
+template <class A, class B>
+int total_order_single(const A& a, const B& b) {
+  if constexpr (std::is_same_v<A, bool> && std::is_same_v<B, bool>) {
+    return static_cast<int>(a) - static_cast<int>(b);
+  } else {
+    return order_of(a, b).value_or(0);  // two nulls have no order_of, and they are equal
+  }
+}
+
+// If `op` is lt, lte, gt or gte: does it hold for this order between the row and the wanted value?
+inline bool order_holds(Op op, int order) {
+  switch (op) {
+    case Op::kLt: return order < 0;
+    case Op::kLte: return order <= 0;
+    case Op::kGt: return order > 0;
+    default: return order >= 0;
   }
 }
 

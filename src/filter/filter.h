@@ -62,9 +62,11 @@ Status check_filter(const Filter& filter);
 std::vector<std::string> fields_of(const Filter& filter);
 
 // The plain check. It is the definition that every faster path is compared with.
+// It is slow on purpose: an `in` compares with each of its values. For many rows use find_rows.
 // Here and below, the filter must have passed check_filter. Another filter stops the process.
 bool matches(const Filter& filter, const Object& metadata);
-// The same answer straight from stored bytes, without building the whole object.
+// The same answer straight from stored bytes, without building the whole object. It prepares the
+// filter for this one row. For many rows use find_rows, also if no field has an index.
 // `metadata` must have passed read_object once.
 bool matches_stored(const Filter& filter, ByteSpan metadata);
 
@@ -73,17 +75,24 @@ const char* field_type_name(FieldType type);
 // A declared field accepts its own type and null. kFloat also accepts an integer.
 bool accepts(FieldType type, const Value& value);
 
+class StopCheck;  // stop_check.h
+
 // Finds the rows of a sealed segment for one declared field.
+//
+// Limit: read() checks that the bytes are a possible index, not that they fit the metadata of the
+// segment. Somebody who can write a file with correct checksums can store an index that gives other
+// rows than matches(). The check command of the engine builds the index again and compares.
 class FieldIndex {
  public:
-  // values[row] is empty if the row lacks the field. Each value must pass accepts(); another value
-  // stops the process. So check values that come from a user or a file before this call.
-  static FieldIndex build(FieldType type, const std::vector<std::optional<Value>>& values);
+  // values[row] is empty if the row lacks the field. kDamaged: a value does not pass accepts().
+  static Result<FieldIndex> build(FieldType type, const std::vector<std::optional<Value>>& values);
   void write(ByteWriter& out) const;
   static Result<FieldIndex> read(ByteSpan bytes, FieldType type, uint32_t row_count);
   // For every op with a field. The answer equals matches() on each row. The field name of the
   // filter is not looked at.
   Bitmap find(const Filter& filter) const;
+  // After a stop the rows are not complete and must not be used.
+  Bitmap find(const Filter& filter, StopCheck& stop) const;
   uint64_t memory_bytes() const;
   FieldType type() const { return type_; }
   uint32_t row_count() const { return row_count_; }
@@ -113,11 +122,19 @@ class FieldIndex {
   Bitmap null_;                 // the field exists and is null
 };
 
+struct FoundRows {
+  Bitmap rows;           // after a stop: only rows whose answer is known to be true
+  bool stopped = false;  // some rows were not checked
+};
 // Rows of a segment that pass the filter. Declared fields use `indexes`; for the rest,
 // `stored_metadata(row)` gives the stored object. Both ways may be mixed in one filter.
 // kInvalidArgument: an index is null or was made for another number of rows.
-Result<Bitmap> find_rows(const Filter& filter, uint32_t row_count,
-                         const std::map<std::string, const FieldIndex*>& indexes,
-                         const std::function<ByteSpan(uint32_t)>& stored_metadata);
+//
+// `should_stop` is asked at the start and then after far less than 10 ms of work, also inside one
+// large row. After the first true it is not asked again, and the search ends.
+Result<FoundRows> find_rows(const Filter& filter, uint32_t row_count,
+                            const std::map<std::string, const FieldIndex*>& indexes,
+                            const std::function<ByteSpan(uint32_t)>& stored_metadata,
+                            const std::function<bool()>& should_stop);
 
 }  // namespace vw::filter

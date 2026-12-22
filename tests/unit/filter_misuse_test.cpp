@@ -37,26 +37,19 @@ TEST_CASE("a filter that skipped check_filter stops the process instead of readi
   const Filter no_value = {Op::kEq, "a", {}, {}};
   const Filter empty_not = {Op::kNot, "", {}, {}};
   const auto read = [](uint32_t) { return ByteSpan(); };
+  const auto go_on = [] { return false; };
   CHECK_FALSE(stops([&] { static_cast<void>(matches(good, object)); }));
   CHECK(stops([&] { static_cast<void>(matches(no_value, object)); }));
   CHECK(stops([&] { static_cast<void>(matches(empty_not, object)); }));
   CHECK(stops([&] { static_cast<void>(matches_stored(no_value, {})); }));
-  CHECK(stops([&] { static_cast<void>(find_rows(empty_not, 1, {}, read)); }));
-}
-
-TEST_CASE("a field index is not built from values of another type") {
-  const auto build = [](FieldType type, Value value) {
-    return stops([&] { static_cast<void>(FieldIndex::build(type, {value})); });
-  };
-  CHECK_FALSE(build(FieldType::kFloat, {1}));
-  CHECK_FALSE(build(FieldType::kInt, {nullptr}));
-  CHECK(build(FieldType::kInt, {1.0}));
-  CHECK(build(FieldType::kString, {List{{"x"}}}));
-  CHECK(build(FieldType::kInt, {true}));
+  CHECK(stops([&] { static_cast<void>(find_rows(empty_not, 1, {}, read, go_on)); }));
+  CHECK_FALSE(stops([&] { static_cast<void>(find_rows(good, 0, {}, read, go_on)); }));
+  CHECK(stops([&] { static_cast<void>(find_rows(good, 0, {}, nullptr, go_on)); }));
+  CHECK(stops([&] { static_cast<void>(find_rows(good, 0, {}, read, nullptr)); }));
 }
 
 TEST_CASE("a field index does not answer a group") {
-  const FieldIndex index = FieldIndex::build(FieldType::kInt, {{{1}}});
+  const FieldIndex index = test::must(FieldIndex::build(FieldType::kInt, {{{1}}}));
   const Filter rule = {Op::kEq, "a", {{1}}, {}};
   CHECK_FALSE(stops([&] { static_cast<void>(index.find(rule)); }));
   CHECK(stops([&] { static_cast<void>(index.find({Op::kAnd, "", {}, {rule}})); }));

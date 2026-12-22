@@ -1,9 +1,8 @@
 #include "filter/stored_value.h"
 
-#include <algorithm>
 #include <cmath>
 
-#include "filter/check.h"
+#include "base/utf8.h"
 #include "filter/compare.h"
 
 namespace vw::filter {
@@ -64,7 +63,7 @@ ByteSpan read_content(ByteReader& in) { return in.get_bytes(in.get<uint32_t>());
 // Turns a stored value into a Value and checks everything that write_object guarantees.
 Status copy_checked(const StoredValue& stored, uint32_t level, Value& out) {
   if (const auto* text = std::get_if<std::string_view>(&stored.data)) {
-    if (!is_utf8(*text)) return damaged("metadata: a string is not valid UTF-8");
+    if (!valid_utf8(*text)) return damaged("metadata: a string is not valid UTF-8");
     out.data = std::string(*text);
   } else if (const auto* number = std::get_if<double>(&stored.data)) {
     if (!std::isfinite(*number)) return damaged("metadata: a number is not finite");
@@ -98,7 +97,7 @@ Status read_entries(ByteSpan bytes, uint32_t level, Object& out) {
     const std::string_view key = read_key(in);
     const StoredValue stored = read_value(in);
     if (!in.ok()) return damaged("metadata: bad entry");
-    if (!is_utf8(key)) return damaged("metadata: a key is not valid UTF-8");
+    if (!valid_utf8(key)) return damaged("metadata: a key is not valid UTF-8");
     if (!out.empty() && key <= std::prev(out.end())->first) return damaged("metadata: keys are not in order");
     VW_TRY(copy_checked(stored, level + 1, out.emplace_hint(out.end(), key, Value{})->second));
   }
@@ -106,30 +105,6 @@ Status read_entries(ByteSpan bytes, uint32_t level, Object& out) {
 }
 
 }  // namespace
-
-bool is_utf8(std::string_view text) {
-  for (size_t at = 0; at < text.size();) {
-    const auto first = static_cast<uint8_t>(text[at]);
-    if (first < 0x80) {
-      ++at;
-      continue;
-    }
-    if (first < 0xC2 || first > 0xF4) return false;
-    const size_t size = first < 0xE0 ? 2 : first < 0xF0 ? 3 : 4;
-    if (size > text.size() - at) return false;
-    // The second byte has a smaller range after four first bytes. This excludes overlong forms,
-    // surrogates and numbers above U+10FFFF.
-    const auto second = static_cast<uint8_t>(text[at + 1]);
-    const uint8_t low = first == 0xE0 ? 0xA0 : first == 0xF0 ? 0x90 : 0x80;
-    const uint8_t high = first == 0xED ? 0x9F : first == 0xF4 ? 0x8F : 0xBF;
-    if (second < low || second > high) return false;
-    for (size_t i = 2; i < size; ++i) {
-      if ((static_cast<uint8_t>(text[at + i]) & 0xC0) != 0x80) return false;
-    }
-    at += size;
-  }
-  return true;
-}
 
 void write_object(ByteWriter& out, const Object& object) { write_entries(out, object); }
 
@@ -157,40 +132,31 @@ StoredValue read_value(ByteReader& in) {
   return {};
 }
 
-std::optional<StoredValue> find_field(ByteSpan object, std::string_view field) {
-  ByteReader in(object);
-  while (!in.at_end() && in.ok()) {
-    const std::string_view key = read_key(in);
-    const StoredValue value = read_value(in);
-    if (!in.ok() || key > field) return std::nullopt;  // keys are sorted, so the field is missing
-    if (key == field) return value;
-  }
-  return std::nullopt;
-}
-
-bool equal(const StoredValue& a, const Value& b) {
+int total_order(const StoredValue& a, const Value& b) {
+  if (const int kinds = kind_order(a.data) - kind_order(b.data); kinds != 0) return kinds;
   if (const auto* stored = std::get_if<StoredList>(&a.data)) {
-    const auto* list = std::get_if<List>(&b.data);
-    if (list == nullptr) return false;
     ByteReader in(stored->bytes);
-    const bool same = std::all_of(list->begin(), list->end(), [&](const Value& item) {
+    for (const Value& item : std::get<List>(b.data)) {
+      if (in.at_end()) return -1;
       const StoredValue next = read_value(in);
-      return in.ok() && equal(next, item);
-    });
-    return same && in.at_end();
+      if (!in.ok()) return -1;
+      if (const int items = total_order(next, item); items != 0) return items;
+    }
+    return in.at_end() ? 0 : 1;
   }
   if (const auto* stored = std::get_if<StoredObject>(&a.data)) {
-    const auto* object = std::get_if<Object>(&b.data);
-    if (object == nullptr) return false;
     ByteReader in(stored->bytes);
-    const bool same = std::all_of(object->begin(), object->end(), [&](const auto& entry) {
+    for (const auto& [wanted_key, item] : std::get<Object>(b.data)) {
+      if (in.at_end()) return -1;
       const std::string_view key = read_key(in);
       const StoredValue next = read_value(in);
-      return in.ok() && key == entry.first && equal(next, entry.second);
-    });
-    return same && in.at_end();
+      if (!in.ok()) return -1;
+      if (const int keys = key.compare(wanted_key); keys != 0) return keys;
+      if (const int values = total_order(next, item); values != 0) return values;
+    }
+    return in.at_end() ? 0 : 1;
   }
-  return std::visit([](const auto& x, const auto& y) { return equal_single(x, y); }, a.data, b.data);
+  return std::visit([](const auto& x, const auto& y) { return total_order_single(x, y); }, a.data, b.data);
 }
 
 std::optional<int> compare(const StoredValue& a, const Value& b) {

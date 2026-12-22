@@ -3,12 +3,16 @@
 
 #include "base/check.h"
 #include "base/plant.h"
-#include "filter/check.h"
+#include "base/utf8.h"
 #include "filter/compare.h"
 #include "filter/filter.h"
+#include "filter/prepared.h"
 
 namespace vw::filter {
 namespace {
+
+// Two binary searches over the keys.
+constexpr uint64_t kStepsPerLookup = 256;
 
 // The float that equals the integer, if there is one. 2^53 + 1 has none.
 std::optional<double> as_exact_float(int64_t number) {
@@ -25,7 +29,7 @@ void read_key(ByteReader& in, int64_t& key) { key = in.get<int64_t>(); }
 void read_key(ByteReader& in, double& key) { key = in.get<double>(); }
 
 // build() makes only such keys. -0.0 is stored as 0.0.
-bool is_possible(FieldType type, const std::string& key) { return type == FieldType::kString && is_utf8(key); }
+bool is_possible(FieldType type, const std::string& key) { return type == FieldType::kString && valid_utf8(key); }
 bool is_possible(FieldType type, double key) {
   return type == FieldType::kFloat && std::isfinite(key) && !(key == 0 && std::signbit(key));
 }
@@ -74,7 +78,7 @@ void FieldIndex::fill(Table<Key>& table, std::vector<Entry>& entries) {
   }
 }
 
-FieldIndex FieldIndex::build(FieldType type, const std::vector<std::optional<Value>>& values) {
+Result<FieldIndex> FieldIndex::build(FieldType type, const std::vector<std::optional<Value>>& values) {
   FieldIndex index;
   index.type_ = type;
   index.row_count_ = static_cast<uint32_t>(values.size());
@@ -86,7 +90,9 @@ FieldIndex FieldIndex::build(FieldType type, const std::vector<std::optional<Val
   const bool ignore_null = VW_PLANT("filter.index_ignores_null");
   for (uint32_t row = 0; row < index.row_count_; ++row) {
     if (!values[row]) continue;
-    VW_CHECK(accepts(type, *values[row]));
+    if (!accepts(type, *values[row])) {
+      return damaged("field index: row " + std::to_string(row) + " has a value that is not of type " + field_type_name(type));
+    }
     const auto& data = values[row]->data;
     if (std::holds_alternative<std::nullptr_t>(data)) {
       if (!ignore_null) index.null_.set(row);
@@ -233,11 +239,23 @@ void FieldIndex::add_matches(Op op, const Value& wanted, Bitmap& out) const {
 }
 
 Bitmap FieldIndex::find(const Filter& filter) const {
+  const std::function<bool()> never = [] { return false; };
+  StopCheck stop(never);
+  return find(filter, stop);
+}
+
+Bitmap FieldIndex::find(const Filter& filter, StopCheck& stop) const {
   VW_CHECK(filter.children.empty());  // only a rule for a field
-  if (filter.op == Op::kExists) return present_;
   Bitmap out(row_count_);
+  if (stop.ask()) return out;
+  if (filter.op == Op::kExists) return present_;
   if (filter.op == Op::kContains) return out;  // a declared field never holds a list
-  for (const Value& wanted : filter.values) add_matches(filter.op, wanted, out);
+  // Each distinct value once: then no row is added twice, and the rows are at most row_count_.
+  for (const Value* wanted : distinct_values(filter, stop)) {
+    const auto* text = std::get_if<std::string>(&wanted->data);
+    if (stop.spend(kStepsPerLookup * (1 + (text == nullptr ? 0 : text->size() / 16)))) return out;
+    add_matches(filter.op, *wanted, out);
+  }
   if (filter.op == Op::kNe) out.flip();  // also true for rows that lack the field
   return out;
 }
