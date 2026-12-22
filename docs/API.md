@@ -218,7 +218,8 @@ Answer
 | Text of one row | 4 MiB |
 | `k` | 1 to 1,000 |
 | `effort` | 10 to 4,096 |
-| Ids in one `get`, rows in one page of `list` | 1 to 10,000 |
+| Ids in one `get` | 10,000 |
+| Rows in one page of `list` | 1 to 10,000 |
 | Filter | depth 16, 1,024 parts, 10,000 values in all |
 | Collections | 1,000 |
 

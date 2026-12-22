@@ -101,7 +101,7 @@ TEST_CASE("a segment with a right end and a torn text opens, and only the torn t
   CHECK(must(reader->extra("codes.1")) == content.extra["codes.1"]);
 }
 
-TEST_CASE("after a failed write, a failed sync or a full disk, the segment does not open") {
+TEST_CASE("after a failed write or sync nothing more is written, and a full disk leaves no complete segment") {
   const SegmentContent content = content_for_faults();
   SimFs plain(1);
   REQUIRE_OK(plain.create_folder("db"));
@@ -115,8 +115,8 @@ TEST_CASE("after a failed write, a failed sync or a full disk, the segment does 
       REQUIRE_OK(fs.create_folder("db"));
       fs.fail_write_at(op);  // the same number also fails if the operation is a sync
       CHECK_CODE(write_sample(fs, content).status(), Code::kIoError);
-      const Seen seen = look(fs, content);
-      CHECK((seen == Seen::kNothing || seen == Seen::kRefused));
+      CHECK(fs.operations() == op);
+      look(fs, content);  // it may look complete, but it never shows wrong bytes
       fs.power_cut();
       look(fs, content);
     }

@@ -123,7 +123,6 @@ void check_id(const std::string& id, Codes& codes) {
 }
 
 void check_get(const std::vector<std::string>& ids, Codes& codes) {
-  if (ids.empty()) codes.insert(Code::kInvalidArgument);
   if (ids.size() > kIdsPerGet) codes.insert(Code::kTooLarge);
   for (const std::string& id : ids) check_id(id, codes);
 }
