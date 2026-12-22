@@ -1,11 +1,14 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <string>
 
 #include "base/check.h"
+#include "base/checksum.h"
 #include "index/byte_arrays.h"
 #include "index/code_math.h"
 #include "index/index.h"
+#include "index/kernels.h"
 
 namespace vw::index {
 namespace {
@@ -41,8 +44,7 @@ std::vector<float> mean_of(const VectorSet& vectors, ThreadPool& pool) {
 
 // How far |x|^2 of a unit vector is from 1. The float numbers of a unit vector are rounded.
 double unit_error_of(const float* row, uint32_t dim) {
-  double squares = 0;
-  for (uint32_t i = 0; i < dim; ++i) squares += static_cast<double>(row[i]) * static_cast<double>(row[i]);
+  const double squares = sum_of_squares(row, dim);
   return std::abs(squares - 1) + 1e-11 * squares;  // the second part is for the rounding of this sum
 }
 
@@ -127,6 +129,17 @@ Result<CodeSet> CodeSet::read(ByteSpan bytes, uint32_t count, uint32_t dim, Metr
     return damaged("codes: a mean, scale, error or length is outside its range");
   }
   return set;
+}
+
+uint32_t CodeSet::checksum() const {
+  uint32_t sum = 0;
+  const auto add = [&sum](const auto& list) {
+    sum = crc32c({reinterpret_cast<const uint8_t*>(list.data()), list.size() * sizeof(list[0])}, sum);
+  };
+  add(std::array{unit_error});
+  for (const std::vector<float>* list : {&mean, &scales, &errors, &lengths}) add(*list);
+  add(codes);
+  return sum;
 }
 
 uint64_t CodeSet::memory_bytes() const {
