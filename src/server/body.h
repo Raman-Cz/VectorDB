@@ -19,7 +19,7 @@ namespace vw::server {
 using service::kMaxBody;
 
 // Counts the bytes of all bodies that the server holds now. To read one body into rows takes up to
-// five times its size, so without this limit 64 clients could use 20 GiB.
+// five times its size, so without this limit 128 clients could use 40 GiB.
 class BodyMemory {
  public:
   static constexpr uint64_t kLimit = 4 * kMaxBody;
