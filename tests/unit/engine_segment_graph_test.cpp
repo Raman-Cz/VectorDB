@@ -10,6 +10,11 @@ using namespace vw::test;
 
 namespace {
 
+#if defined(VW_TEST_HOOKS)
+constexpr uint64_t kOnce = 1;
+#else
+constexpr uint64_t kOnce = 0;  // a release build counts no probes
+#endif
 constexpr uint32_t kDim = 8;
 constexpr uint32_t kFar = 700;  // rows of the small group, far away from the others
 
@@ -143,7 +148,7 @@ TEST_CASE("a graph that passes its work limit or finds too few rows is replaced 
   // The walk starts in the large group, where no row is allowed.
   hooks::reset_probes();
   VectorAnswer answer = must(segment->search_vector(question(near_group, 5, 10), far));
-  CHECK(hooks::probe_count("engine.graph_gave_up") == 1);
+  CHECK(hooks::probe_count("engine.graph_gave_up") == kOnce);
   CHECK_FALSE(answer.used_graph);
   CHECK(answer.hits.size() == 5);
   CHECK(same_hits(answer, must(world.plain->search_vector(question(near_group, 5, 10), far))));
@@ -158,7 +163,7 @@ TEST_CASE("a graph that passes its work limit or finds too few rows is replaced 
   CHECK(broken->graph_trusted(1));
   const Bitmap all(segment->row_count(), true);
   answer = must(broken->search_vector(question(near_group, 10, 10), all));
-  CHECK(hooks::probe_count("engine.graph_found_too_few") == 1);
+  CHECK(hooks::probe_count("engine.graph_found_too_few") == kOnce);
   CHECK_FALSE(answer.used_graph);
   CHECK(same_hits(answer, must(world.plain->search_vector(question(near_group, 10, 10), all))));
 }
