@@ -20,9 +20,6 @@ namespace vw::test {
 
 inline uint64_t heap_in_use() {
 #if !defined(VW_NO_HEAP_NUMBERS) && defined(__APPLE__)
-  // Gives free blocks back first. Otherwise the allocator uses a large freed block again as a whole,
-  // and a small object seems to take all of it.
-  malloc_zone_pressure_relief(nullptr, 0);
   malloc_statistics_t numbers{};
   malloc_zone_statistics(nullptr, &numbers);
   return numbers.size_in_use;
