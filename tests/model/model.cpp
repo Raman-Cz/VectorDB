@@ -92,6 +92,7 @@ WriteAnswer Model::put(const std::string& name, const std::vector<Row>& rows) {
   WriteAnswer answer;
   const auto it = collections.find(name);
   if (it == collections.end()) {
+    check_rows({}, rows, answer.errors);
     answer.errors.insert(Code::kNotFound);
     return answer;
   }
@@ -111,6 +112,7 @@ WriteAnswer Model::set(const std::string& name, const std::vector<RowChange>& ch
   WriteAnswer answer;
   const auto it = collections.find(name);
   if (it == collections.end()) {
+    check_changes({}, changes, answer.errors);
     answer.errors.insert(Code::kNotFound);
     return answer;
   }
@@ -140,7 +142,6 @@ WriteAnswer Model::remove(const std::string& name, const std::vector<std::string
   const auto it = collections.find(name);
   if (it == collections.end()) {
     answer.errors.insert(Code::kNotFound);
-    return answer;
   }
   for (const std::string& id : ids) check_id(id, answer.errors);
   if (ids.size() > kRowsPerRequest) answer.errors.insert(Code::kTooLarge);

@@ -97,7 +97,8 @@ class SearchComparison {
     if (!stopped && !got_.exact && got_.method == Method::kScan) return "a complete scan says exact: false";
     if (got_.exact && got_.method != Method::kScan) return "a graph search says exact: true";
     const auto wrong = [&](uint64_t want, uint64_t got) { return stopped ? got > want : got != want; };
-    if (wrong(want_.expected, got_.expected)) {
+    // After a stop it is an upper limit, so nobody reads "all rows are here" from the numbers.
+    if (stopped ? got_.expected < want_.expected || got_.expected > request_.k : got_.expected != want_.expected) {
       return "expected is " + std::to_string(got_.expected) + ", not " + std::to_string(want_.expected);
     }
     if (wrong(want_.expected, got_.hits.size())) {

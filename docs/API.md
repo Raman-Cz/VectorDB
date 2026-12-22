@@ -115,7 +115,7 @@ Answer: `{"rows": [{"id": "a", "...": "..."}], "missing": ["zz"], "seq": 914}`
 Answer: `{"rows": [], "next": "k", "total": 1200, "seq": 914}`
 
 - Rows come in id order (by bytes). `after` is the last id of the page before. `next` is null if no more row matches.
-- `get` gives one answer for each id of the request, also if an id is repeated.
+- `get` gives one answer for each id of the request, also if an id is repeated. An id that no row can have is an error.
 - A row that exists during the whole listing appears exactly once, also when merges run.
 
 ## 5. Searching
@@ -144,7 +144,7 @@ Answer
 | Field | Meaning |
 |---|---|
 | `score` | Higher is better, always. `cosine`: -1 to 1. `dot`: the product. `l2`: minus the distance. Text: BM25. Hybrid: the fused rank score |
-| `expected` | `min(k, rows that could match)`. Vector: rows that pass the filter and have this vector. Text: rows that pass the filter and hold a search word. Hybrid: rows in either group |
+| `expected` | `min(k, rows that could match)`. Vector: rows that pass the filter and have this vector. Text: rows that pass the filter and hold a search word. Hybrid: rows in either group. If `stopped_early` is true, it is an upper limit |
 | `exact` | True: every matching row was compared, up to float rounding, and no time limit stopped it. False: a graph was used or the search stopped early, so a better row may exist |
 | `stopped_early` | The time limit ended the search |
 | `rows_without_vector` | Rows that pass the filter but have no value in this vector field. This search cannot find them |
