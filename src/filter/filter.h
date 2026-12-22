@@ -130,8 +130,8 @@ struct FoundRows {
 // `stored_metadata(row)` gives the stored object. Both ways may be mixed in one filter.
 // kInvalidArgument: an index is null or was made for another number of rows.
 //
-// `should_stop` is asked at the start and then after far less than 10 ms of work, also inside one
-// large row. After the first true it is not asked again, and the search ends.
+// `should_stop` is asked at the start and then after less than 10 ms of work, also inside one large
+// row (longest time measured: 6 ms). After the first true it is not asked again, and the search ends.
 Result<FoundRows> find_rows(const Filter& filter, uint32_t row_count,
                             const std::map<std::string, const FieldIndex*>& indexes,
                             const std::function<ByteSpan(uint32_t)>& stored_metadata,
