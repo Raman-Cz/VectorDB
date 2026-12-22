@@ -95,6 +95,7 @@ TEST_CASE("a power cut or a failed sync while threads write, merge and purge") {
     must(t.db->put("docs", {secret_row(), numbered_row("other", 1)}));
     must(t.db->flush());
     const uint64_t deleted = must(t.db->remove("docs", {"secretid"})).seq;
+    if (seed % 4 < 2) CHECK(purged(t, must(t.db->purge())));  // so that the fault follows a complete purge
     const uint64_t at = t.fs.operations() + 20 + seed * 37;
     if (seed % 2 == 0) {
       t.fs.crash_at(at);
@@ -119,7 +120,7 @@ TEST_CASE("a power cut or a failed sync while threads write, merge and purge") {
       }
       done = true;
     });
-    uint64_t seen = 0;
+    uint64_t seen = t.db->stats().purged_seq;
     threads.emplace_back([&] {
       while (!done && t.db->purge().ok()) {
         static_cast<void>(t.db->merge());
@@ -144,7 +145,7 @@ TEST_CASE("a power cut or a failed sync while threads write, merge and purge") {
     CHECK(purged(t, must(t.db->purge())));
     check_gone(t.fs);
   }
-  CHECK(purges > 3);
+  CHECK(purges >= 8);
 }
 
 TEST_CASE("a close during merges and purges ends them") {

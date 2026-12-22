@@ -256,6 +256,36 @@ TEST_CASE("a graph reserves memory before it starts, and its share goes back wit
   CHECK(memory > without);
 }
 
+TEST_CASE("a full disk stops a graph, and it is built when there is space again") {
+  constexpr uint64_t kWholeDisk = uint64_t{1} << 40;
+  int failed = 0;
+  int worked = 0;
+  for (uint64_t extra = 0; extra < 60 * 1024; extra += 1024) {
+    for (uint64_t seed = 1; seed <= 4; ++seed) {
+      CAPTURE(extra);
+      CAPTURE(seed);
+      DocsMachine m(seed, with_graphs());
+      put_large(m);
+      uint64_t used = 0;
+      for (const auto& [name, bytes] : m.disk()) used += bytes.size();
+      m.fs.set_capacity(used + extra);
+      Status status = m.db->run_step(Step::kMergeBuild);
+      if (status.ok()) status = m.db->run_step(Step::kMergePublish);
+      ++(status.ok() ? worked : failed);
+      if (!status.ok()) CHECK_CODE(status, Code::kResourceExhausted);
+      m.fs.set_capacity(kWholeDisk);
+      REQUIRE_FALSE(m.db->stats().read_only);
+      CHECK(job_once(m) == !status.ok());
+      CHECK(graphs(m) == 1);
+      must(m.db->put("docs", {numbered_row("last", 1)}));
+      must(m.db->flush());  // it also deletes files that the full disk has kept
+      History::check_files(m);
+    }
+  }
+  CHECK(failed > 10);
+  CHECK(worked > 10);
+}
+
 TEST_CASE("a stopped build of a graph writes nothing") {
   Bench bench(with_graphs());
   must(bench.commit(bench.put(many_rows(kRows))));

@@ -64,6 +64,33 @@ std::vector<Action> purge_actions() {
           put_action("g", 7, kOs)};
 }
 
+// Graphs of three segments, next to rewrites, deletes, a dropped field and a dropped collection.
+std::vector<Action> graph_actions() {
+  const auto put_three = [](const std::string& collection, const std::string& prefix) -> Action {
+    return {"put " + prefix, [=](Machine& m) {
+              return m.db->put(collection, {numbered_row(prefix + "1", 1), numbered_row(prefix + "2", 2), numbered_row(prefix + "3", 3)}, kOs).status();
+            }};
+  };
+  return {create_action(), put_three("docs", "a"), flush_action(), merge_build(), remove_action("a1", kOs), merge_publish(),
+          put_three("docs", "b"), flush_action(),
+          merge_build(), merge_publish(),  // the rewrite of the first segment, and its graph goes away
+          merge_build(), put_action("b2", 20, kOs), flush_action(), merge_publish(),
+          reopen_action(),
+          create_action("other"), put_three("other", "x"), put_three("docs", "c"), flush_action(),
+          merge_build(), merge_publish(), merge_build(), merge_publish(), merge_build(), drop_action("other"), flush_action(), merge_publish(),
+          purge_action(), flush_action(), put_action("last", 9, kOs)};
+}
+
+struct Work {
+  std::vector<Action> actions;
+  Options options;
+};
+std::vector<Work> all_work() {
+  Options graphs = manual_options();
+  graphs.graph_min_rows = 2;
+  return {{merge_actions(), manual_options()}, {purge_actions(), manual_options()}, {graph_actions(), graphs}};
+}
+
 void stop_machine(Machine& m, bool cut_power) {
   if (cut_power) {
     m.power_cut();
@@ -75,8 +102,8 @@ void stop_machine(Machine& m, bool cut_power) {
 }  // namespace
 
 TEST_CASE("a crash at any operation of merges and purges loses nothing") {
-  for (const auto& actions : {merge_actions(), purge_actions()}) {
-    History history(actions, manual_options());
+  for (const auto& [actions, options] : all_work()) {
+    History history(actions, options);
     for (uint64_t seed = 0; seed < 5; ++seed) {
       const bool cut_power = seed != 0;
       for (uint64_t n = 1; n <= history.operations(); ++n) {
@@ -103,8 +130,8 @@ TEST_CASE("a crash at any operation of merges and purges loses nothing") {
 }
 
 TEST_CASE("a crash at any operation of the open after a crash in merges and purges") {
-  for (const auto& actions : {merge_actions(), purge_actions()}) {
-    History history(actions, manual_options());
+  for (const auto& [actions, options] : all_work()) {
+    History history(actions, options);
     for (const bool cut_power : {true, false}) {
       for (uint64_t n = 1; n <= history.operations(); ++n) {
         CAPTURE(cut_power);
@@ -130,8 +157,8 @@ TEST_CASE("a crash at any operation of the open after a crash in merges and purg
 
 TEST_CASE("after a failed sync or write of a merge or purge, nothing is written, published or deleted") {
   int ended = 0;
-  for (const auto& actions : {merge_actions(), purge_actions()}) {
-    History history(actions, manual_options());
+  for (const auto& [actions, options] : all_work()) {
+    History history(actions, options);
     for (const bool sync : {true, false}) {
       for (uint64_t n = 1; n <= history.operations(); ++n) {
         CAPTURE(sync);
