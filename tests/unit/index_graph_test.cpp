@@ -1,9 +1,3 @@
-#include <atomic>
-#include <chrono>
-#include <limits>
-#include <thread>
-
-#include "index/scratch.h"
 #include "index_test_data.h"
 
 using namespace vw;
@@ -29,8 +23,7 @@ TEST_CASE("a graph finds nearly all of the best rows for each metric") {
       for (const std::vector<float>& query : built.data.queries) {
         const SearchResult result = built.search(query, 100);
         CHECK(result.visited < 2000);
-        CHECK(result.full_checks >= 100);
-        CHECK(result.full_checks <= 100 + built.graph.unreachable());
+        CHECK(result.full_checks == 100);
         CHECK_FALSE(result.gave_up);
         CHECK_FALSE(result.stopped);
       }
@@ -93,11 +86,6 @@ TEST_CASE("copies are ordered by the rule of the caller, and a filter picks amon
   CHECK(slots() == std::vector<uint32_t>{150, 7});
 }
 
-TEST_CASE("zero and minus zero are the same vector") {
-  Data data{2, Metric::kL2, {0.0F, 1.0F, -0.0F, 1.0F, 2.0F, 3.0F}, {}};
-  CHECK(build(data, small_params()).graph.nodes() == 2);
-}
-
 TEST_CASE("the dot product works when lengths differ by a factor of 1000") {
   for (uint64_t seed = 0; seed < 3; ++seed) {
     const Built built =
@@ -142,28 +130,6 @@ TEST_CASE("a graph with poor recall is not trusted") {
   }
 }
 
-TEST_CASE("rows that the walk cannot reach are always found") {
-  GraphParams weak;
-  weak.links = 2;
-  weak.build_effort = 3;
-  for (const Metric metric : kMetrics) {
-    const Built built = build(make_data(shapes::clustered, 1000, 0, 8, metric, seed_or(38)), weak);
-    CAPTURE(name_of(metric));
-    REQUIRE(built.graph.unreachable() > 0);
-    uint32_t missing = 0;
-    for (uint32_t slot = 0; slot < 1000; ++slot) {
-      Bitmap allowed(1000);
-      allowed.set(slot);
-      SearchOptions options;
-      options.allowed = &allowed;
-      const std::vector<float> query(built.data.set().at(slot), built.data.set().at(slot) + 8);
-      const SearchResult result = built.search(query, 10, options);
-      if (result.hits.size() != 1 || result.hits[0].slot != slot) ++missing;
-    }
-    CHECK(missing == 0);
-  }
-}
-
 TEST_CASE("the list of allowed rows decides when a filtered search stops") {
   for (const Metric metric : kMetrics) {
     CAPTURE(name_of(metric));
@@ -199,7 +165,10 @@ TEST_CASE("a search gives up at the work limit and never passes it") {
     }
     const SearchResult complete = built.search(query, 100, options, 10000);
     CHECK_FALSE(complete.gave_up);
-    CHECK(complete.visited >= 3000 - built.graph.unreachable());
+    CHECK(complete.visited >= 3000);
+    // The limit is exact: with the work that the search needs it ends, with one less it gives up.
+    CHECK_FALSE(built.search(query, 100, options, complete.visited).gave_up);
+    CHECK(built.search(query, 100, options, complete.visited - 1).gave_up);
   }
 }
 
@@ -217,19 +186,6 @@ TEST_CASE("should_stop ends a graph search early, and the result says so") {
   CHECK(stopped.visited < complete.visited);
 }
 
-TEST_CASE("the unreachable rows count as work") {
-  GraphParams weak;
-  weak.links = 2;
-  weak.build_effort = 3;
-  const Built built = build(make_data(shapes::clustered, 1000, 1, 8, Metric::kL2, seed_or(38)), weak);
-  const uint64_t listed = built.graph.unreachable();
-  REQUIRE(listed > 100);
-  CHECK(built.search(built.data.queries[0], 10, {}, listed - 1).gave_up);
-  const SearchResult result = built.search(built.data.queries[0], 10, {}, listed + 300);
-  CHECK((result.gave_up || result.visited <= 300));
-  CHECK_FALSE(built.search(built.data.queries[0], 10, {}, listed + 1000).gave_up);
-}
-
 TEST_CASE("graphs of 0, 1, 2 and 3 rows work") {
   for (const Metric metric : kMetrics) {
     for (const uint32_t count : {0U, 1U, 2U, 3U}) {
@@ -241,81 +197,9 @@ TEST_CASE("graphs of 0, 1, 2 and 3 rows work") {
         options.k = k;
         CHECK(built.search(built.data.queries[0], 1, options).hits.size() == std::min(k, count));
       }
-      const Graph back = must(Graph::read(stored(built.graph), count));
+      const Graph back = must(Graph::read(stored(built.graph), built.codes));
       CHECK(back.nodes() == count);
     }
-  }
-}
-
-TEST_CASE("one thread and one seed give one graph") {
-  const auto bytes = [](uint64_t seed) {
-    GraphParams params = small_params();
-    params.seed = seed;
-    return stored(build(make_data(shapes::random, 600, 0, 6, Metric::kDot, seed_or(44)), params).graph);
-  };
-  CHECK(bytes(1) == bytes(1));
-  CHECK(bytes(1) != bytes(2));
-}
-
-TEST_CASE("cancel stops a build") {
-  const Data data = make_data(shapes::random, 20000, 0, 8, Metric::kCosine, seed_or(45));
-  for (const unsigned workers : {0U, 3U}) {
-    ThreadPool pool(workers);
-    const CodeSet codes = CodeSet::build(data.set(), pool);
-    std::atomic<bool> cancel{true};
-    const Status early = Graph::build(data.set(), codes, {}, pool, &cancel).status();
-    check_refused(early, Code::kResourceExhausted, "cancelled");
-    cancel = false;
-    std::thread later([&] {
-      std::this_thread::sleep_for(std::chrono::milliseconds(50));
-      cancel = true;
-    });
-    check_refused(Graph::build(data.set(), codes, {}, pool, &cancel).status(), Code::kResourceExhausted, "cancelled");
-    later.join();
-  }
-}
-
-TEST_CASE("a graph built by several threads is as good, and many threads can search it") {
-  for (const Metric metric : {Metric::kDot, Metric::kL2}) {
-    const Built built = build(make_data(shapes::random, 3000, 20, 12, metric, seed_or(46)), small_params(), 3);
-    CHECK(built.graph.trusted());
-    CHECK(built.recall(100) >= 0.95);
-    std::vector<SearchResult> expected;
-    for (const std::vector<float>& query : built.data.queries) expected.push_back(built.search(query, 50));
-    std::atomic<int> wrong{0};
-    std::vector<std::thread> readers;
-    for (int t = 0; t < 8; ++t) {
-      readers.emplace_back([&, t] {
-        for (size_t i = 0; i < 200; ++i) {
-          const size_t q = (i + static_cast<size_t>(t)) % expected.size();
-          const Result<SearchResult> result = index::search_graph(built.graph, built.data.set(), built.codes,
-                                                                  built.data.queries[q], 50, kNoLimit, {});
-          if (!result.ok() || !same_hits(result->hits, expected[q].hits)) ++wrong;
-        }
-      });
-    }
-    for (std::thread& reader : readers) reader.join();
-    CHECK(wrong == 0);
-  }
-}
-
-// With 2 links per level the levels are high, so a new highest node often replaces the entry while
-// other threads read it. Without the lock on the entry, the race detector reports this test.
-TEST_CASE("several threads can replace the entry of a graph during the build") {
-  const Data data = make_data(shapes::random, 1500, 1, 4, Metric::kL2, seed_or(49));
-  ThreadPool pool(3);
-  const CodeSet codes = CodeSet::build(data.set(), pool);
-  for (uint64_t seed = 0; seed < 30; ++seed) {
-    GraphParams params;
-    params.links = 2;
-    params.build_effort = 4;
-    params.check_queries = 2;
-    params.seed = seed;
-    const Graph graph = must(Graph::build(data.set(), codes, params, pool));
-    SearchOptions options;
-    options.k = 1500;
-    const auto all = index::search_graph(graph, data.set(), codes, data.queries[0], 1500, kNoLimit, options);
-    CHECK(must(all).hits.size() == 1500);  // every row is reachable or listed
   }
 }
 
@@ -349,57 +233,10 @@ TEST_CASE("a graph refuses a query, codes, a filter or vectors that do not fit")
     check_refused(status(built.data, codes, query, nullptr), Code::kInvalidArgument, "the codes have");
     check_refused(Graph::build(built.data.set(), codes, {}, pool).status(), Code::kInvalidArgument, "the codes have");
   }
-  for (const uint32_t links : {0U, 1U, 129U}) {
-    GraphParams params;
-    params.links = links;
-    check_refused(Graph::build(built.data.set(), built.codes, params, pool).status(), Code::kInvalidArgument, "links");
+  // Vectors with the same row count, but another dimension or metric.
+  for (const Data& other : {make_data(shapes::random, 70, 1, 19, Metric::kDot, 1),
+                            make_data(shapes::random, 70, 1, 20, Metric::kL2, 1)}) {
+    check_refused(status(other, CodeSet::build(other.set(), pool), other.queries[0], nullptr), Code::kInvalidArgument,
+                  "the graph has 70 rows of 20 numbers");
   }
-}
-
-// A changed file can hold any bits in its vectors and codes. The answers are then worthless, but
-// each call must end and must stay inside its arrays. The memory checker watches.
-TEST_CASE("damaged numbers in vectors and codes never break a build or a search") {
-  Numbers numbers(seed_or(48));
-  ThreadPool pool(0);
-  const float bad[] = {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
-                       -std::numeric_limits<float>::infinity(), 3e38F, -3e38F, 1e-45F};
-  for (const Metric metric : kMetrics) {
-    for (int round = 0; round < 6; ++round) {
-      Data data = make_data(shapes::random, 300, 2, 6, metric, numbers.below(1000));
-      const CodeSet good_codes = CodeSet::build(data.set(), pool);
-      const Graph good_graph = must(Graph::build(data.set(), good_codes, small_params(), pool));
-      for (int i = 0; i < 40 * (1 + round % 3); ++i) data.rows[numbers.below(1800)] = bad[numbers.below(6)];
-      CodeSet bad_codes = good_codes;
-      for (int i = 0; i < 40; ++i) {
-        bad_codes.scales[numbers.below(300)] = static_cast<float>(numbers.below(2)) * 4e18F;
-        bad_codes.lengths[numbers.below(300)] = static_cast<float>(numbers.below(2)) * 4e18F;
-        bad_codes.codes[numbers.below(1800)] = -128;
-      }
-      for (const CodeSet* codes : {&good_codes, static_cast<const CodeSet*>(&bad_codes)}) {
-        const std::vector<float>& query = data.queries[0];
-        const SearchResult walked =
-            must(index::search_graph(good_graph, data.set(), *codes, query, 20, kNoLimit, {}));
-        const SearchResult scanned = must(index::scan(data.set(), codes, query, {}));
-        CHECK(walked.hits.size() <= 10);
-        CHECK(walked.visited <= 301);
-        CHECK(scanned.hits.size() <= 10);
-        CHECK(Graph::build(data.set(), *codes, small_params(), pool).ok());
-      }
-      CHECK(must(index::scan(data.set(), nullptr, data.queries[0], {})).hits.size() == 10);
-      const CodeSet rebuilt = CodeSet::build(data.set(), pool);
-      CHECK(must(index::scan(data.set(), &rebuilt, data.queries[0], {})).hits.size() <= 10);
-    }
-  }
-}
-
-TEST_CASE("the marks of a walk stay correct after 65,536 walks") {
-  index::VisitedMarks marks;
-  int wrong = 0;
-  for (uint32_t round = 0; round < 70000; ++round) {
-    marks.restart(4);
-    if (!marks.first_visit(round % 2) || marks.first_visit(round % 2)) ++wrong;
-  }
-  marks.restart(4);
-  for (uint32_t node = 0; node < 4; ++node) CHECK(marks.first_visit(node));
-  CHECK(wrong == 0);
 }

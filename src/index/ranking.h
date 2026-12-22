@@ -25,6 +25,28 @@ inline float full_score(const VectorSet& vectors, const float* query, uint32_t s
   return std::isnan(score) ? kLowestScore : score;
 }
 
+// Asks the caller now and then whether to stop. Every loop over rows reports its work here.
+class StopQuestion {
+ public:
+  // `options` must stay alive as long as this object.
+  explicit StopQuestion(const SearchOptions& options) : options_(options) {}
+  // `rows` is the work since the last call. True: stop now.
+  bool stop(uint64_t rows) {
+    rows_ += rows;
+    if (stopped_ || rows_ < kRowsPerQuestion || !options_.should_stop) return stopped_;
+    rows_ = 0;
+    stopped_ = options_.should_stop();
+    return stopped_;
+  }
+  bool stopped() const { return stopped_; }
+
+ private:
+  static constexpr uint64_t kRowsPerQuestion = 1024;
+  const SearchOptions& options_;
+  uint64_t rows_ = 0;
+  bool stopped_ = false;
+};
+
 class TopK {
  public:
   // `options` must stay alive as long as this object.

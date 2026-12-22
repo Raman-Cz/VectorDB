@@ -7,6 +7,7 @@
 #include "base/plant.h"
 #include "index/byte_arrays.h"
 #include "index/graph_data.h"
+#include "index/reach.h"
 
 namespace vw::index {
 namespace {
@@ -52,21 +53,45 @@ bool all_links_ok(const GraphData& data) {
   return true;
 }
 
-// The numbers at the start decide how large the arrays are.
-Status read_header(ByteReader& in, uint32_t count, GraphData& data) {
+// No search may miss a part of the graph, so the starts must reach every node.
+bool starts_ok(const GraphData& data) {
+  if (!rising_below(data.starts, data.nodes)) return false;
+  if (data.nodes == 0) return true;
+  Reach reach(data);
+  reach.add(data.entry);
+  for (const uint32_t node : data.starts) reach.add(node);
+  return reach.complete();
+}
+
+bool is_share(float x) { return x >= 0 && x <= 1; }  // false for NaN
+
+// The numbers at the start decide how large the arrays are. trusted() is not stored. It follows from
+// the recall, the lost nodes and the number of starts, so no file can say something that disagrees.
+Status read_header(ByteReader& in, const CodeSet& codes, GraphData& data) {
   const uint8_t version = in.get<uint8_t>();
   if (in.ok() && version != kVersion) return damaged("graph: unknown version " + std::to_string(version));
-  const uint8_t trusted = in.get<uint8_t>();
-  data.recall = in.get<float>();
+  const uint8_t metric = in.get<uint8_t>();
+  data.metric = codes.metric;
+  data.dim = in.get<uint32_t>();
   data.count = in.get<uint32_t>();
+  data.codes_checksum = in.get<uint32_t>();
+  data.recall = in.get<float>();
+  data.min_recall = in.get<float>();
+  data.lost = in.get<uint32_t>();
   data.nodes = in.get<uint32_t>();
   data.links = in.get<uint32_t>();
   data.entry = in.get<uint32_t>();
   if (!in.ok()) return damaged("graph: too short");
-  data.trusted = trusted == 1;
-  if (trusted > 1 || !(data.recall >= 0 && data.recall <= 1)) return damaged("graph: wrong quality numbers");
-  if (data.count != count) return damaged("graph: the row count does not match the segment");
-  const bool nodes_ok = data.nodes <= count && (data.nodes == 0) == (count == 0);
+  if (metric != static_cast<uint8_t>(codes.metric) || data.dim != codes.dim || data.count != codes.count) {
+    return damaged("graph: metric, row count or dimension does not match the segment");
+  }
+  if (data.codes_checksum != codes.checksum() && !VW_PLANT("index.graph_of_other_codes")) {
+    return damaged("graph: it was built with other codes");
+  }
+  if (!is_share(data.recall) || !is_share(data.min_recall) || data.lost > data.nodes) {
+    return damaged("graph: wrong quality numbers");
+  }
+  const bool nodes_ok = data.nodes <= data.count && (data.nodes == 0) == (data.count == 0);
   const bool entry_ok = data.nodes == 0 ? data.entry == 0 : data.entry < data.nodes;
   if (!nodes_ok || !entry_ok || data.links < 2 || data.links > kMaxLinks) return damaged("graph: wrong header");
   return {};
@@ -77,9 +102,13 @@ Status read_header(ByteReader& in, uint32_t count, GraphData& data) {
 void Graph::write(ByteWriter& out) const {
   const GraphData& data = *data_;
   out.put(kVersion);
-  out.put(static_cast<uint8_t>(data.trusted ? 1 : 0));
-  out.put(data.recall);
+  out.put(static_cast<uint8_t>(data.metric));
+  out.put(data.dim);
   out.put(data.count);
+  out.put(data.codes_checksum);
+  out.put(data.recall);
+  out.put(data.min_recall);
+  out.put(data.lost);
   out.put(data.nodes);
   out.put(data.links);
   out.put(data.entry);
@@ -88,14 +117,14 @@ void Graph::write(ByteWriter& out) const {
   put_array<uint32_t>(out, data.upper);
   put_array<uint32_t>(out, data.row_at);
   put_array<uint32_t>(out, data.rows);
-  out.put(static_cast<uint64_t>(data.unreachable.size()));
-  put_array<uint32_t>(out, data.unreachable);
+  out.put(static_cast<uint64_t>(data.starts.size()));
+  put_array<uint32_t>(out, data.starts);
 }
 
-Result<Graph> Graph::read(ByteSpan bytes, uint32_t count) {
+Result<Graph> Graph::read(ByteSpan bytes, const CodeSet& codes) {
   ByteReader in(bytes);
   auto data = std::make_unique<Data>();
-  VW_TRY(read_header(in, count, *data));
+  VW_TRY(read_header(in, codes, *data));
   data->levels = get_array<uint8_t>(in, data->nodes);
   if (!in.ok()) return damaged("graph: too short");
   const uint8_t top = data->nodes == 0 ? uint8_t{0} : data->levels[data->entry];
@@ -107,15 +136,15 @@ Result<Graph> Graph::read(ByteSpan bytes, uint32_t count) {
   // At most 2^32 blocks of at most 257 numbers, so these products fit in 64 bits.
   data->ground = get_array<uint32_t>(in, static_cast<uint64_t>(data->nodes) * data->block_size(0));
   data->upper = get_array<uint32_t>(in, upper_blocks * data->block_size(1));
-  if (data->nodes < count) {
+  if (data->nodes < data->count) {
     data->row_at = get_array<uint32_t>(in, static_cast<uint64_t>(data->nodes) + 1);
-    data->rows = get_array<uint32_t>(in, count);
+    data->rows = get_array<uint32_t>(in, data->count);
   }
-  data->unreachable = get_array<uint32_t>(in, in.get_count(sizeof(uint32_t)));
+  data->starts = get_array<uint32_t>(in, in.get_count(sizeof(uint32_t)));
   if (!in.at_end()) return damaged("graph: wrong size");
   if (!all_links_ok(*data)) return damaged("graph: a list of neighbours is wrong");
-  if (data->nodes < count && !rows_ok(*data)) return damaged("graph: the lists of rows are wrong");
-  if (!rising_below(data->unreachable, data->nodes)) return damaged("graph: the unreachable nodes are wrong");
+  if (data->nodes < data->count && !rows_ok(*data)) return damaged("graph: the lists of rows are wrong");
+  if (!starts_ok(*data)) return damaged("graph: the extra starts are wrong");
   return Graph(std::move(data));
 }
 

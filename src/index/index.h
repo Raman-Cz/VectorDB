@@ -63,7 +63,7 @@ struct SearchResult {
   std::vector<Hit> hits;      // best first, at most k
   bool stopped = false;       // should_stop ended the work
   bool gave_up = false;       // the graph passed its work limit; the caller must scan
-  uint64_t visited = 0;       // rows compared by code
+  uint64_t visited = 0;       // rows compared by code, the extra starts of a graph included
   uint64_t full_checks = 0;   // rows compared with full vectors
 };
 
@@ -76,6 +76,8 @@ class CodeSet {
   // Checks every size, and that scales and errors are finite and not negative.
   static Result<CodeSet> read(ByteSpan bytes, uint32_t count, uint32_t dim, Metric metric);
   uint64_t memory_bytes() const;
+  // CRC32C of all numbers. A graph stores it, so that it is never used with other codes.
+  uint32_t checksum() const;
 
   // The members are open to the code in src/index only; other modules treat CodeSet as closed.
   uint32_t count = 0;
@@ -99,10 +101,14 @@ struct GraphParams {
   uint32_t links = 16;             // M: links per node and level; level 0 has twice as many
   uint32_t build_effort = 200;     // ef_construction
   uint64_t seed = 1;
-  uint32_t check_queries = 200;    // stored rows used to check the finished graph
-  float min_recall = 0.95F;        // recall@10 at effort 100; below it the graph is not trusted
+  uint32_t check_queries = 200;    // stored rows used to check the finished graph, at least 1
+  float min_recall = 0.95F;        // recall@10 at effort 100, 0 to 1; below it the graph is not trusted
 };
 
+// If trusted(), a caller can rely on this: every row is found by its own vector at effort 100 or
+// more, without a filter. "Found" means that a hit has the score of the row or a better one.
+// The build searches each row to make sure. A row that it loses can become an extra start: every
+// search also begins there. The build repeats this until it loses no row.
 class Graph {
  public:
   ~Graph();
@@ -110,19 +116,23 @@ class Graph {
   Graph& operator=(Graph&&) noexcept;
 
   // Equal vectors share one node. For kDot the longest vectors are added first, with one extra
-  // number kept outside the codes. Unreachable nodes are listed. `cancel` stops the build with
-  // kResourceExhausted and the message "cancelled". kInvalidArgument if codes and vectors do not
-  // match, or a parameter is outside its range.
+  // number kept outside the codes. `cancel` stops the build with kResourceExhausted and the message
+  // "cancelled". kInvalidArgument if codes and vectors do not match, or a parameter is outside its
+  // range.
   static Result<Graph> build(const VectorSet& vectors, const CodeSet& codes, const GraphParams& params,
                              ThreadPool& pool, const std::atomic<bool>* cancel = nullptr);
   void write(ByteWriter& out) const;
-  // Checks every offset, count and neighbour number, so that search can never leave its arrays.
-  static Result<Graph> read(ByteSpan bytes, uint32_t count);
+  // Checks every number, so that a search can never leave its arrays, that the graph was built
+  // with exactly these codes, and that a complete walk meets every node. Otherwise kDamaged.
+  static Result<Graph> read(ByteSpan bytes, const CodeSet& codes);
 
-  bool trusted() const;          // passed the check after its build
-  float checked_recall() const;  // the measured value
+  // The build lost no row, the recall of its check reached min_recall, and at most one node in 20 is
+  // an extra start. Use the graph only then. The check asks stored rows, and queries of another kind
+  // can do worse.
+  bool trusted() const;
+  float checked_recall() const;  // the measured value, without counting the asked row itself
   uint32_t nodes() const;
-  uint32_t unreachable() const;
+  uint32_t extra_starts() const;
   uint64_t memory_bytes() const;
 
  private:
@@ -134,9 +144,10 @@ class Graph {
 };
 
 // Walks by code, then ranks every candidate with full vectors. With `allowed`, the list of
-// allowed rows decides when to stop. After `work_limit` compared rows it gives up and returns no
-// hits. The unreachable nodes count too, because every search compares them.
-// kInvalidArgument as for scan, and if the graph has another row count than `vectors`.
+// allowed rows decides when to stop. If more than `work_limit` rows would have to be compared by
+// code, it gives up and returns no hits.
+// kInvalidArgument as for scan, and if the graph was built for another row count, dimension or
+// metric than those of `vectors`.
 Result<SearchResult> search_graph(const Graph& graph, const VectorSet& vectors, const CodeSet& codes,
                                   std::span<const float> query, uint32_t effort, uint64_t work_limit,
                                   const SearchOptions& options);

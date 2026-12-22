@@ -101,8 +101,8 @@ Graph build(const VectorSet& rows, const CodeSet& codes, unsigned threads) {
   ThreadPool pool(threads - 1);  // the calling thread works too
   std::vector<Graph> graph;
   const double time = seconds([&] { graph.push_back(Graph::build(rows, codes, {}, pool).value()); });
-  std::printf("graph, %u threads: %.1f s, own check: recall %.4f, %u unreachable, %.1f MB\n", threads, time,
-              static_cast<double>(graph[0].checked_recall()), graph[0].unreachable(),
+  std::printf("graph, %u threads: %.1f s, own check: recall %.4f, %u extra starts, %.1f MB\n", threads, time,
+              static_cast<double>(graph[0].checked_recall()), graph[0].extra_starts(),
               static_cast<double>(graph[0].memory_bytes()) / 1e6);
   return std::move(graph[0]);
 }
