@@ -1,5 +1,6 @@
 #!/bin/sh
 # Builds one preset and runs its tests: tools/build.sh debug [test name pattern]
+# The exit code is 0 only if everything was built and every test passed.
 # Presets: debug (memory checker), tsan (race detector), fast, release.
 #
 # On macOS 27 the memory checker of Apple's clang hangs at the start, and its race detector stops
@@ -22,4 +23,9 @@ if ! cmake --build "build/$preset" -j "${JOBS:-4}" > "build/$preset-build.log" 2
   grep -E "error|FAILED" "build/$preset-build.log" | head -40
   exit 1
 fi
-ctest --test-dir "build/$preset" -R "$pattern" --output-on-failure -j "${JOBS:-4}" | tail -60
+# --no-tests=error: a pattern that matches nothing is a mistake, not a success.
+result=0
+ctest --test-dir "build/$preset" -R "$pattern" --output-on-failure --no-tests=error -j "${JOBS:-4}" \
+  > "build/$preset-test.log" 2>&1 || result=1
+tail -60 "build/$preset-test.log"
+exit "$result"
