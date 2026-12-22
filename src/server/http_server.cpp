@@ -80,6 +80,7 @@ Refusal refusal_of_library(const httplib::Request& request, int status) {
 class HttpServer::Impl {
  public:
   Impl(Env& env, ServerOptions options) : env_(env), options_(std::move(options)) {}
+  ~Impl() { (void)stop(); }
 
   Status start(const std::string& folder) {
     set_limits();
@@ -102,13 +103,13 @@ class HttpServer::Impl {
     return {};
   }
 
+  // After a failed start, there can be a port without a database.
   Status stop() {
-    if (!database_) return {};
     stopping_ = true;
-    service_->stop();
+    if (service_) service_->stop();
     http_.stop();
     if (thread_.joinable()) thread_.join();  // it waits for the running requests
-    return std::exchange(database_, nullptr)->close();
+    return database_ ? std::exchange(database_, nullptr)->close() : Status();
   }
 
   const std::string& address() const { return address_; }
@@ -202,7 +203,7 @@ class HttpServer::Impl {
 };
 
 HttpServer::HttpServer(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
-HttpServer::~HttpServer() { (void)impl_->stop(); }
+HttpServer::~HttpServer() = default;
 
 Result<std::unique_ptr<HttpServer>> HttpServer::start(Env& env, const std::string& folder, ServerOptions options) {
   if (!options.api_key.empty() && !is_usable_key(options.api_key)) {
