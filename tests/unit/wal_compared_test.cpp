@@ -70,12 +70,6 @@ std::string damage(Logs& logs, std::mt19937_64& rng) {
   }
 }
 
-CodeAnswer read_on_new_disk(const Logs& logs, const wal::Identity& id, const Manifest& m) {
-  test::Disk disk;
-  for (const auto& [n, f] : logs) disk.put(wal::log_name(n), f);
-  return read_with_code(disk.fs, "db", id, m.oldest, m.first, m.durable);
-}
-
 }  // namespace
 
 TEST_CASE("after any crash, both readers return the same groups, and all confirmed ones are there") {
@@ -96,7 +90,8 @@ TEST_CASE("after any crash, both readers return the same groups, and all confirm
   }
   MESSAGE(runs << " runs, " << c.opens << " opens, " << c.reads << " reads, " << c.reads_with_several_logs << " with several logs, "
                << c.crashes_in_open << " crashes in an open, " << c.torn_ends << " torn ends, " << c.rotations << " rotations, "
-               << c.went_on_with_old_log << " full disks, " << c.flushes << " flushes");
+               << c.went_on_with_old_log << " full disks, " << c.flushes << " flushes, " << c.changed_while_reading
+               << " reads of a disk that changed");
   for (const uint64_t count : {c.reads, c.reads_with_several_logs, c.crashes_in_open, c.torn_ends, c.rotations, c.went_on_with_old_log,
                                c.flushes, c.kills, c.power_cuts, c.reads_after_a_kill}) {
     CHECK(count > 0);
@@ -120,12 +115,9 @@ TEST_CASE("after a crash and damage, both readers refuse the same logs or return
       std::string what = damage(logs, engine.rng);
       if (engine.chance(20) && !logs.empty()) what += " + " + damage(logs, engine.rng);
       const Answer expected = read_logs(logs, engine.id, m->oldest, m->first, m->durable);
-      const CodeAnswer code = read_on_new_disk(logs, engine.id, *m);
-      std::string error;
-      if (code.status.ok() != expected.ok) error = "one reader refuses: '" + code.status.to_string() + "', '" + expected.why + "'";
-      if (!code.status.ok() && code.status.code() != Code::kDamaged) error = "refused with another code: " + code.status.to_string();
+      const CodeAnswer code = read_with_code(logs, engine.id, m->oldest, m->first, m->durable);
+      std::string error = difference(code, expected);
       if (code.status.ok() && expected.ok) {
-        if (code.groups != expected.groups || code.report.next_group != expected.next) error = "other groups than the second reader";
         // More groups than before are possible: the payloads hold copies of blocks, and a swap can put one back.
         for (size_t g = 0; g < code.groups.size() && error.empty(); ++g) {
           const auto sent = engine.truth.find(m->first + g);
@@ -147,6 +139,53 @@ TEST_CASE("after a crash and damage, both readers refuse the same logs or return
     CAPTURE(why);
     CHECK(seen[why] > 0);
   }
+}
+
+TEST_CASE("after a failed sync, the disk can go back to old bytes during a read, and no confirmed group is lost") {
+  const wal::Identity id = test::sample_identity();
+  uint64_t changed = 0;
+  uint64_t groups_gone = 0;
+  const uint64_t first = test::seed_or(1);
+  for (uint64_t seed = first; seed < first + 200; ++seed) {
+    CAPTURE(seed);
+    SimFs fs(seed);
+    REQUIRE_OK(fs.create_folder("db"));
+    auto log = test::must(wal::LogWriter::create(fs, "db", id, 10, 3, 1));
+    std::vector<Group> sent;
+    const auto append = [&](uint64_t count) {
+      for (; count > 0; --count) {
+        const uint64_t n = log.next_group();
+        sent.push_back({{1, 3, n, 100 + n, log.durable_group(), n}, test::pattern(seed * n % 9000, n)});
+        REQUIRE(log.append(1, 100 + n, n, sent.back().payload).ok());
+      }
+    };
+    append(1 + seed % 3);
+    REQUIRE_OK(log.sync());
+    const uint64_t confirmed = log.durable_group();
+    append(1 + seed % 4);
+    fs.fail_sync_at(fs.operations() + 1);
+    CHECK_CODE(log.sync(), Code::kIoError);
+    fs.process_kill();
+    // The disk changes at most once, up to 7 reads of the file later.
+    for (int i = 0; i < 8; ++i) {
+      const Logs before = logs_of(fs, "db");
+      const CodeAnswer code = read_with_code(fs, "db", id, 10, 1, confirmed);
+      const Logs after = logs_of(fs, "db");
+      REQUIRE_OK(code.status);
+      CHECK(code.groups.size() >= confirmed);
+      REQUIRE(code.groups.size() <= sent.size());
+      CHECK(std::equal(code.groups.begin(), code.groups.end(), sent.begin()));
+      CHECK(difference(read_with_code(before, id, 10, 1, confirmed), read_logs(before, id, 10, 1, confirmed)) == "");
+      if (before == after) {
+        CHECK(difference(code, read_logs(before, id, 10, 1, confirmed)) == "");
+        continue;
+      }
+      ++changed;
+      if (read_logs(after, id, 10, 1, confirmed).next < read_logs(before, id, 10, 1, confirmed).next) ++groups_gone;
+    }
+  }
+  CHECK(changed > 5);
+  CHECK(groups_gone > 5);
 }
 
 TEST_CASE("a crash never leaves a wrong header in a file with more than 4096 bytes") {

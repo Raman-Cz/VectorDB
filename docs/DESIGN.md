@@ -97,7 +97,7 @@ File name: `<number>.wal`. Integers are little-endian.
 | crc | 4 | CRC32C of everything after this field, without padding. It finds damage |
 | length | 4 | payload bytes, at most 64 MiB plus the request headers |
 | count | 4 | requests in the group. 0 means a seal |
-| epoch | 8 | goes up at each open |
+| epoch | 8 | goes up at each open, by a random step |
 | group | 8 | group number. It goes up by one, across files |
 | first_seq | 8 | seq of the first request |
 | durable_group | 8 | the highest group `G` for which every group up to `G` was fully written before a successful sync **started** |
@@ -120,9 +120,9 @@ File name: `<number>.wal`. Integers are little-endian.
    A log has at most 16 GiB. Refuse a longer one before reading it.
 2. A file with a bad header is ignored if it has at most 4096 bytes. Refuse if it is longer, or if it is the oldest live log.
    A complete header with another file number or another database id is a bad header. A header with an unknown version or reader flag is always refused.
-   *Groups enter a file only after its header was synced. So a crash can leave a bad header only in a file that never held a group. After a power cut, such a file can also show old bytes of a removed log.*
+   *Groups enter a file only after its header was synced. So a crash can leave a bad header only in a file that never held a group. After a power cut, such a file can also show old bytes of a removed log. A power cut can even lose a name, and the next open then uses the same number again. So a header of at most 4096 bytes with a group number that is too low is ignored too.*
 3. Read groups in order. Check magic, length, CRC, epoch and group number. The epoch of a group must equal the epoch in the header **of its own file**. The epoch in the manifest is not used here.
-4. If a read returns an error, refuse to open. Also refuse if a file starts with a group number that was used before, if a valid group has a number that is too high for its place, or if bytes follow the last group of a file that the next file proves to be complete.
+4. If a read returns an error, refuse to open. Also refuse if a file above 4096 bytes starts with a group number that was used before, if a valid group has a number that is too high for its place, or if bytes follow the last group of a file that the next file proves to be complete.
 5. At the first bad group `B`, look at all later blocks of this file and at all later files.
    Each of these proves that `B` was safe:
    - a valid group with `durable_group >= B`;
@@ -135,6 +135,8 @@ File name: `<number>.wal`. Integers are little-endian.
 7. Never write to an old log file again.
 
 **Limit:** damage in groups that no later group, seal, header or manifest proves is dropped like a torn end. With `disk` writes, this is the last group of a busy log.
+
+**Why the step of the epoch is random (1 to 1,048,576).** A backup has the same secret and the same file numbers. If somebody deletes the original and opens the backup on the same disk, both reach the same epochs with steps of 1. After a power cut, a new log could then show old groups of the original that look valid.
 
 ## 6. Files
 
@@ -247,7 +249,7 @@ The ranges include a small margin for rounding. Memtable rows are scanned with f
 **Graph (HNSW).** Built for a segment and field with 100,000 rows or more, in a separate step after the segment is published.
 - Equal vectors share one node with a list of rows. Copies then cannot fill the candidate list.
 - The build uses codes for distances. For `dot`, one number is added to each vector so that the product becomes a distance. That number is kept outside the codes, and rows are inserted longest first.
-- **Every row is found by its own vector.** After the build we search each node once with its own vector, at effort 100. A node that is not found becomes an **extra start**: every later search also begins there. From one start inside a lost group, the walk reaches the rest of the group.
+- **Every row is found by its own vector.** After the build we search each node once with its own vector, at effort 100. A node that is not found becomes an **extra start**: every later search also begins there. From one start inside a lost group, the walk reaches the rest of the group. A new start changes the walks, so the build repeats the search until no node is lost (2 to 4 rounds in our tests). After 10 rounds the graph is not used.
 - If more than one node in 20 is an extra start, the graph is not used.
 - The graph file holds the metric, the dimension and a checksum of the codes. A graph of other vectors is refused.
 - **A graph must earn its place.** We search it with 200 stored rows and compare with the scan. If recall@10 at effort 100 is below 0.95, the graph is not used, and the stats say so.

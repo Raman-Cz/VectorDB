@@ -56,12 +56,18 @@ inline void start_walk(Scratch& scratch, uint32_t nodes) {
   scratch.found.clear();
 }
 
+// Takes a node that the walk meets for the first time. It is refused if `found` is full of closer ones.
 template <class Accepts>
-void add_start(Scratch& scratch, uint32_t effort, Near near, Accepts accepts) {
-  if (!scratch.visited.first_visit(near.node)) return;
+void meet(Scratch& scratch, uint32_t effort, Near near, Accepts accepts) {
+  if (scratch.found.size() >= effort && !(near.distance < scratch.found.front().distance)) return;
   scratch.frontier.push_back(near);
   std::push_heap(scratch.frontier.begin(), scratch.frontier.end(), farther);
   if (accepts(near.node)) add_found(scratch.found, effort, near);
+}
+
+template <class Accepts>
+void add_start(Scratch& scratch, uint32_t effort, Near near, Accepts accepts) {
+  if (scratch.visited.first_visit(near.node)) meet(scratch, effort, near, accepts);
 }
 
 // Walks from the start nodes and leaves the best `effort` accepted nodes in scratch.found.
@@ -90,13 +96,7 @@ void walk(Scratch& scratch, uint32_t level, uint32_t effort, const Distance& dis
       fresh.push_back(node);
     }
     if (!may_compare(fresh.size())) return;
-    for (const uint32_t node : fresh) {
-      const float d = distance(node);
-      if (found.size() >= effort && !(d < found.front().distance)) continue;
-      frontier.push_back({d, node});
-      std::push_heap(frontier.begin(), frontier.end(), farther);
-      if (accepts(node)) add_found(found, effort, {d, node});
-    }
+    for (const uint32_t node : fresh) meet(scratch, effort, {distance(node), node}, accepts);
   }
 }
 

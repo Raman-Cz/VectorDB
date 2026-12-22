@@ -21,7 +21,7 @@ struct Layout {
         codes(lengths + 4 * set.count) {}
 };
 
-Bytes stored(const CodeSet& set) {
+Bytes bytes_of_codes(const CodeSet& set) {
   ByteWriter out;
   set.write(out);
   return out.take();
@@ -59,7 +59,7 @@ TEST_CASE("the number of threads does not change the codes") {
   const Data data = make_data(shapes::random, 5000, 0, 8, Metric::kDot, seed_or(22));
   ThreadPool alone(0);
   ThreadPool several(3);
-  CHECK(stored(CodeSet::build(data.set(), alone)) == stored(CodeSet::build(data.set(), several)));
+  CHECK(bytes_of_codes(CodeSet::build(data.set(), alone)) == bytes_of_codes(CodeSet::build(data.set(), several)));
 }
 
 TEST_CASE("codes survive a round trip through bytes") {
@@ -67,20 +67,40 @@ TEST_CASE("codes survive a round trip through bytes") {
   for (const uint32_t count : {0U, 1U, 70U}) {
     const Data data = make_data(shapes::random, count, 0, 9, Metric::kCosine, seed_or(23));
     const CodeSet set = CodeSet::build(data.set(), pool);
-    const Bytes bytes = stored(set);
+    const Bytes bytes = bytes_of_codes(set);
     const CodeSet back = must(CodeSet::read(bytes, count, 9, Metric::kCosine));
-    CHECK(stored(back) == bytes);
+    CHECK(bytes_of_codes(back) == bytes);
     CHECK(back.codes == set.codes);
     CHECK(back.errors == set.errors);
     CHECK(back.memory_bytes() == 9 * 4 + count * (9 + 3 * 4));
   }
 }
 
+TEST_CASE("the checksum of codes changes with every part of them") {
+  ThreadPool pool(0);
+  const Data data = make_data(shapes::random, 20, 0, 5, Metric::kCosine, seed_or(27));
+  const CodeSet set = CodeSet::build(data.set(), pool);
+  CHECK(must(CodeSet::read(bytes_of_codes(set), 20, 5, Metric::kCosine)).checksum() == set.checksum());
+  uint32_t same = 0;
+  const auto try_change = [&](auto change) {
+    CodeSet other = set;
+    change(other);
+    if (other.checksum() == set.checksum()) ++same;
+  };
+  try_change([](CodeSet& s) { s.unit_error += 1; });
+  try_change([](CodeSet& s) { s.mean[4] += 1; });
+  try_change([](CodeSet& s) { s.scales[19] += 1; });
+  try_change([](CodeSet& s) { s.errors[0] += 1; });
+  try_change([](CodeSet& s) { s.lengths[7] += 1; });
+  try_change([](CodeSet& s) { s.codes[99] ^= 1; });
+  CHECK(same == 0);
+}
+
 TEST_CASE("codes that were cut, extended or belong to other data are refused") {
   ThreadPool pool(0);
   const Data data = make_data(shapes::random, 20, 0, 5, Metric::kDot, seed_or(24));
   const CodeSet set = CodeSet::build(data.set(), pool);
-  const Bytes bytes = stored(set);
+  const Bytes bytes = bytes_of_codes(set);
   for (size_t size = 0; size < bytes.size(); ++size) {
     // A copy of exactly this size, so that the memory checker sees every read behind the end.
     const Bytes cut(bytes.begin(), bytes.begin() + static_cast<long>(size));
@@ -100,7 +120,7 @@ TEST_CASE("codes with a number outside its range are refused") {
   ThreadPool pool(0);
   const Data data = make_data(shapes::random, 20, 0, 5, Metric::kDot, seed_or(25));
   const CodeSet set = CodeSet::build(data.set(), pool);
-  const Bytes bytes = stored(set);
+  const Bytes bytes = bytes_of_codes(set);
   const Layout at(set);
   const float inf = std::numeric_limits<float>::infinity();
   const float nan = std::numeric_limits<float>::quiet_NaN();
@@ -117,9 +137,10 @@ TEST_CASE("codes with a number outside its range are refused") {
       }
     }
   }
-  for (const float value : {inf, -inf, nan}) {
+  for (const float value : {inf, -inf, nan, 5e18F, -5e18F}) {
     check_refused(with(at.mean + 16, value), Code::kDamaged, "outside its range");
   }
+  CHECK_CODE(with(at.mean + 16, 4e18F), Code::kOk);  // the largest number that a segment can hold
   for (const float value : {inf, nan, -1.0F}) {  // unit error
     check_refused(with(at.mean - 4, value), Code::kDamaged, "outside its range");
   }
@@ -133,7 +154,7 @@ TEST_CASE("changed codes never make a scan read outside its data") {
   Numbers numbers(seed_or(26));
   for (const Metric metric : {Metric::kDot, Metric::kL2}) {
     const Data data = make_data(shapes::random, 100, 2, 7, metric, seed_or(26));
-    const Bytes bytes = stored(CodeSet::build(data.set(), pool));
+    const Bytes bytes = bytes_of_codes(CodeSet::build(data.set(), pool));
     int accepted = 0;
     for (int round = 0; round < 1000; ++round) {
       Bytes changed = bytes;
@@ -148,4 +169,52 @@ TEST_CASE("changed codes never make a scan read outside its data") {
     }
     CHECK(accepted > 100);
   }
+}
+
+TEST_CASE("code files with allowed but wrong numbers end in a result, for a scan, a walk and a build") {
+  constexpr uint32_t kRounds = kFastBuild ? 1000 : 100;
+  const uint64_t seed = seed_or(7005);
+  ThreadPool pool(0);
+  uint32_t accepted = 0;
+  uint32_t bad = 0;
+  for (uint32_t round = 0; round < kRounds; ++round) {
+    Numbers numbers(seed * 100'000 + round);
+    const Metric metric = kMetrics[numbers.below(3)];
+    const uint32_t dim = 1 + numbers.below(20);
+    const Data data = make_data(shapes::random, 80, 1, dim, metric, round);
+    CodeSet codes = CodeSet::build(data.set(), pool);
+    const index::Graph graph = must(index::Graph::build(data.set(), codes, {}, pool));
+    const float odd[] = {0.0F, 1e-45F, 1e-30F, 4e18F, 1.0F, std::numeric_limits<float>::denorm_min(), 1e10F};
+    const auto change = [&](std::vector<float>& list, bool negative) {
+      const bool all = numbers.below(3) == 0;
+      const float same = odd[numbers.below(7)];
+      for (float& x : list) {
+        if (all) x = same;
+        if (!all && numbers.below(5) == 0) x = odd[numbers.below(7)];
+        if (negative && numbers.below(2) == 0) x = -x;
+      }
+    };
+    if (numbers.below(2) == 0) change(codes.mean, true);
+    if (numbers.below(2) == 0) change(codes.scales, false);
+    if (numbers.below(2) == 0) change(codes.errors, false);
+    if (numbers.below(2) == 0) change(codes.lengths, false);
+    if (numbers.below(2) == 0) codes.unit_error = odd[numbers.below(7)];
+    if (numbers.below(2) == 0) std::fill(codes.codes.begin(), codes.codes.end(), int8_t{-128});
+    ByteWriter out;
+    codes.write(out);
+    const Result<CodeSet> read = CodeSet::read(out.span(), 80, dim, metric);
+    if (!read.ok()) continue;
+    ++accepted;
+    for (const uint32_t k : {1U, 10U, 79U, 80U, UINT32_MAX}) {
+      index::SearchOptions options;
+      options.k = k;
+      const Result<index::SearchResult> scanned = index::scan(data.set(), &read.value(), data.queries[0], options);
+      const Result<index::SearchResult> walked =
+          index::search_graph(graph, data.set(), read.value(), data.queries[0], 20, kNoLimit, options);
+      if (!scanned.ok() || scanned->hits.size() > k || !walked.ok() || walked->hits.size() > k) ++bad;
+    }
+    if (!index::Graph::build(data.set(), read.value(), {}, pool).ok()) ++bad;
+  }
+  CHECK(accepted == kRounds);
+  CHECK(bad == 0);
 }

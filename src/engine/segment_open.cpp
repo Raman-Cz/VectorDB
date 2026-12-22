@@ -1,30 +1,12 @@
 // Reading a segment. The store has checked the bytes and the positions. Here the values are checked:
 // everything that the rest of the engine relies on (docs/CODE_RULES.md rule 8).
 #include <algorithm>
-#include <cmath>
 
 #include "base/plant.h"
 #include "engine/segment_rows.h"
 
 namespace vw {
 namespace {
-
-// Every vector could have come from index::prepare_vector: finite numbers, no longer than 1e18, and
-// for cosine a length of 1. A rounded unit vector is wrong by about 1e-7, so 1e-5 is a wide limit.
-Status check_vectors(const index::VectorSet& set) {
-  for (uint32_t slot = 0; slot < set.count; ++slot) {
-    double squares = 0;
-    bool finite = true;
-    for (uint32_t i = 0; i < set.dim; ++i) {
-      const auto number = static_cast<double>(set.at(slot)[i]);
-      finite = finite && std::isfinite(number);
-      squares += number * number;
-    }
-    const bool length_ok = set.metric == index::Metric::kCosine ? std::abs(squares - 1) < 1e-5 : squares <= 1.00001e36;
-    if (!finite || !length_ok) return damaged("vector " + std::to_string(slot) + " has a number or a length that is not allowed");
-  }
-  return {};
-}
 
 class RowsReader {
  public:
@@ -76,7 +58,7 @@ class RowsReader {
     const bool every_row = column.rows.empty();
     const uint32_t count = every_row ? file_.row_count() : static_cast<uint32_t>(column.rows.size());
     out.set = {column.data.data(), count, column.dim, metric_of(field)};
-    if (!VW_PLANT("engine.segment_vectors_not_checked")) VW_TRY(check_vectors(out.set));
+    if (!VW_PLANT("engine.segment_vectors_not_checked")) VW_TRY(index::check_vectors(out.set));
     VW_ASSIGN(const Bytes bytes, file_.extra(sections::codes(field.id)));
     VW_ASSIGN(out.codes, index::CodeSet::read(bytes, count, column.dim, out.set.metric));
     out.rows = Bitmap(file_.row_count(), every_row);
