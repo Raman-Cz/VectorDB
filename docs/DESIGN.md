@@ -1,6 +1,6 @@
 # vecwell: design
 
-Status: **draft 2**. Written on 2026-12-22, after three reviews (`docs/reviews/`). Reasons are in `DECISIONS.md`. The calls are in `API.md`.
+Status: **final for v0.1**. Written on 2026-12-22 and 23, after three reviews and one repeated storage review (`docs/reviews/`). A change now needs an entry in `DECISIONS.md`. Reasons are in `DECISIONS.md`. The calls are in `API.md`.
 
 **In one sentence:** one log holds the truth, sealed files hold the data, one manifest says which files count, and every index can be rebuilt.
 
@@ -45,6 +45,7 @@ The public interfaces are HTTP, C, Python and the command line. C++ headers are 
 ## 3. Data model
 
 - A **database** is one folder. It holds many collections. A **collection** has a schema (see `API.md` section 2) and a number that is never reused.
+- Each **field** also has a number that is never reused inside its collection. Files and segments use the numbers, not the names. A new field with an old name can then never show old data.
 - A **vector field** has a dimension, a metric, a model name and its own graph. A row may lack a value for any field.
 - Numbers must be finite. For `cosine`, lengths are computed in 64-bit, and a vector with length zero is refused.
   For `dot` and `l2`, a vector with a length above `1e18` is refused. The same rules hold for queries.
@@ -68,8 +69,14 @@ One thread, the **committer**, makes every change to the shared state. Workers d
 
 **Levels.** `disk`: answered after the sync. `os`: answered after the write; the committer syncs within 1 second. `os` survives a killed process, not a power cut.
 
-**Failure.** If a write or sync of the log fails, the callers get `outcome_unknown`. **After any failed sync, the engine publishes nothing, deletes nothing and calls no further sync until it is reopened.** This includes flush, merge and purge. Reads continue.
-If a worker's own new file fails with "disk full", the worker deletes that file, and the engine continues.
+**Failure.** If a write or sync of the log fails, the callers get `outcome_unknown`. **After a failed write of the log, or a failed sync of any file or folder, the engine is read-only until it is reopened:** it accepts no write, publishes nothing, deletes nothing and calls no further sync. This includes flush, merge and purge. Reads continue.
+*A group that was written in part would hide every later group at the next open, so the engine must not go on after it.*
+
+**Full disk**
+- Before each group, the committer checks the free space. Below 256 MiB plus the group, it refuses the request before the log. Deletes need only 32 MiB plus the group. A full disk then rarely reaches the log.
+- A worker's new file: the worker deletes the file, and the engine continues. While the last flush failed this way, writes get `resource_exhausted`, and the engine tries the flush again at most once per second.
+- A new log or `MANIFEST.tmp`: the committer deletes the file and changes nothing in memory. The old snapshot, `flushed_seq` and marks stay. If no new log can be created, the memtable is not sealed.
+- A sync that reports "disk full" is a failed sync, not a full disk.
 
 ## 5. Log
 
@@ -82,7 +89,7 @@ File name: `<number>.wal`. Integers are little-endian.
 | Field | Bytes | Meaning |
 |---|---|---|
 | magic | 4 | marks a group |
-| crc | 4 | CRC32C of the database's 16 secret bytes, then everything after this field, without padding |
+| crc | 4 | CRC32C of the database's 16 secret bytes, the file number (8), the position of the group in the file (8), then everything after this field, without padding |
 | length | 4 | payload bytes, at most 64 MiB plus the request headers |
 | count | 4 | requests in the group. 0 means a seal |
 | epoch | 8 | goes up at each open |
@@ -95,6 +102,7 @@ File name: `<number>.wal`. Integers are little-endian.
 
 - A group never shares a block with an earlier group. A torn write then cannot damage confirmed data, if the drive leaves other 4096-byte blocks alone.
 - The secret bytes are in the manifest. No client ever sees them. Without them, stored data could look like a group.
+- The file number and the position are part of the checksum but are not stored. A copy of a group in any other place is then never valid, for example inside a row that holds a copy of a log file.
 - **Seal:** after 200 ms without writes, and at close: sync the log, write one empty group with the new `durable_group`, sync again.
 
 **Rotation** (start of a new file)
@@ -105,14 +113,20 @@ File name: `<number>.wal`. Integers are little-endian.
 **Reading at open.** The manifest names the oldest live log and its first group number.
 1. Ignore logs with a lower number. Refuse to open if the oldest live log is missing.
 2. A file with a bad header and no valid group in any block is ignored. If it holds a valid group, refuse.
-3. Read groups in order. Check magic, length, CRC, epoch and group number.
+3. Read groups in order. Check magic, length, CRC, epoch and group number. The epoch of a group must equal the epoch in the header **of its own file**. The epoch in the manifest is not used here.
 4. If a read returns an error, refuse to open.
 5. At the first bad group `B`, look at all later blocks of this file and at all later files.
-   A valid group with `durable_group >= B`, or a valid file header with first group number `> B`, proves that `B` was safe. Then confirmed data is damaged: refuse to open and change nothing.
+   Each of these proves that `B` was safe:
+   - a valid group with `durable_group >= B`;
+   - a valid file header **with the same epoch as the file of `B`** and a first group number `> B`;
+   - the `durable_group` of the manifest, if it is `>= B`. This also holds if the logs simply end before it.
+
+   Then confirmed data is damaged: refuse to open and change nothing.
+   *A header with a newer epoch proves nothing. An open that did not finish has written it.*
 6. Otherwise it is a torn end. Drop `B` and everything after it. Report the file, the position and the size.
 7. Never write to an old log file again.
 
-**Limit:** damage in groups that no later group, seal or header proves is dropped like a torn end. With `disk` writes, this is the last group of a busy log.
+**Limit:** damage in groups that no later group, seal, header or manifest proves is dropped like a torn end. With `disk` writes, this is the last group of a busy log.
 
 ## 6. Files
 
@@ -137,12 +151,13 @@ MANIFEST             the list of live files and marks
 
 Every byte is checked before use. **After the checksum passes, every offset, length, count and row number is still checked against its limit.** An unknown reader flag means "refuse to open".
 
-**Segment:** row count, ids, id table, metadata, text, one vector section and one presence bitmap for each vector field, 8-bit codes, the keyword index, the field index.
-A segment holds at most one version of an id.
+**Segment:** row count, ids, metadata, text, one vector section and one presence bitmap for each vector field, 8-bit codes, the keyword index, the field index.
+A segment holds at most one version of an id. The id table is not stored. It is built in memory when the file is opened (D28).
 
 **Manifest**
 - database id, secret bytes, format version, generation, epoch, next file number;
-- `flushed_seq`, and all schemas **as they were at `flushed_seq`**;
+- `flushed_seq`, and all schemas and the next collection number **as they were at `flushed_seq`**;
+- `durable_group`: the highest group that was synced when this manifest was written;
 - the oldest live log and its first group number;
 - for each segment: collection, file, row count, graph files, **the row numbers of all marks**, and the time of the oldest mark;
 - purge state: started up to seq, complete up to seq.
@@ -153,23 +168,25 @@ Marks have no files of their own. They cost at most one bit for each row. A merg
 1. The worker has written and synced every new file.
 2. The committer copies each mark that arrived meanwhile to the new segment: from the sealed memtable at a flush, from the old segments at a merge.
 3. It syncs the folder.
-4. It builds the manifest with **every mark known now**. It makes sure that the log is synced up to the highest seq in those marks and files. *Without this, a merge could drop an old row because of a newer write that a power cut then removes.*
+4. If any log group is not synced, it syncs the log. Then it builds the manifest with **every mark known now**. *Without the sync, a merge could drop an old row because of a newer write that a power cut then removes. Looking at the marks is not enough, because a merge removes a row together with its mark.*
 5. It writes `MANIFEST.tmp`, syncs it, renames it to `MANIFEST` and syncs the folder.
 6. It installs the new snapshot. Only now does it delete files that the manifest no longer lists.
 7. It syncs the folder. Only now may it report them as gone.
 
 Only a flush or a recovery changes `flushed_seq`.
 
+**Discarded work.** The committer discards a result, or a part of it, if a source segment is gone. It then deletes the new files of that part. *Otherwise a purge would wait forever for a file that nobody owns.*
+
 ## 7. Opening
 
-**New folder:** create the folder, sync its parent, take the lock, publish an empty manifest before any other file, then continue as below.
+**No manifest and no data file:** create the folder if it does not exist, take the lock, **sync the parent folder**, publish an empty manifest before any other file, then continue as below. It does not matter who created the folder.
 **No manifest, but data files exist:** refuse and delete nothing.
 
 1. Take the lock (section 13).
 2. Read the manifest and check it. If it is damaged, refuse and delete nothing.
 3. Check that every listed file exists, belongs to this database, and has a valid header and footer.
 4. Read the log (section 5) and apply it in memory. Nothing has been written so far.
-5. Publish the manifest that was just read again, with a new epoch and generation. *It may exist only in the OS cache.* Then delete orphans, except logs.
+5. Write the manifest that was just read once more, with a new epoch, generation and next file number. Add nothing else, and no marks from the log. *The one that was read may exist only in the OS cache.* Then delete orphans, except logs.
 6. Write the complete recovered state to new files: rows and schemas, with all marks in the manifest.
 7. Start a new log file. Publish a manifest with the new `flushed_seq` and the new oldest live log.
 8. Delete the old logs. Sync the folder.
@@ -187,10 +204,10 @@ The id table and the keyword lists have one lock. A search takes it at most once
 - **Replacing a row** is a delete and an insert with the same seq. The new row stores the position of the older version, so a read at an older snapshot finds it.
 - **Finding a row by id:** the memtables, newest first, then each segment's own id table. There is no global table, so a merge has nothing to update.
 
-**Flush**, when the memtable reaches 64 MiB, or the log reaches 256 MiB, or the log holds a delete older than the purge age, or on request:
+**Flush**, when the memtable reaches 64 MiB, or the log reaches 256 MiB, or the log holds a delete or a drop older than the purge age, or on request:
 1. The committer seals the memtable at seq `L`, keeps a copy of the schemas, and rotates the log.
 2. A worker writes one segment for each changed collection, with the rows visible at `L`. No graph is built here.
-3. The committer publishes with `flushed_seq = L`.
+3. The committer publishes with `flushed_seq = L`. It leaves out all segments of collections that did not exist at `L`, so a dropped collection leaves the folder at the next flush.
 
 One flush runs at a time, in order. At most 2 sealed memtables wait. After that, writers wait too.
 
@@ -250,20 +267,28 @@ Declared fields use the field index. Other fields are read row by row. Both must
 
 **Purge** is a job in the merge queue, so no merge runs at the same time.
 1. Flush.
-2. Rewrite every segment that holds a marked row or a dropped field. Remove the files of dropped collections.
-3. Publish with `purge started` up to the seq. Delete the old files and logs. Sync the folder.
+2. Rewrite every segment that holds a marked row or a dropped field.
+3. Publish with `purge started` up to the seq **of the flush in step 1**. Delete the old files and logs. Sync the folder.
 4. Wait until no search, backup or waiting sample uses the old files.
-5. Check that every data file in the folder is listed in the manifest.
-6. Publish `purge complete` up to the seq. The stats show it as `purged_seq`.
+5. Check that every data file in the folder is listed in the manifest, or belongs to a flush that is running now. Otherwise wait and check again.
+6. Publish `purge complete` up to the same seq. The stats show it as `purged_seq`.
 
 This means "no file in this folder holds these rows". It says nothing about backups, OS snapshots, synced folders, swap or SSD cells. The purge age counts only while the database is open.
 
-**Backup:** flush, and hold that manifest and its files. Copy the files to a new folder and sync them. Write an empty log and then the manifest. Sync the folder and its parent. Open the copy once and check it.
+**Backup**
+1. The committer syncs the log. In the same step it holds the current manifest, its files, its live logs and the length of the newest log. Nothing on hold is deleted.
+2. Copy the files, and the logs up to that length, to a new folder. Sync them. Copy the manifest last. Sync the folder and its parent.
+3. Open the copy once and check it. This normal recovery applies the log.
+
+*The logs belong to the copy. The manifest can hold a mark whose new row is only in the log. With an empty log, that row would vanish from the copy.*
+A backup needs no flush. It costs up to 256 MiB of log for each live log.
 **Check** reads every live file and never writes. **Salvage** reads whatever is valid, writes a new folder, and lists what it could not read.
 
 ## 13. One owner
 
-- An `fcntl` lock on `LOCK`, plus a table of open folders inside the process. Every file has the "close on exec" flag.
+- An `fcntl` lock on `LOCK`, plus a table of open folders inside the process. The table uses the device and inode number of `LOCK`, not the path, and the engine asks the table before it opens `LOCK`.
+- The owner opens `LOCK` once and uses this one handle for everything. No other code opens it. *The OS drops the lock when any handle to the file is closed.*
+- Every file has the "close on exec" flag.
 - Opening the same folder twice in one process gives the same database.
 - The process number is stored at open. A call from another process number (after a fork) fails at once.
 - `LOCK` holds the process number and the server address. The error message prints both and names the server option.
@@ -282,6 +307,8 @@ This means "no file in this folder holds these rows". It says nothing about back
 - After a bulk load, a search visits several segments. The review measured 2.0 times the time of one graph at equal recall.
 - macOS ARM64 is tested. Linux has build files, but nothing has run there yet. Windows is not supported.
 - We cannot test a real power cut. We test a simulated one.
+- If other programs fill the disk, an open can fail, because it must write the rows of the log. No data is lost. Free some space and open again.
+- A backup has the same database id and file numbers as the original. Do not copy single files from one folder to the other.
 - Do not place the folder in a synced or network folder.
 
 ## 16. Tests
@@ -303,7 +330,13 @@ This means "no file in this folder holds these rows". It says nothing about back
 
 **A pure crash must never cause a refusal to open.** A bit flip may cause one, but never a wrong answer, except for damage in the last log group (section 5).
 
-**Planted bugs:** all 17 findings of review A, findings S1, S2, S5, S6, S8, S10 and S13 of review B, and the list in report 07.
+**Planted bugs:** all 17 findings of review A, all findings of review A2 that concern the engine, findings S1, S2, S5, S6, S8, S10 and S13 of review B, and the list in report 07.
+Three of them need care, because a second rule hides them or because they are rare:
+- "no empty manifest first" is planted together with "no second write of the manifest at open";
+- "no file check in the purge" is planted together with "the worker leaves its failed file";
+- "two jobs at once" and "a discarded part leaves its file" each need a written test. Random runs almost never reach them.
+
+**Manual mode.** The engine can run without threads. Writes run on the calling thread, and flush, merge, purge, seal and publish are steps that a test calls in any order. One seed then gives one run, and a test can build an exact crossing.
 
 ## 17. Build order
 
