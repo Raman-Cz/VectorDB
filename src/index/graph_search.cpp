@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <string>
 #include <vector>
 
 #include "base/plant.h"
@@ -12,7 +13,7 @@
 namespace vw::index {
 namespace {
 
-constexpr uint64_t kListsPerQuestion = 64;  // neighbour lists between two calls of should_stop
+constexpr uint64_t kNoLimit = ~uint64_t{0};
 
 // How far a query is from a node, by code. Only the order matters, so what is equal for all rows is
 // left out: for kDot the product with the mean, for the others the length of the query.
@@ -47,93 +48,100 @@ class QueryDistance {
 class GraphSearch {
  public:
   GraphSearch(const GraphData& graph, const VectorSet& vectors, std::span<const float> query,
-              const SearchOptions& options)
-      : graph_(graph), vectors_(vectors), query_(query), options_(options) {}
+              const SearchOptions& options, uint64_t work_limit)
+      : graph_(graph), vectors_(vectors), query_(query), options_(options), work_limit_(work_limit),
+        question_(options) {
+    if (VW_PLANT("index.work_limit_ignored")) work_limit_ = kNoLimit;
+  }
 
-  SearchResult run(const QueryDistance& distance, uint32_t effort, uint64_t work_limit) {
+  SearchResult run(const QueryDistance& distance, uint32_t effort) {
     ScratchPool::Lease lease = graph_.scratch.take();
     Scratch& scratch = *lease;
     start_walk(scratch, graph_.nodes);
-    if (VW_PLANT("index.work_limit_ignored")) work_limit = ~uint64_t{0};
-    // The unreachable nodes are compared in every search, so they count as work from the start.
-    const uint64_t always = graph_.unreachable.size();
-    result_.gave_up = always > work_limit;
-    if (!result_.gave_up) find(scratch, distance, effort, work_limit - always);
-    if (result_.gave_up) return std::move(result_);
-
-    // `unreachable` lists what a walk from the entry cannot meet. The walk also starts at a second
-    // node, and from there it can meet some of them. The marks keep a node from being ranked twice.
-    scratch.visited.restart(graph_.nodes);
-    TopK top(options_);
-    rank(scratch.found, scratch.visited, top);
-    if (!VW_PLANT("index.unreachable_not_added")) rank(graph_.unreachable, scratch.visited, top);
-    result_.hits = top.take();
+    if (options_.allowed == nullptr || VW_PLANT("index.filter_does_not_decide_stop")) {
+      find(scratch, distance, effort, [](uint32_t) { return true; });
+    } else {
+      find(scratch, distance, effort, [this](uint32_t node) { return allowed(node); });
+    }
+    if (!result_.gave_up) rank(scratch.found);
+    result_.stopped = question_.stopped();
     return std::move(result_);
   }
 
  private:
-  bool allowed(uint32_t node) const {
-    if (options_.allowed == nullptr) return true;
+  bool allowed(uint32_t node) {
     bool any = false;
-    graph_.for_each_row(node, [&](uint32_t row) { any = any || options_.allowed->test(row); });
+    graph_.for_each_row(node, [&](uint32_t row) {
+      any = options_.allowed->test(row);
+      return !any && !question_.stop(1);
+    });
     return any;
   }
 
-  void find(Scratch& scratch, const QueryDistance& distance, uint32_t effort, uint64_t work_limit) {
-    uint64_t lists = 0;
-    const auto may_compare = [&](size_t more) {
-      if (more > work_limit - result_.visited) {
-        result_.gave_up = true;
-      } else if (++lists % kListsPerQuestion == 0 && options_.should_stop && options_.should_stop()) {
-        result_.stopped = true;
-      } else {
-        result_.visited += more;
-        return true;
-      }
+  // Asked before `more` nodes are compared by code. False ends the walk.
+  bool may_compare(uint64_t more) {
+    if (more > work_limit_ - result_.visited) {
+      result_.gave_up = true;
       return false;
-    };
-    const auto links_of = [&](uint32_t node, uint32_t level) { return graph_.neighbours(node, level); };
-    if (!may_compare(1)) return;
-    const Near entry{distance(graph_.entry), graph_.entry};
-    Near at = entry;
-    if (!descend(at, graph_.levels[graph_.entry], 1, distance, links_of, may_compare) && result_.gave_up) return;
-
-    const auto search_from = [&](auto accepts) {
-      // Starting at the entry too makes a complete walk meet every node that is not in `unreachable`.
-      add_start(scratch, effort, at, accepts);
-      add_start(scratch, effort, entry, accepts);
-      if (!result_.stopped) walk(scratch, 0, effort, distance, links_of, accepts, may_compare);
-    };
-    if (options_.allowed == nullptr || VW_PLANT("index.filter_does_not_decide_stop")) {
-      search_from([](uint32_t) { return true; });
-    } else {
-      search_from([this](uint32_t node) { return allowed(node); });
     }
+    if (question_.stop(more)) return false;
+    result_.visited += more;
+    return true;
   }
 
-  static uint32_t node_of(const Near& near) { return near.node; }
-  static uint32_t node_of(uint32_t node) { return node; }
+  // Leaves the best `effort` accepted nodes in scratch.found.
+  template <class Accepts>
+  void find(Scratch& scratch, const QueryDistance& distance, uint32_t effort, Accepts accepts) {
+    const auto may = [this](uint64_t more) { return may_compare(more); };
+    const auto links_of = [this](uint32_t node, uint32_t level) { return graph_.neighbours(node, level); };
+    if (!may(1)) return;
+    const Near entry{distance(graph_.entry), graph_.entry};
+    Near at = entry;
+    descend(at, graph_.levels[graph_.entry], 1, distance, links_of, may);
+    if (result_.gave_up) return;
+    // The entry and the extra starts together reach every node, so a complete walk meets all of them.
+    add_start(scratch, effort, at, accepts);
+    add_start(scratch, effort, entry, accepts);
+    if (!VW_PLANT("index.starts_not_used")) {
+      const std::vector<uint32_t>& starts = graph_.starts;
+      for (size_t i = 0; i < starts.size(); ++i) {
+        if (i + 4 < starts.size()) distance.prefetch(starts[i + 4]);
+        if (!may(1)) return;
+        add_start(scratch, effort, {distance(starts[i]), starts[i]}, accepts);
+      }
+    }
+    if (!question_.stopped()) walk(scratch, 0, effort, distance, links_of, accepts, may);
+  }
 
-  // Compares the vectors of these nodes in full. The rows of one node are equal, so one comparison
-  // gives the score of all of them.
-  template <class List>
-  void rank(const List& nodes, VisitedMarks& ranked, TopK& top) {
-    for (size_t i = 0; i < nodes.size(); ++i) {
-      if (i + 4 < nodes.size()) __builtin_prefetch(vectors_.at(graph_.first_row(node_of(nodes[i + 4]))));
-      const uint32_t node = node_of(nodes[i]);
-      if (!allowed(node) || (!ranked.first_visit(node) && !VW_PLANT("index.node_ranked_twice"))) continue;
-      const float score = full_score(vectors_, query_.data(), graph_.first_row(node));
+  // Compares the vectors of the found nodes in full, the closest first. The rows of one node are
+  // equal, so one comparison gives the score of all of them. After a stop, k rows are enough.
+  void rank(std::vector<Near>& found) {
+    std::sort(found.begin(), found.end(), closer);
+    TopK top(options_);
+    uint64_t rows = 0;
+    const auto enough = [&] { return question_.stopped() && rows >= options_.k; };
+    for (size_t i = 0; i < found.size() && !enough(); ++i) {
+      if (i + 4 < found.size()) __builtin_prefetch(vectors_.at(graph_.first_row(found[i + 4].node)));
+      const float score = full_score(vectors_, query_.data(), graph_.first_row(found[i].node));
       ++result_.full_checks;
-      graph_.for_each_row(node, [&](uint32_t row) {
-        if (options_.allowed == nullptr || options_.allowed->test(row)) top.add({row, score});
+      graph_.for_each_row(found[i].node, [&](uint32_t row) {
+        question_.stop(1);
+        if (options_.allowed == nullptr || options_.allowed->test(row)) {
+          top.add({row, score});
+          ++rows;
+        }
+        return !enough();
       });
     }
+    result_.hits = top.take();
   }
 
   const GraphData& graph_;
   const VectorSet& vectors_;
   const std::span<const float> query_;
   const SearchOptions& options_;
+  uint64_t work_limit_;
+  StopQuestion question_;
   SearchResult result_;
 };
 
@@ -144,13 +152,14 @@ Result<SearchResult> search_graph(const Graph& graph, const VectorSet& vectors, 
                                   const SearchOptions& options) {
   VW_TRY(check_search(vectors, &codes, query, options));
   const GraphData& data = *graph.data_;
-  if (data.count != vectors.count) {
-    return invalid("the graph has " + std::to_string(data.count) + " rows, but the vectors have " +
-                   std::to_string(vectors.count));
+  if (data.count != vectors.count || data.dim != vectors.dim || data.metric != vectors.metric) {
+    return invalid("the graph has " + std::to_string(data.count) + " rows of " + std::to_string(data.dim) +
+                   " numbers, the vectors have " + std::to_string(vectors.count) + " rows of " +
+                   std::to_string(vectors.dim) + ", or the metrics differ");
   }
   if (options.k == 0 || data.nodes == 0) return SearchResult{};
   const QueryDistance distance(data, codes, query);
-  return GraphSearch(data, vectors, query, options).run(distance, std::max(effort, options.k), work_limit);
+  return GraphSearch(data, vectors, query, options, work_limit).run(distance, std::max(effort, options.k));
 }
 
 }  // namespace vw::index

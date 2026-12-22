@@ -3,11 +3,14 @@
 // Design: docs/DESIGN.md section 9, docs/reviews/plan-b-search.md S6.
 #pragma once
 
+#include <atomic>
+
 #include "index/graph_data.h"
 
 namespace vw::index {
 
 // Sets data.nodes, data.row_at and data.rows. Node numbers follow the first row of each node.
-void group_copies(const VectorSet& vectors, ThreadPool& pool, GraphData& data);
+// False: `cancel` was set.
+bool group_copies(const VectorSet& vectors, ThreadPool& pool, const std::atomic<bool>* cancel, GraphData& data);
 
 }  // namespace vw::index
