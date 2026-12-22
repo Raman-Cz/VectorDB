@@ -69,3 +69,15 @@ endif()
 
 add_test(NAME code_rules COMMAND ${CMAKE_COMMAND} -E env python3 ${PROJECT_SOURCE_DIR}/tools/check_rules.py)
 set_tests_properties(code_rules PROPERTIES LABELS unit)
+
+# The tests of the Python package, if this Python has pytest. For another one: -DVW_PYTHON=/path/to/python.
+# A checked library cannot run inside of a normal Python, so the presets debug and tsan leave them out.
+set(VW_PYTHON python3 CACHE STRING "The Python that runs the tests in python/tests. It needs pytest, and numpy for some tests")
+execute_process(COMMAND ${VW_PYTHON} -c "import pytest" RESULT_VARIABLE vw_no_pytest OUTPUT_QUIET ERROR_QUIET)
+if(vw_no_pytest)
+  message(STATUS "${VW_PYTHON} has no pytest, so the tests of the Python package do not run")
+elseif(NOT VW_SANITIZE)
+  add_test(NAME python COMMAND ${VW_PYTHON} -m pytest -q -p no:cacheprovider ${PROJECT_SOURCE_DIR}/python/tests)
+  set_tests_properties(python PROPERTIES LABELS unit TIMEOUT 600 ENVIRONMENT
+    "VECWELL_LIBRARY=$<TARGET_FILE:vecwell_c>;PYTHONPATH=${PROJECT_SOURCE_DIR}/python;PYTHONDONTWRITEBYTECODE=1")
+endif()
