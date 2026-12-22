@@ -11,16 +11,24 @@ using toy::State;
 namespace {
 
 Status first_of(const model::Codes& codes) {
-  return codes.empty() ? Status() : Status(*codes.begin(), "the request breaks a rule");
+  if (codes.empty()) return {};
+  const bool confused = *codes.begin() == Code::kNotFound && VW_PLANT("model.unknown_field_is_invalid");
+  return {confused ? Code::kInvalidArgument : *codes.begin(), "the request breaks a rule"};
 }
 
 }  // namespace
 
+Status Database::Impl::accepts(const model::Codes& codes) const {
+  if (VW_PLANT("model.read_only_before_the_check")) VW_TRY(writable());
+  VW_TRY(first_of(codes));
+  return writable();
+}
+
 Result<uint64_t> Database::create_collection(const CollectionSpec& spec) {
-  VW_TRY(impl_->writable());
+  VW_TRY(impl_->usable());
   model::Codes codes;
   model::check_spec(spec, codes);
-  VW_TRY(first_of(codes));
+  VW_TRY(impl_->accepts(codes));
   State next = impl_->state;
   if (next.collections.contains(spec.name)) return Status(Code::kAlreadyExists, "the name is taken");
   Collection collection{spec, {}};
@@ -37,7 +45,7 @@ Result<uint64_t> Database::drop_collection(const std::string& name) {
   VW_TRY(impl_->find(next, name).status());
   if (VW_PLANT("model.dropped_rows_return")) impl_->graves[name] = next.collections[name].rows;
   next.collections.erase(name);
-  VW_TRY(impl_->commit(std::move(next), Durability::kDisk, true));
+  VW_TRY(impl_->commit(std::move(next), Durability::kDisk, !VW_PLANT("model.drop_needs_space")));
   return impl_->state.seq;
 }
 
@@ -70,7 +78,7 @@ Result<uint64_t> Database::change_schema(const std::string& name, const SchemaCh
 }
 
 Result<WriteResult> Database::put(const std::string& name, std::vector<Row> rows, Durability durability) {
-  VW_TRY(impl_->writable());
+  VW_TRY(impl_->usable());
   State next = impl_->state;
   VW_ASSIGN(Collection* const collection, impl_->find(next, name));
   model::Codes codes;
@@ -79,7 +87,7 @@ Result<WriteResult> Database::put(const std::string& name, std::vector<Row> rows
     collection->rows.clear();
     impl_->state = std::move(next);
   }
-  VW_TRY(first_of(codes));
+  VW_TRY(impl_->accepts(codes));
   uint64_t inserted = 0;
   uint64_t replaced = 0;
   std::vector<std::string> seen;
@@ -113,12 +121,12 @@ Result<WriteResult> Database::put(const std::string& name, std::vector<Row> rows
 }
 
 Result<WriteResult> Database::set(const std::string& name, std::vector<RowChange> changes, Durability durability) {
-  VW_TRY(impl_->writable());
+  VW_TRY(impl_->usable());
   State next = impl_->state;
   VW_ASSIGN(Collection* const collection, impl_->find(next, name));
   model::Codes codes;
   model::check_changes(collection->spec, changes, codes);
-  VW_TRY(first_of(codes));
+  VW_TRY(impl_->accepts(codes));
   uint64_t changed = 0;
   std::vector<std::string> missing;
   for (size_t i = 0; i < changes.size(); ++i) {
@@ -156,18 +164,18 @@ Result<WriteResult> Database::set(const std::string& name, std::vector<RowChange
 }
 
 Result<WriteResult> Database::remove(const std::string& name, const std::vector<std::string>& ids, Durability durability) {
-  VW_TRY(impl_->writable());
+  VW_TRY(impl_->usable());
   State next = impl_->state;
   VW_ASSIGN(Collection* const collection, impl_->find(next, name));
   model::Codes codes;
   for (const std::string& id : ids) model::check_id(id, codes);
-  VW_TRY(first_of(codes));
+  VW_TRY(impl_->accepts(codes));
   const uint64_t deleted = std::erase_if(
       collection->rows, [&](const Row& row) { return std::find(ids.begin(), ids.end(), row.id) != ids.end(); });
   if (deleted > 0 && VW_PLANT("model.delete_not_saved")) {
     ++next.seq;
     impl_->state = std::move(next);
-  } else if (!ids.empty()) {  // missing ids get a seq too, but a set() without a row does not: both are right
+  } else if (deleted > 0 || (!ids.empty() && VW_PLANT("model.no_change_gets_a_seq"))) {
     VW_TRY(impl_->commit(std::move(next), durability, true));
   }
   WriteResult result = impl_->answer(durability);
@@ -187,7 +195,6 @@ Result<uint64_t> Database::count_where(const std::string& name, const filter::Fi
 }
 
 Result<WriteResult> Database::remove_where(const std::string& name, const filter::Filter& filter, Durability durability) {
-  VW_TRY(impl_->writable());
   VW_TRY(count_where(name, filter).status());
   std::vector<std::string> ids;
   for (const Row& row : impl_->state.collections.at(name).rows) {
@@ -200,7 +207,7 @@ Result<GetResult> Database::get(const std::string& name, const std::vector<std::
   VW_TRY(impl_->usable());
   VW_ASSIGN(Collection* const collection, impl_->find(impl_->state, name));
   model::Codes codes;
-  for (const std::string& id : ids) model::check_id(id, codes);
+  model::check_get(ids, codes);
   VW_TRY(first_of(codes));
   GetResult result;
   result.seq = impl_->state.seq;
@@ -220,6 +227,7 @@ Result<ListResult> Database::list(const std::string& name, const ListRequest& re
   VW_ASSIGN(const Collection* const collection, impl_->find(impl_->state, name));
   model::Codes codes;
   model::check_list(collection->spec, request, codes);
+  if (VW_PLANT("model.no_page_limit")) codes.erase(Code::kTooLarge);
   VW_TRY(first_of(codes));
   ListResult result = toy::list(*collection, request);
   result.seq = impl_->state.seq;

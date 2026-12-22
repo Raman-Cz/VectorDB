@@ -3,6 +3,19 @@
 #include "model/runner.h"
 
 namespace vw::model {
+namespace {
+
+bool is_ours(const std::string& path) { return path == kFolder || path.starts_with(kFolder + "/"); }
+
+// The toy engine calls its list of files `state`.
+bool is_manifest(const std::string& path) {
+  for (const char* name : {"/MANIFEST", "/MANIFEST.tmp", "/state", "/state.tmp"}) {
+    if (path == kFolder + name) return true;
+  }
+  return false;
+}
+
+}  // namespace
 
 std::string text_of(const Codes& codes) {
   std::string text;
@@ -16,10 +29,12 @@ Runner::Trouble Runner::trouble_in_this_call() const {
     if (event.result == Code::kOk) continue;
     const bool sync = event.verb == Verb::kSync || event.verb == Verb::kSyncFolder;
     const bool full = event.result == Code::kResourceExhausted;
+    const bool ours = is_ours(event.path);
     trouble.read = trouble.read || event.verb == Verb::kRead;
     trouble.change = trouble.change || event.verb != Verb::kRead;
+    trouble.copy = trouble.copy || (event.verb != Verb::kRead && !ours);
     // A full disk is no riddle: the change did not happen. Only a part of a log write can stay.
-    trouble.riddle = trouble.riddle || (event.verb != Verb::kRead && (sync || !full || event.path.ends_with(".wal")));
+    trouble.riddle = trouble.riddle || (ours && event.verb != Verb::kRead && (sync || !full || event.path.ends_with(".wal")));
   }
   return trouble;
 }
@@ -38,7 +53,7 @@ void Runner::judge_error(const Status& status, const Codes& legal, const std::st
     if (code == Code::kOutcomeUnknown || code == Code::kReadOnly) return;
   }
   if ((disk_.stopped() || trouble.change || trouble.read) && code == Code::kIoError) return;
-  if (trouble.read && code == Code::kDamaged) return;
+  if (trouble.copy && code == Code::kDamaged) return;  // a backup reads its copy, and a failed sync has lost bytes of it
   if (code == Code::kResourceExhausted) {
     if (disk_.stopped() || trouble.change || fs_.full() || was_full_ || work_.tight_memory) return;
     if (db_->stats().waiting_memtables >= 2) return;
@@ -46,45 +61,55 @@ void Runner::judge_error(const Status& status, const Codes& legal, const std::st
   fail(what + " answered " + status.to_string() + ", but it should answer " + text_of(legal));
 }
 
-// Which failures must stop the writes, and which must not.
+// Which failures must stop the writes, and which must not. A failed read, a failed remove and every
+// failure in another folder must not.
 void Runner::check_events() {
   const std::vector<DiskEvent> events = fs_.events_since(events_seen_);
   events_seen_ += events.size();
   bool must_stop_after_this_call = answered_unknown_;
   for (const DiskEvent& event : events) {
-    const bool ours = event.path == kFolder || event.path.starts_with(kFolder + "/");
+    const bool ours = is_ours(event.path);
     if (event.verb == Verb::kRead) {  // "A write or sync of the disk failed" is the only reason to stop
       counters_.add("failed read");
-      read_failed_ = true;
+      disturbed_ = true;
       continue;
     }
     if (must_be_read_only_ && ours && !config_.threads) {
-      fail("the engine goes on after a failed sync or log write: " + describe(event));
+      fail("the engine goes on after a failed sync, log write or manifest change: " + describe(event));
     }
     if (event.result == Code::kOk || event.stopped) continue;
-    const bool log = event.path.ends_with(".wal");
-    const bool log_group = log && event.verb == Verb::kWrite && event.offset > 0;
+    disturbed_ = true;
+    const bool full = event.result == Code::kResourceExhausted;
     if (event.verb == Verb::kSync || event.verb == Verb::kSyncFolder) {
       counters_.add("failed sync");
-      may_be_read_only_ = true;
-      if (ours) must_be_read_only_ = sync_failed_ = true;
+      if (ours) may_be_read_only_ = must_be_read_only_ = sync_failed_ = true;
       continue;
     }
-    if (log && event.verb == Verb::kWrite) broken_logs_.insert(event.path);
-    if (event.result == Code::kResourceExhausted) {
+    if (full) {
       counters_.add(event.verb == Verb::kWrite    ? "write on a full disk"
                     : event.verb == Verb::kRemove ? "a full disk refused to remove a file"
                                                   : "a full disk refused another change");
       was_full_ = true;
     } else {
       counters_.add(event.verb == Verb::kWrite ? "failed write" : "failed create, rename, remove or lock");
-      may_be_read_only_ = true;
     }
-    if (log && event.verb == Verb::kRemove) {
-      may_be_read_only_ = true;  // a log that was never complete could later hide confirmed groups
+    if (!ours) {
+      counters_.add("a change of a backup failed");
+      continue;
+    }
+    const bool log = event.path.ends_with(".wal");
+    if (event.verb == Verb::kRemove) {  // a log that was never complete could later hide confirmed groups
       must_stop_after_this_call = must_stop_after_this_call || broken_logs_.contains(event.path);
+      continue;
     }
-    if (log_group && ours) may_be_read_only_ = must_be_read_only_ = true;
+    if (log && event.verb == Verb::kWrite) broken_logs_.insert(event.path);
+    if (log && event.verb == Verb::kWrite && event.offset > 0) {
+      may_be_read_only_ = must_be_read_only_ = true;
+    } else if (!full) {
+      may_be_read_only_ = true;
+      const bool name = event.verb == Verb::kCreate || event.verb == Verb::kRename;
+      must_stop_after_this_call = must_stop_after_this_call || (name && is_manifest(event.path));
+    }
   }
   if (must_stop_after_this_call) may_be_read_only_ = must_be_read_only_ = true;
   answered_unknown_ = false;
@@ -95,7 +120,7 @@ void Runner::check_stats() {
   check_events();  // with threads, a failure can happen just before stats()
   if (stats.read_only && !read_only_) counters_.add("read-only");
   read_only_ = stats.read_only;
-  require(read_only_ || !must_be_read_only_ || config_.threads, "the database is not read-only after a failed sync or log write");
+  require(read_only_ || !must_be_read_only_ || config_.threads, "the database is not read-only after a failed sync, log write or manifest change");
   require(!read_only_ || may_be_read_only_, "read-only without a failed write or sync: " + stats.read_only_reason);
   require(stats.seq == now().seq, "stats: seq is " + std::to_string(stats.seq) + ", not " + std::to_string(now().seq));
   require(stats.epoch == last_epoch_, "the epoch changed while the database was open");

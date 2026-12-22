@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <bit>
 
+#include "model/words.h"
+
 namespace vw::model {
 namespace {
 
@@ -12,20 +14,7 @@ using filter::List;
 using filter::Object;
 using filter::Value;
 
-std::string quoted(const std::string& text) {
-  std::string out = "\"";
-  for (const char c : text.substr(0, 60)) {
-    const auto byte = static_cast<unsigned char>(c);
-    if (byte < 0x20 || byte == 0x7F) {
-      constexpr const char* kDigits = "0123456789ABCDEF";
-      out += {'\\', 'x', kDigits[byte >> 4], kDigits[byte & 15]};
-    } else {
-      out += c;
-    }
-  }
-  if (text.size() > 60) out += "... " + std::to_string(text.size()) + " bytes";
-  return out + "\"";
-}
+std::string quoted(const std::string& text) { return "\"" + printable(text, 60) + "\""; }
 
 template <class Items, class Show>
 std::string joined(const Items& items, Show show, size_t limit = 12) {
@@ -105,6 +94,23 @@ std::string text_of(Fault fault) {
 }
 
 }  // namespace
+
+std::string printable(const std::string& text, size_t limit) {
+  std::string out;
+  for (size_t at = 0; at < text.size();) {
+    const size_t start = at;
+    const std::optional<char32_t> character = next_character(text, at);
+    if (at > limit) return out + "... " + std::to_string(text.size()) + " bytes";
+    if (character && *character >= 0x20 && *character != 0x7F) {
+      out += text.substr(start, at - start);
+      continue;
+    }
+    constexpr const char* kDigits = "0123456789ABCDEF";
+    const auto byte = static_cast<unsigned char>(text[start]);
+    out += {'\\', 'x', kDigits[byte >> 4], kDigits[byte & 15]};
+  }
+  return out;
+}
 
 std::string describe(const Value& value) {
   if (std::holds_alternative<std::nullptr_t>(value.data)) return "null";

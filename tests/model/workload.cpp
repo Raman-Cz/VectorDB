@@ -45,7 +45,6 @@ class Generator {
   Op put(const std::string& collection);
   Op set(const std::string& collection);
   Op search(const std::string& collection);
-  void spoil(Op& op);
 
   CollectionSpec spec_of(const std::string& collection) const;
   std::string any_collection();
@@ -385,48 +384,6 @@ Op Generator::fault() {
   return op;
 }
 
-// Breaks one rule of a legal request.
-void Generator::spoil(Op& op) {
-  const std::vector<std::string> bad_ids = {"", std::string(513, 'x'), "line\nbreak", "\xFF\xFE", "\xED\xA0\x80"};
-  if (op.kind == Kind::kCreate) {
-    op.spec.name = dice_.from(std::vector<std::string>{"", "with space", std::string(65, 'n'), "docs/..", "caf\xC3\xA9"});
-  } else if (op.kind == Kind::kPut && !op.rows.empty()) {
-    Row& row = op.rows.back();  // the rows before it are fine, and must not be stored
-    const uint64_t way = dice_.pick(6);
-    if (way == 0) row.id = dice_.from(bad_ids);
-    if (way == 1) row.vectors["v9"] = {1, 2};
-    if (way == 2) row.texts["none"] = "text";
-    if (way == 3) row.metadata["year"] = {std::numeric_limits<double>::infinity()};
-    if (way == 4) row.metadata["tenant"] = {std::string("\xC0\xAF")};
-    if (way == 5 && !row.vectors.empty()) {
-      std::vector<float>& vector = row.vectors.begin()->second;
-      const uint64_t fault = dice_.pick(4);
-      if (fault == 0) vector.push_back(1);
-      if (fault == 1) vector[0] = std::numeric_limits<float>::quiet_NaN();
-      if (fault == 2) vector.assign(vector.size(), 0.0F);
-      if (fault == 3) vector[0] = 3e18F;
-    }
-  } else if (op.kind == Kind::kSearch) {
-    const uint64_t way = dice_.pick(7);
-    if (way == 0) op.search.k = 0;
-    if (way == 1) op.search.k = 1001;
-    if (way == 2) op.search.effort = dice_.chance(50) ? 9 : 4097;
-    if (way == 3) op.search.text = " ?! ";
-    if (way == 4) op.search.filter = Filter{};
-    if (way == 5) op.search.vector = std::vector<float>(17, 1.0F);
-    if (way == 6) op.search.vector_field = "v9";
-    if (way == 6 && !op.search.vector) op.search.vector = std::vector<float>{1};
-  } else if (op.kind == Kind::kList) {
-    if (dice_.chance(50)) op.list.limit = 0;
-    if (op.list.limit != 0) op.list.missing_vector = "v9";
-  } else if (op.kind == Kind::kRemoveWhere) {
-    op.filter = Filter{};
-    if (dice_.chance(50)) *op.filter = {filter::Op::kExists, "no_such", {}, {}};
-  } else if (op.kind == Kind::kRemove) {
-    op.ids.push_back(dice_.from(bad_ids));
-  }
-}
-
 void Generator::add(Op op) {
   op.salt = dice_.next();
   switch (op.kind) {
@@ -475,7 +432,7 @@ Workload Generator::make() {
     const uint64_t reads = shape_ == Shape::kPlain ? 35 : shape_ == Shape::kMixed ? 12 : 0;
     Op op = way < 60 - reads / 2 ? request() : way < 97 - reads ? background() : way < 97 ? read() : Op{.kind = Kind::kReopen};
     if (op.kind == Kind::kReopen && dice_.chance(30)) op.kind = Kind::kCheck;
-    if (dice_.chance(5)) spoil(op);
+    if (dice_.chance(5)) spoil(op, dice_);
     add(std::move(op));
   }
   if (shape_ == Shape::kDamage) add({.kind = Kind::kDamage});

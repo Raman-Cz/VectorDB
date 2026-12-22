@@ -36,13 +36,11 @@ Status Database::Impl::writable() const {
   return read_only.empty() ? Status() : Status(Code::kReadOnly, read_only);
 }
 
-Result<std::unique_ptr<File>> Database::Impl::write_file(const std::string& name, const Bytes& bytes) {
-  VW_ASSIGN(auto file, env.fs.create_or_replace(name));
+Status Database::Impl::fill(File& file, const Bytes& bytes) {
   const size_t half = bytes.size() / 2;
   const ByteSpan all(bytes);
-  VW_TRY(file->write_at(0, all.first(half)));
-  VW_TRY(file->write_at(half, all.subspan(half)));
-  return file;
+  VW_TRY(file.write_at(0, all.first(half)));
+  return file.write_at(half, all.subspan(half));
 }
 
 Status Database::Impl::stop_writing(const Status& cause) {
@@ -55,37 +53,48 @@ Status Database::Impl::save(const State& next, Durability level, const std::stri
   const bool os = level == Durability::kOs;
   const std::string temporary = join_path(target, os ? "os.tmp" : "state.tmp");
   const std::string final_name = join_path(target, os ? "state.os" : "state");
+  const bool copy = target != folder && !VW_PLANT("model.backup_failure_stops");  // it says nothing about our files
+  const auto stop = [&](const Status& cause) { return copy ? cause : stop_writing(cause); };
   const auto give_up = [&](const Status& cause) {  // nothing has changed yet
-    static_cast<void>(env.fs.remove(temporary).ok());
+    const Status removed = env.fs.remove(temporary);
+    if (!removed.ok() && VW_PLANT("model.failed_remove_stops")) read_only = removed.message();
     if (VW_PLANT("model.full_disk_stops") && cause.code() == Code::kResourceExhausted) read_only = "full";
     return cause;
   };
-  const Result<std::unique_ptr<File>> file = write_file(temporary, toy::write_state(next));
-  if (!file.ok()) return give_up(file.status());
+  const Result<std::unique_ptr<File>> file = env.fs.create_or_replace(temporary);
+  if (!file.ok()) {
+    const bool full = file.status().code() == Code::kResourceExhausted;
+    if (!full && !os && !copy && !VW_PLANT("model.goes_on_after_failed_create")) read_only = file.status().message();
+    return give_up(file.status());
+  }
+  if (const Status written = fill(*file.value(), toy::write_state(next)); !written.ok()) return give_up(written);
   const auto sync_file = [&]() -> Status {
     return os || VW_PLANT("model.no_sync") ? Status() : file.value()->sync(SyncKind::kFull);
   };
   const bool late_sync = VW_PLANT("model.rename_before_sync");
   if (!late_sync) {
-    if (const Status synced = sync_file(); !synced.ok()) return stop_writing(synced);
+    if (const Status synced = sync_file(); !synced.ok()) return stop(synced);
   }
   if (const Status renamed = env.fs.rename(temporary, final_name); !renamed.ok()) {
     const bool full = renamed.code() == Code::kResourceExhausted && !VW_PLANT("model.full_disk_is_unknown");
-    return full ? give_up(renamed) : stop_writing(renamed);
+    return full ? give_up(renamed) : stop(renamed);
   }
   if (os || VW_PLANT("model.no_folder_sync")) return {};
   if (const Status synced = env.fs.sync_folder(target); !synced.ok()) {
-    if (!VW_PLANT("model.unknown_called_failed")) return stop_writing(synced);
+    if (!VW_PLANT("model.unknown_called_failed")) return stop(synced);
     read_only = synced.message();
     return synced;
   }
   if (late_sync) {
-    if (const Status synced = sync_file(); !synced.ok()) return stop_writing(synced);
+    if (const Status synced = sync_file(); !synced.ok()) return stop(synced);
   }
   return {};
 }
 
 Status Database::Impl::commit(State next, Durability level, bool deletes) {
+  if (waiting() >= 2 && !VW_PLANT("model.accepts_with_two_waiting")) {
+    return {Code::kResourceExhausted, "two memtables wait for a flush"};
+  }
   const uint64_t size = toy::write_state(next).size();
   VW_ASSIGN(const uint64_t free, env.fs.free_space(folder));
   if (free < (deletes ? options.min_free_for_deletes : options.min_free_disk) + size) {
@@ -95,7 +104,10 @@ Status Database::Impl::commit(State next, Durability level, bool deletes) {
   const bool again = state.epoch > 2 && VW_PLANT("model.seq_again");
   next.seq = state.seq + (again ? 0 : 1);
   if (VW_PLANT("model.answer_before_write")) {
-    if (!late.empty()) VW_TRY(write_file(path("state.os"), late).status());
+    if (!late.empty()) {
+      VW_ASSIGN(auto file, env.fs.create_or_replace(path("state.os")));
+      VW_TRY(fill(*file, late));
+    }
     late = toy::write_state(next);
   } else {
     VW_TRY(save(next, level, folder));
@@ -123,6 +135,7 @@ Status Database::Impl::finish_purge() {
     if (!contains(names, name)) continue;
     if (VW_PLANT("model.purge_leaves_a_file") && std::string(name) == "state.os") continue;
     const Status removed = env.fs.remove(path(name));
+    if (!removed.ok() && VW_PLANT("model.failed_remove_stops")) read_only = removed.message();
     if (!removed.ok() && !VW_PLANT("model.purge_ignores_an_error")) return removed;
   }
   merge_wanted = false;
@@ -138,7 +151,7 @@ Status Database::Impl::finish_purge() {
 WriteResult Database::Impl::answer(Durability level) const {
   WriteResult result;
   result.seq = state.seq;
-  result.epoch = state.epoch;
+  result.epoch = VW_PLANT("model.no_epoch_in_answer") ? 0 : state.epoch;
   result.durability = durable_seq == state.seq ? Durability::kDisk : level;
   return result;
 }
@@ -160,7 +173,13 @@ Status Database::Impl::open() {
   } else if (contains(names, "state.os")) {
     return damaged("the state file is missing");
   } else {
-    VW_TRY(env.fs.sync_folder(parent_folder(folder)));
+    const Status synced = env.fs.sync_folder(parent_folder(folder));
+    if (!synced.ok() && !VW_PLANT("model.keeps_the_folder")) {  // the next sync would say ok, but the name is not safe
+      lock.reset();
+      for (const std::string& name : names) static_cast<void>(env.fs.remove(path(name)).ok());
+      static_cast<void>(env.fs.remove_folder(folder).ok());
+    }
+    VW_TRY(synced);
   }
   if (contains(names, "state.os")) {
     const Result<Bytes> read = read_all(env.fs, path("state.os"));
@@ -221,6 +240,7 @@ Stats Database::stats() const {
   stats.purged_seq = in.state.purged_seq;
   stats.epoch = in.state.epoch;
   stats.memory_budget = in.options.memory_budget;
+  stats.waiting_memtables = in.waiting();
   stats.recovery = in.recovery;
   for (const auto& [name, collection] : in.state.collections) {
     CollectionStats& entry = stats.collections[name];
