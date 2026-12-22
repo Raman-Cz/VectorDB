@@ -25,7 +25,9 @@ std::string text_of(const Codes& codes) {
 
 Runner::Trouble Runner::trouble_in_this_call() const {
   Trouble trouble;
-  for (const DiskEvent& event : fs_.events_since(call_start_)) {
+  // With threads, a step that began in an earlier call can end in this one, and give it its error.
+  const size_t start = config_.threads ? session_start_ : call_start_;
+  for (const DiskEvent& event : fs_.events_since(start)) {
     if (event.result == Code::kOk) continue;
     const bool sync = event.verb == Verb::kSync || event.verb == Verb::kSyncFolder;
     const bool full = event.result == Code::kResourceExhausted;
@@ -47,7 +49,7 @@ bool Runner::troubled() const {
 void Runner::judge_error(const Status& status, const Codes& legal, const std::string& what) {
   const Code code = status.code();
   if (legal.contains(code)) return;
-  if (read_only_ && code == Code::kReadOnly) return;
+  if (code == Code::kReadOnly && (read_only_ || (config_.threads && may_be_read_only_))) return;
   const Trouble trouble = trouble_in_this_call();
   if (disk_.stopped() || trouble.riddle || (trouble.change && config_.threads)) {
     if (code == Code::kOutcomeUnknown || code == Code::kReadOnly) return;
@@ -121,7 +123,7 @@ void Runner::check_stats() {
   if (stats.read_only && !read_only_) counters_.add("read-only");
   read_only_ = stats.read_only;
   require(read_only_ || !must_be_read_only_ || config_.threads, "the database is not read-only after a failed sync, log write or manifest change");
-  require(!read_only_ || may_be_read_only_, "read-only without a failed write or sync: " + stats.read_only_reason);
+  require(!read_only_ || may_be_read_only_ || disk_.stopped(), "read-only without a failed write or sync: " + stats.read_only_reason);
   require(stats.seq == now().seq, "stats: seq is " + std::to_string(stats.seq) + ", not " + std::to_string(now().seq));
   require(stats.epoch == last_epoch_, "the epoch changed while the database was open");
   require(stats.durable_seq <= stats.seq, "durable_seq is above seq");

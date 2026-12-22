@@ -15,6 +15,7 @@
 #include "model/compare.h"
 #include "model/model.h"
 #include "model/watch_fs.h"
+#include "model/watchdog.h"
 
 namespace vw::model {
 
@@ -49,6 +50,16 @@ class Runner {
   }
   void require_same(const std::string& difference, const std::string& what) const {
     if (!difference.empty()) fail(what + ": " + difference);
+  }
+  // Runs reads that must be right. A thread of the engine can reach the planned crash meanwhile. Then
+  // the disk gives nothing more, no answer counts, and the next call finds the stopped disk.
+  template <typename Reads>
+  void must_be_right(const Reads& reads) const {
+    try {
+      reads();
+    } catch (const Mismatch&) {
+      if (!config_.threads || !disk_.stopped()) throw;
+    }
   }
   void note(const std::string& line) { answers_.push_back(line); }
 
@@ -151,6 +162,8 @@ class Runner {
   Fault crash_kind_ = Fault::kPowerCut;
   bool crashed_ = false;       // config_.crash_at was reached
   bool ended_ = false;
+  size_t session_start_ = 0;  // the first disk event after the last open
+  std::optional<Watchdog> watchdog_;  // with threads
 };
 
 }  // namespace vw::model

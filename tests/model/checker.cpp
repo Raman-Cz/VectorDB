@@ -143,6 +143,7 @@ RunResult Runner::run() {
   try {
     Dice dice(config_.seed ^ config_.disk_seed ^ 0xD15C);
     crash_kind_ = config_.crash;
+    if (config_.threads) watchdog_.emplace(clock_, command_of(config_));
     if (config_.crash_at > 0) disk_.crash_at(config_.crash_at);
     open_through_faults(false, dice);
     for (const Op& op : work_.ops) {
