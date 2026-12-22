@@ -164,8 +164,10 @@ TEST_CASE("two files that both hold the same group number are damage") {
 }
 
 TEST_CASE("damaged bytes behind the last group of a file that was complete are damage") {
-  const Read read = read_images({Image(10, 3, 1).group(1, 0).add(pattern(500, 1)), Image(11, 3, 2).group(2, 1)});
-  CHECK(read.refused("00000010.wal at byte 8192 has damaged bytes"));
+  const Image older = Image(10, 3, 1).group(1, 0).add(pattern(500, 1));
+  for (const Image& next : {Image(11, 3, 2), Image(11, 3, 2).group(2, 1)}) {
+    CHECK(read_images({older, next}).refused("00000010.wal at byte 8192 has damaged bytes"));
+  }
 }
 
 TEST_CASE("a valid group with a number that is too high is damage, whatever it says about syncs") {

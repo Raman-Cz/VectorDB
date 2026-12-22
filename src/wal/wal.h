@@ -50,8 +50,8 @@ class LogWriter {
  public:
   // The first log after an open: create the file (it must not exist), write the header, sync the
   // file, sync the folder. For every later log use rotate().
-  // Error kResourceExhausted: the disk was full before the header was written. No new file is left,
-  // and the caller may go on with the old log. After any other error it must stop.
+  // Error kResourceExhausted: the disk was full before the header was written, and no new file is
+  // left. After any other error the engine must stop.
   // A full disk can also refuse to remove the new file. Then the file stays, and the error is
   // kIoError: a log that is left over could hide confirmed groups later.
   static Result<LogWriter> create(Fs& fs, const std::string& folder, const Identity& identity, uint64_t number,
