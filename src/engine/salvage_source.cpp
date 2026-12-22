@@ -26,7 +26,6 @@ class Finder {
     if (manifest_.has_value()) take_segments_of_manifest();
     else take_all_segments();
     drop_older_names();
-    std::erase_if(out_.segments, [&](const SegmentSource& segment) { return out_.dropped.contains(segment.collection); });
     return std::move(out_);
   }
 
@@ -125,7 +124,7 @@ class Finder {
       std::vector<Request> requests = read_group_requests(fs_, folder_, out_.logs.at(group.log), group, problems_);
       for (Request& request : requests) {
         if (auto* set = std::get_if<SetSchema>(&request)) offer(std::move(set->schema), wal::log_name(group.log));
-        if (const auto* drop = std::get_if<DropCollection>(&request)) out_.dropped.insert(drop->collection);
+        if (const auto* drop = std::get_if<DropCollection>(&request)) out_.dropped.emplace(drop->collection, "");
       }
       return requests.empty();  // it cannot be used, and that is reported now
     });
@@ -148,9 +147,14 @@ class Finder {
     for (const auto& [number, schema] : out_.collections) {
       if (out_.dropped.contains(number)) continue;
       const auto [entry, is_new] = newest.emplace(schema.name, number);
-      if (!is_new && !VW_PLANT("engine.older_name_not_dropped")) out_.dropped.insert(std::exchange(entry->second, number));
+      if (!is_new && !VW_PLANT("engine.older_name_not_dropped")) out_.dropped.emplace(std::exchange(entry->second, number), "");
     }
-    for (const uint64_t number : out_.dropped) out_.collections.erase(number);
+    for (auto& [number, name] : out_.dropped) {
+      const auto schema = out_.collections.find(number);
+      if (schema == out_.collections.end()) continue;
+      name = schema->second.name;
+      out_.collections.erase(schema);
+    }
   }
 
   Fs& fs_;

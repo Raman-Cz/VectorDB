@@ -20,6 +20,7 @@ struct LogRemains {
   bool has_header = false;
   std::string header_problem;  // if there is no usable header
   uint64_t first_group = 0;    // from the header
+  bool too_long = false;       // the file is longer than kMaxLogSize, and the rest was not read
   uint64_t used = 0;           // bytes of the file without the zeros at the end, at most kMaxLogSize
   std::vector<FoundGroup> groups;  // by position; none starts inside of another one
 };

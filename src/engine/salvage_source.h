@@ -13,7 +13,6 @@
 #include <cstdint>
 #include <map>
 #include <optional>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -51,7 +50,7 @@ struct SalvageSource {
   std::map<uint64_t, wal::Identity> logs;  // by file number, only those with a known secret
   std::vector<GroupSource> groups;      // in the order of time, only those with newer requests
   std::map<uint64_t, store::Schema> collections;  // the last known schemas, by number
-  std::set<uint64_t> dropped;           // collections that are left out on purpose
+  std::map<uint64_t, std::string> dropped;  // collections that are left out on purpose, with their names
 };
 
 Result<SalvageSource> find_source(Fs& fs, const std::string& folder, Problems& problems);

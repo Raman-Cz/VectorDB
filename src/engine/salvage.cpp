@@ -54,7 +54,10 @@ class Replay {
     for (; next_segment_ < source_.segments.size() && source_.segments[next_segment_].newest_seq < seq; ++next_segment_) {
       const SegmentSource& segment = source_.segments[next_segment_];
       const store::Schema* schema = schema_of(segment.collection);
-      if (schema == nullptr) continue;  // find_source() has reported it
+      if (const auto dropped = source_.dropped.find(segment.collection); dropped != source_.dropped.end()) {
+        report_unused_segment(fs_, folder_, source_.database_id, segment, dropped->second, problems_);
+      }
+      if (schema == nullptr) continue;  // dropped, or find_source() has reported it
       const std::string file = store::file_name(store::FileKind::kSegment, segment.number);
       VW_TRY(salvage_segment(fs_, folder_, source_.database_id, segment, *schema, problems_,
                              [&](Row row) { return writer_.put(segment.collection, file, std::move(row)); }));
