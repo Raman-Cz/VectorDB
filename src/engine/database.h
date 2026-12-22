@@ -1,0 +1,80 @@
+// The database.
+// Promise: a call with Durability::kDisk that returned ok survives a killed process and a power
+// cut. A request is visible completely or not at all. After a crash, open() returns the state of
+// the first k requests for some k that covers every confirmed one.
+// Design: docs/DESIGN.md. The meaning of every call: docs/API.md.
+//
+// Every call may come from many threads at once, except close() and the destructor.
+#pragma once
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "base/status.h"
+#include "engine/types.h"
+#include "fs/fs.h"
+
+namespace vw {
+
+class Database {
+ public:
+  // Creates the folder if it does not exist. Opening the same folder twice in one process gives
+  // the same database. Another owner is kLocked. Proven damage is kDamaged, and nothing changes.
+  static Result<std::shared_ptr<Database>> open(Env& env, const std::string& folder, const Options& options = {});
+  ~Database();
+  Database(const Database&) = delete;
+  Database& operator=(const Database&) = delete;
+
+  // Seals the log and stops the threads. Later calls fail. The destructor does the same.
+  Status close();
+
+  Result<uint64_t> create_collection(const CollectionSpec& spec);  // returns the seq
+  Result<uint64_t> drop_collection(const std::string& name);
+  Result<uint64_t> change_schema(const std::string& collection, const SchemaChange& change);
+
+  Result<WriteResult> put(const std::string& collection, std::vector<Row> rows,
+                          Durability durability = Durability::kDisk);
+  Result<WriteResult> set(const std::string& collection, std::vector<RowChange> changes,
+                          Durability durability = Durability::kDisk);
+  Result<WriteResult> remove(const std::string& collection, const std::vector<std::string>& ids,
+                             Durability durability = Durability::kDisk);
+  Result<WriteResult> remove_where(const std::string& collection, const filter::Filter& filter,
+                                   Durability durability = Durability::kDisk);
+  // For a dry run of remove_where. It has the same rules for the filter.
+  Result<uint64_t> count_where(const std::string& collection, const filter::Filter& filter) const;
+
+  Result<GetResult> get(const std::string& collection, const std::vector<std::string>& ids, Include include) const;
+  Result<ListResult> list(const std::string& collection, const ListRequest& request) const;
+  Result<SearchResponse> search(const std::string& collection, const SearchRequest& request) const;
+  Stats stats() const;
+
+  // Returns when every request up to the returned seq is in sealed files.
+  Result<uint64_t> flush();
+  // Starts the merges that the rules ask for.
+  Status merge();
+  // Starts a purge and returns its target. It is done when stats().purged_seq reaches it.
+  Result<uint64_t> purge();
+  // Reads and checks every live file. Never writes.
+  Status check() const;
+  // Copies a consistent state to a new folder.
+  Status backup(const std::string& target_folder);
+
+  // --- Manual mode only ---
+  std::vector<Step> possible_steps() const;
+  Status run_step(Step step);  // kInvalidArgument if the step is not possible now
+
+ private:
+  class Impl;
+  explicit Database(std::unique_ptr<Impl> impl);
+  std::unique_ptr<Impl> impl_;
+};
+
+// Reads what is valid in a damaged folder and writes it to a new one. The source never changes.
+struct SalvageReport {
+  uint64_t rows = 0;
+  std::vector<std::string> problems;  // one line for each thing that could not be read
+};
+Result<SalvageReport> salvage(Env& env, const std::string& source, const std::string& target);
+
+}  // namespace vw

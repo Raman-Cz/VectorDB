@@ -1,0 +1,98 @@
+// The log: every change is here first.
+// Promise: after sync() returns ok, all groups that were appended before survive a power cut.
+// read_logs() returns exactly the groups that can be trusted, or refuses when confirmed data is
+// damaged. It never changes the disk.
+// Design: docs/DESIGN.md section 5.
+//
+// This module knows groups, not requests: a payload is bytes to it.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+
+#include "base/bytes.h"
+#include "base/status.h"
+#include "fs/fs.h"
+
+namespace vw::wal {
+
+inline constexpr uint64_t kMaxPayload = (uint64_t{64} << 20) + (uint64_t{1} << 20);
+
+using Id16 = std::array<uint8_t, 16>;
+
+// What binds a log to its database. Both values come from the manifest.
+struct Identity {
+  Id16 database_id;
+  Id16 secret;  // starts every group checksum; never shown to a client
+};
+
+struct GroupHeader {
+  uint32_t count = 0;          // requests; 0 means a seal
+  uint64_t epoch = 0;
+  uint64_t group = 0;
+  uint64_t first_seq = 0;
+  uint64_t durable_group = 0;  // every group up to this one was safe when this one was written
+  uint64_t time_ms = 0;        // wall clock
+};
+
+// "<number with 8 digits or more>.wal", and back. Other names give 0.
+std::string log_name(uint64_t number);
+uint64_t log_number(const std::string& name);
+
+// One log file. Only the committer uses it, so there is no locking.
+class LogWriter {
+ public:
+  // The rotation steps 2 and 3: create the file (it must not exist), write the header, sync the
+  // file, sync the folder. The caller has synced the previous log before this call.
+  static Result<LogWriter> create(Fs& fs, const std::string& folder, const Identity& identity, uint64_t number,
+                                  uint64_t epoch, uint64_t first_group);
+
+  // Writes one group on a block boundary. It is safe only after sync(). Returns its number.
+  Result<uint64_t> append(uint32_t count, uint64_t first_seq, uint64_t time_ms, ByteSpan payload);
+  // Makes every appended group safe.
+  Status sync();
+  // Sync, one empty group, sync. Does nothing if the last group is already a seal.
+  Status seal(uint64_t next_seq, uint64_t time_ms);
+
+  uint64_t number() const { return number_; }
+  uint64_t next_group() const { return next_group_; }
+  uint64_t durable_group() const { return durable_group_; }
+  bool has_unsynced() const { return durable_group_ + 1 != next_group_; }
+  uint64_t size() const { return offset_; }
+
+ private:
+  LogWriter() = default;
+  std::unique_ptr<File> file_;
+  Identity identity_{};
+  uint64_t number_ = 0;
+  uint64_t epoch_ = 0;
+  uint64_t next_group_ = 0;
+  uint64_t durable_group_ = 0;  // first_group - 1 for a new file: the older ones are safe
+  uint64_t offset_ = 0;
+  bool last_is_seal_ = false;
+  bool failed_ = false;  // after any error every later call fails
+};
+
+struct LogReport {
+  uint64_t groups = 0;         // valid groups, seals included
+  uint64_t next_group = 0;     // one above the last valid group
+  uint64_t last_epoch = 0;
+  uint64_t last_number = 0;    // highest log number that was seen, valid or not
+  // A torn end that was dropped. Empty name: nothing was dropped.
+  std::string dropped_file;
+  uint64_t dropped_at = 0;
+  uint64_t dropped_bytes = 0;  // in this file and all later ones, without zeros at the end
+};
+
+// Reads all logs from `oldest_number` on, in order, and calls `apply` for each valid group.
+// Error kDamaged: confirmed data is damaged, the oldest log is missing, or groups are missing.
+// Error kIoError: a read failed. An unreadable log is never treated as a short log.
+// An error from `apply` ends the reading and is returned.
+Result<LogReport> read_logs(Fs& fs, const std::string& folder, const Identity& identity, uint64_t oldest_number,
+                            uint64_t first_group,
+                            const std::function<Status(const GroupHeader&, ByteSpan payload)>& apply);
+
+}  // namespace vw::wal
