@@ -135,9 +135,10 @@ TEST_CASE("a row that was not checked does not pass through a not") {
 }
 
 TEST_CASE("a search can stop inside one large row") {
-  // 1,023 rules that each look at 1,000,000 items.
+  // 20 rules that each look at 1,000,000 items. A search that does not stop ends after seconds, also
+  // under the memory checker.
   const Bytes row = stored({{"l", {List(1'000'000, Value{nullptr})}}});
-  const Filter filter = {Op::kOr, "", {}, std::vector<Filter>(1023, {Op::kContains, "l", {{1}}, {}})};
+  const Filter filter = {Op::kOr, "", {}, std::vector<Filter>(20, {Op::kContains, "l", {{1}}, {}})};
   REQUIRE_OK(check_filter(filter));
   uint32_t reads = 0;
   const auto read = [&](uint32_t) {
@@ -145,11 +146,15 @@ TEST_CASE("a search can stop inside one large row") {
     return ByteSpan(row);
   };
   Asker asker = {40};
-  const FoundRows found = test::must(find_rows(filter, 3, {}, read, asker.function()));
+  const FoundRows found = test::must(find_rows(filter, 2, {}, read, asker.function()));
   CHECK(found.stopped);
   CHECK(found.rows.count() == 0);
   CHECK(asker.asked == 41);
   CHECK(reads == 1);
+  // Also between the items that one rule looks at.
+  Asker counter;
+  static_cast<void>(test::must(find_rows(filter.children[0], 1, {}, read, counter.function())));
+  CHECK(counter.asked > 10);
 }
 
 TEST_CASE("a search asks before each use of an index and before each part that reads rows") {
