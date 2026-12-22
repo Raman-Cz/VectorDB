@@ -1,6 +1,6 @@
 # 00. What the research means for our design
 
-Written on 2026-12-22 from reports 01 to 07. Report 08 (users, adoption, names) was not finished; section 6 waits for it.
+Written on 2026-12-22 from reports 01 to 08.
 
 Evidence levels are the same as in the reports. **A**: read in source. **B**: reported with a reproduction. **C**: claimed.
 Unless a line says "measured", we did not run the product.
@@ -11,7 +11,7 @@ Unless a line says "measured", we did not run the product.
 - The common root cause is **more than one source of truth**. Data, metadata and index have separate logs or files, and nothing compares them.
 - Our core rule: **one log holds the truth. Every index is built from it, stores the log position it has reached, and can be rebuilt.**
 - "We never lose a confirmed write" is necessary, but it is a weak headline. turbovec already has it for its index file, and zvec is closing the gap.
-- The open position is a database that **lets you check** three things: it kept your data, it erased what you deleted, and search finds what you stored.
+- Being able to **check** the database (it kept your data, erased what you deleted, finds what you stored) is a good foundation. Report 08 shows it is a weak headline, so section 6 changes the pitch.
 
 ## 2. Faults, ranked
 
@@ -108,7 +108,25 @@ So one client that waits for each write gets about 350 writes per second. Batche
 
 ## 6. Who would switch for this?
 
-Waiting for report 08. If the evidence says nobody would, the headline changes before any code is written. The storage rules stay in either case.
+**Few people would switch for safety alone.** In five issue trackers, titles with "data loss", "recall" or "encryption" have 0 votes (report 08, F8).
+People cannot vote for a fault they never notice, so this shows weak pull, not a small problem.
+
+**What people do ask for or leave over:**
+
+| Need | Evidence |
+|---|---|
+| No extra process to manage, one local store | claude-mem (123,836 stars) replaced Chroma with vectors in its own SQLite file on 2026-12-13 |
+| Keyword and vector search together | Chroma #1330: 78 votes, open since 2023 |
+| Several processes on one store | zvec #586 and #247, Chroma #7040 |
+| An install that works everywhere | The top voted issues in zvec and sqlite-vec |
+| Deletes that are real | Qdrant #2550: 13 votes, third in that tracker |
+
+**The pitch changes to:**
+> One local store for text and vectors. Keyword and vector search together. Deleted means gone. It tells you when an answer is incomplete.
+
+**The strongest case against this project:** below about 100,000 vectors, a full scan inside SQLite is good enough.
+Above that, zvec, LanceDB and turbovec exist, are free and have a large lead. Nobody has told us that they would switch.
+The cheap test is to ask five authors of local AI tools what would make them replace their store. Only the project owner can do that.
 
 ## 7. What this summary does not prove
 
