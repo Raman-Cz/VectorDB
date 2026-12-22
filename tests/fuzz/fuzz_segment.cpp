@@ -1,12 +1,15 @@
 // Target "segment": all sections of a segment file, and of its graph files, behind correct
-// checksums, with the schema of fuzz_schema.h.
+// checksums. The schema is the one of fuzz_schema.h, sometimes with a change: a forged manifest can
+// name a schema that does not fit to the file.
 // - A segment that opens answers every question, and no row number is above the count.
 // - A segment that also passes check_all() gives the same rows with and without its indexes.
 // - Its rows can go into a new segment, as a merge does it.
 // The sections "@params" and "@graph.<field>" are not in the segment file.
 #include <cmath>
+#include <map>
 
 #include "fuzz_chooser.h"
+#include "fuzz_model.h"
 #include "fuzz_schema.h"
 
 using namespace vw;
@@ -66,6 +69,7 @@ VectorAnswer search(const Segment& segment, const store::VectorField& field, con
 void read_rows(const Segment& segment, const store::Schema& schema, const Bitmap& visible) {
   for (uint32_t row = 0; row < segment.row_count(); ++row) {
     VW_CHECK(segment.visible(row, kSeq) == visible.test(row));
+    VW_CHECK(id_mistakes(std::string(segment.id(row))).none());
     VW_CHECK(segment.find(segment.id(row), kSeq) == (visible.test(row) ? std::optional(row) : std::nullopt));
     VW_CHECK(filter::read_object(segment.metadata(row)).ok());
     for (const store::VectorField& field : schema.vectors) {
@@ -138,6 +142,23 @@ void use(const Segment& segment, const store::Schema& schema, Chooser& choose) {
   merge(segment, schema, visible, is_checked);
 }
 
+store::Schema chosen_schema(Chooser& choose) {
+  store::Schema schema = fuzz_schema();
+  switch (choose.pick(64)) {
+    case 1: schema.vectors[0].dim = 2; break;
+    case 2: schema.vectors[1].dim = 4; break;
+    case 3: schema.vectors[0].metric = static_cast<uint8_t>(index::Metric::kDot); break;
+    case 4: schema.vectors.pop_back(); break;                                   // dropped after the segment was written
+    case 5: schema.vectors.push_back({9, "v3", 2, schema.vectors[1].metric, ""}); break;  // added after it
+    case 6: schema.texts.push_back({9, "more"}); break;
+    case 7: schema.fields.push_back({9, "open2", schema.fields[0].type}); break;
+    case 8: std::swap(schema.fields[0].type, schema.fields[1].type); break;
+    default: break;
+  }
+  schema.next_field_id = 10;
+  return schema;
+}
+
 std::vector<uint32_t> marks(Chooser& choose, uint32_t row_count) {
   std::vector<uint32_t> rows;
   for (uint32_t row = static_cast<uint32_t>(choose.pick(64)); row < row_count && choose.more(); row += static_cast<uint32_t>(choose.pick(64))) {
@@ -151,13 +172,15 @@ std::vector<uint32_t> marks(Chooser& choose, uint32_t row_count) {
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   Sections sections = unpack({data, size});
   const Section params = take_section(sections, "@params");
-  const store::Schema schema = fuzz_schema();
+  Chooser choose(params.bytes);
   BytesFolder folder;
-  for (const store::VectorField& field : schema.vectors) {
+  std::map<uint32_t, Bytes> graphs;
+  for (const store::VectorField& field : fuzz_schema().vectors) {
     const Section graph = take_section(sections, "@graph." + std::to_string(field.id));
     const uint64_t number = kGraphNumber + field.id;
     folder.add(store::file_name(store::FileKind::kGraph, number),
                container_bytes({{"graph", graph.bytes}}, {store::FileKind::kGraph, kDatabase, number}));
+    graphs[field.id] = graph.bytes;
   }
   Bytes file = container_bytes(sections, {store::FileKind::kSegment, kDatabase, kSegmentNumber});
   const uint64_t file_size = file.size();
@@ -170,7 +193,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   }
   read_store(*reader.value());
 
-  Chooser choose(params.bytes);
+  const store::Schema schema = chosen_schema(choose);
   store::SegmentEntry entry;
   entry.number = kSegmentNumber;
   entry.collection = schema.collection;
@@ -185,7 +208,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   std::shared_ptr<Segment> with_graphs = segment.value();
   for (const store::VectorField& field : schema.vectors) {
     const auto next = with_graphs->with_graph(folder, kFolder, field.id, kGraphNumber + field.id);
-    if (next.ok()) with_graphs = next.value();
+    if (!next.ok()) continue;
+    ByteReader head(graphs[field.id]);  // version, segment number, field
+    VW_CHECK(head.get<uint8_t>() == 1 && head.get<uint64_t>() == kSegmentNumber && head.get<uint32_t>() == field.id);
+    with_graphs = next.value();
   }
   use(*with_graphs, schema, choose);
   return 0;

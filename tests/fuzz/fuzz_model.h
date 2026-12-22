@@ -2,6 +2,8 @@
 // It does not use code of src/engine, only its types.
 #pragma once
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <map>
 #include <set>
