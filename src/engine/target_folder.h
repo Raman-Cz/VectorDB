@@ -14,8 +14,9 @@ namespace vw {
 class TargetFolder {
  public:
   // Creates `target`, or takes an empty folder. `source` is the folder of the database.
-  // kAlreadyExists: the folder has content. kInvalidArgument: it lies inside of the source, where a
-  // failed sync could hide a fault of the database itself.
+  // kAlreadyExists: the folder has content. kInvalidArgument: another user owns it or can write to it
+  // (docs/DESIGN.md section 6), or it lies inside of the source, where a failed sync could hide a
+  // fault of the database itself.
   static Result<TargetFolder> claim(Fs& fs, const std::string& source, const std::string& target);
 
   const std::string& path() const { return path_; }

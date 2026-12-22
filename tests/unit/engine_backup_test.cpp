@@ -1,6 +1,9 @@
 // Database::backup(): the copy is the state at one seq, and it is safe. A fault never harms the
 // source, and what is left in the target is no database.
+#include <sys/stat.h>
+
 #include <atomic>
+#include <filesystem>
 #include <mutex>
 #include <thread>
 
@@ -94,6 +97,32 @@ TEST_CASE("a backup takes only a new or empty folder outside of the database") {
   CHECK_CODE(m.db->backup("busy"), Code::kLocked);
   REQUIRE_OK(m.db->close());
   CHECK_CODE(m.db->backup("closed"), Code::kInvalidArgument);
+}
+
+TEST_CASE("a backup refuses a folder that other users can write to, on the real disk") {
+  const TempFolder folder;
+  const auto db = must(Database::open(real_env(), join_path(folder.path(), "db"), manual_options()));
+  must(db->create_collection(docs_spec()));
+  must(db->put("docs", {numbered_row("a", 1)}));
+  const std::string target = join_path(folder.path(), "shared");
+  REQUIRE_OK(real_env().fs.create_folder(target));
+  for (const mode_t mode : {mode_t{0777}, mode_t{0720}, mode_t{0702}}) {
+    CAPTURE(mode);
+    REQUIRE(::chmod(target.c_str(), mode) == 0);
+    const auto changed = std::filesystem::last_write_time(target);
+    CHECK_CODE(db->backup(target), Code::kInvalidArgument);
+    CHECK(must(real_env().fs.list(target)).empty());
+    // No file was there for a moment either: the open of the copy also refuses the folder, but then
+    // the other user could already read everything.
+    CHECK(std::filesystem::last_write_time(target) == changed);
+    struct stat info {};
+    REQUIRE(::stat(target.c_str(), &info) == 0);
+    CHECK((info.st_mode & 0777) == mode);
+  }
+  REQUIRE(::chmod(target.c_str(), 0700) == 0);
+  REQUIRE_OK(db->backup(target));
+  const auto copy = must(Database::open(real_env(), target, manual_options()));
+  CHECK(contents(*copy) == contents(*db));
 }
 
 TEST_CASE("a backup of a damaged file fails, and the source stays as it is") {

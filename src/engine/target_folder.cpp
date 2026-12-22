@@ -43,11 +43,10 @@ Result<TargetFolder> TargetFolder::claim(Fs& fs, const std::string& source, cons
   };
   const Status before = check_empty();
   folder.is_new_ = before.code() == Code::kNotFound;
-  if (folder.is_new_) {
-    VW_TRY(fs.create_folder(path));
-  } else {
-    VW_TRY(before);
-  }
+  if (!folder.is_new_) VW_TRY(before);
+  // Also for a folder that exists: the call refuses it if another user owns it or can write to it.
+  // Such a user could replace the files of the copy.
+  if (folder.is_new_ || !VW_PLANT("engine.target_owner_not_checked")) VW_TRY(fs.create_folder(path));
   auto lock = fs.lock(path, kLockNote);
   if (!lock.ok() && folder.is_new_) static_cast<void>(fs.remove_folder(path));  // it does nothing if somebody has files there
   VW_ASSIGN(folder.lock_, std::move(lock));
