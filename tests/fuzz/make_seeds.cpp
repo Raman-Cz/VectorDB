@@ -6,8 +6,10 @@
 #include <map>
 #include <random>
 
+#include "engine/segment_sections.h"
 #include "fs/sim_fs.h"
 #include "fuzz_schema.h"
+#include "fuzz_vectors.h"
 #include "store/manifest.h"
 
 using namespace vw;
@@ -75,6 +77,81 @@ void manifest_seeds() {
   }
 }
 
+void vector_seeds() {
+  ThreadPool pool(0);
+  for (const uint8_t style : {uint8_t{0}, uint8_t{1}, uint8_t{2}, uint8_t{3}}) {
+    for (const auto metric : {index::Metric::kCosine, index::Metric::kDot, index::Metric::kL2}) {
+      VectorCase c{style == 1 ? 300U : 40U, 3, metric, style, 10, 50, 1000, style, style};
+      const Vectors vectors = make_vectors(c);
+      const index::CodeSet codes = index::CodeSet::build(vectors.set, pool);
+      ByteWriter code_bytes;
+      codes.write(code_bytes);
+      ByteWriter graph_bytes;
+      must(index::Graph::build(vectors.set, codes, {.links = 4, .build_effort = 20}, pool)).write(graph_bytes);
+        ByteWriter numbers;
+      for (const float number : vectors.numbers) numbers.put(number);
+      const Section params{"params", c.write()};
+      const Section code_part{"codes", code_bytes.take()};
+      add("codes", pack({params, code_part}));
+      add("codes", pack({params, code_part, {"vectors", numbers.take()}}));
+      add("graph", pack({params, code_part, {"graph", graph_bytes.take()}}));
+    }
+  }
+}
+
+template <class T>
+Bytes bytes_of(const T& value) {
+  ByteWriter out;
+  value.write(out);
+  return out.take();
+}
+Bytes random_bytes(uint32_t seed, size_t count) {
+  std::minstd_rand random(seed);
+  Bytes out(count);
+  for (uint8_t& byte : out) byte = static_cast<uint8_t>(random() >> 8);
+  return out;
+}
+
+void text_seeds() {
+  for (const uint32_t rows : {0U, 1U, 30U, 300U}) {
+    std::vector<text::Counted> texts;
+    for (uint32_t row = 0; row < rows; ++row) {
+      const std::map<std::string, std::string> parts = seed_row(row).texts;
+      const auto body = parts.find("body");
+      texts.push_back(body == parts.end() ? text::Counted() : text::count_words(body->second));
+    }
+    ByteWriter params;
+    params.put(static_cast<uint16_t>(rows));
+    params.put_bytes(random_bytes(rows, 9));
+    add("text_index", pack({{"params", params.take()}, {"words", bytes_of(text::SealedText::build(texts, kKey))}}));
+  }
+}
+
+void field_seeds() {
+  for (const store::IndexedField& field : fuzz_schema().fields) {
+    std::vector<std::optional<filter::Value>> values;
+    for (uint32_t row = 0; row < 40; ++row) {
+      const filter::Object metadata = seed_row(row).metadata;
+      const auto value = metadata.find(field.name);
+      values.push_back(value == metadata.end() ? std::nullopt : std::optional(value->second));
+    }
+    if (field.name == "price") values.push_back(filter::Value{(int64_t{1} << 53) + 1});  // no float is equal
+    const Bytes params = {static_cast<uint8_t>(field.type - 1), static_cast<uint8_t>(values.size()), 0};
+    add("field_index", pack({{"params", params},
+                             {"index", bytes_of(must(filter::FieldIndex::build(type_of(field), values)))},
+                             {"rules", random_bytes(field.id, 60)}}));
+  }
+  ByteWriter bits;
+  bits.put(uint16_t{13});
+  bits.put_bytes(Bytes{0xFF, 0x05});
+  add("fields", pack({{"list", bytes_of(sections::FieldList{{1, 2}, {3}, {}})}, {"bits", bits.take()}}));
+  for (const uint32_t row : {0U, 1U, 5U, 30U}) {
+    ByteWriter object;
+    filter::write_object(object, seed_row(row).metadata);
+    add("fields", pack({{"object", object.take()}, {"rules", random_bytes(row, 80)}}));
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -84,6 +161,9 @@ int main(int argc, char** argv) {
   }
   container_seeds();
   manifest_seeds();
+  vector_seeds();
+  text_seeds();
+  field_seeds();
   for (const auto& [target, inputs] : seeds) {
     const std::filesystem::path folder = std::filesystem::path(argv[1]) / target;
     std::filesystem::create_directories(folder);
