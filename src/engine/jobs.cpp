@@ -298,6 +298,7 @@ std::vector<Step> Jobs::possible_steps() const {
 }
 
 Status Jobs::run_step(Step step) {
+  if (shared_.health.read_only()) return shared_.health.error();
   const std::vector<Step> possible = possible_steps();
   if (std::ranges::find(possible, step) == possible.end()) return invalid("this step is not possible now");
   if (step == Step::kFlushBuild) return build_ready();
