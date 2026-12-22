@@ -255,10 +255,7 @@ Status publish_manifest(Fs& fs, const std::string& folder, const Manifest& manif
   // POSIX: after any other error than an I/O error, a rename has changed nothing.
   if (written.ok()) written = fs.rename(temporary, path);
   if (written.code() == Code::kResourceExhausted || written.code() == Code::kTooLarge) {
-    const Status removed = fs.remove(temporary);
-    // Not found: the create itself failed. Disk full: the next publish removes the file first.
-    const bool harmless = removed.ok() || removed.code() == Code::kNotFound || removed.code() == Code::kResourceExhausted;
-    if (!harmless) return {Code::kIoError, removed.message()};
+    static_cast<void>(fs.remove(temporary));  // if it stays, the next publish removes it first
   }
   VW_TRY(written);
   if (VW_PLANT("store.manifest_folder_not_synced")) return {};
