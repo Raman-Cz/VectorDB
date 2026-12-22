@@ -162,6 +162,13 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 - **Checked:** the owner of the design tested both changes in the reviewer's model. The first version failed: a purge could wait forever for a file of a discarded part. With the rule "discarded work deletes its files" there were 0 failures in 1,829,018 runs.
 - **Cost:** a dropped collection cannot be brought back after the next flush.
 
+### D28. The id table is built at open, not stored
+- **Why:** a stored table must be checked by one search for each row. A hostile table with no empty place makes each search visit every place: about 10^12 steps for 1,000,000 rows.
+- **Measured** on this Mac, 1,000,000 ids: building takes 32 ms, checking a stored table takes 40 ms. The table would also add 8 MB to the file.
+- **Rule:** building stops with "damaged" after 16 steps for each row plus 1,024. Normal ids needed at most 1.5 steps for each row.
+- **Rejected: keep the table and limit the steps.** It keeps a part of the file that costs more than it saves.
+- **Change our mind if** ids no longer fit in memory. Then a table on disk is needed.
+
 ## Process
 
 ### D24. Tests are checked too
@@ -170,3 +177,4 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 
 ### D25. We publish results that make us look bad
 - **Choice:** benchmark scripts, raw output, and a "when to use something else" page ship with the code. The label is `v0.1 alpha`, and the README says that AI agents wrote the code, and which parts the owner has reviewed.
+- **Rule for hnswlib:** it has fast distance code for Intel processors only. On ARM we compare with a version that uses NEON distance code (`bench/baseline/hnswlib_neon.cpp`), and we show both. With NEON code, hnswlib answered 1.2 to 1.5 times more queries per second on GloVe (100,000 rows, 50 numbers).
