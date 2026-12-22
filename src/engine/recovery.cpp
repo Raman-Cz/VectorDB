@@ -76,10 +76,12 @@ class Opening {
   }
 
   // After a failed sync, a second one would report success, although the name is not safe. So the
-  // folder goes away, and the next open creates it again. The lock is held until the end.
+  // folder goes away, and the next open creates it again. The lock is held until the end. An open
+  // that did not finish can have left a MANIFEST.tmp.
   Status make_folder_name_safe() {
     const Status synced = fs_.sync_folder(parent_folder(shared_.folder));
     if (synced.ok() || VW_PLANT("engine.unsafe_folder_stays")) return synced;
+    if (!VW_PLANT("engine.unsafe_folder_keeps_a_file")) static_cast<void>(fs_.remove(join_path(shared_.folder, "MANIFEST.tmp")));
     static_cast<void>(fs_.remove(join_path(shared_.folder, "LOCK")));
     static_cast<void>(fs_.remove_folder(shared_.folder));  // fails if somebody has other files there
     return synced;

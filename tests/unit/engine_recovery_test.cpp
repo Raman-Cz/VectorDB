@@ -133,6 +133,23 @@ TEST_CASE("a new folder whose name could not be made safe goes away again") {
   }
 }
 
+TEST_CASE("the new folder also goes away if an open before has left its MANIFEST.tmp there") {
+  Machine plain(1);
+  REQUIRE_OK(plain.open());
+  const std::vector<std::string> trace = plain.fs.trace();
+  const auto line = std::ranges::find_if(trace, [](const std::string& l) { return l.ends_with("sync db/MANIFEST.tmp"); });
+  REQUIRE(line != trace.end());
+  Machine m(1);
+  m.fs.fail_sync_at(std::stoull(*line));
+  CHECK_CODE(m.open(), Code::kIoError);
+  REQUIRE(m.disk().contains("MANIFEST.tmp"));
+  const uint64_t before = m.fs.operations();
+  m.fs.fail_sync_at(before + 2);  // after the lock: the sync of the parent folder
+  CHECK_CODE(m.open(), Code::kIoError);
+  CHECK(m.fs.trace().at(before + 1).ends_with("sync folder ."));
+  CHECK_CODE(m.fs.list("db").status(), Code::kNotFound);
+}
+
 TEST_CASE("files with other names are neither data nor garbage") {
   Machine m;
   REQUIRE_OK(m.fs.create_folder("db"));
