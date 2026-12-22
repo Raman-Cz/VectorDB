@@ -126,7 +126,7 @@ void Runner::judge_write(const Op& op, const WriteAnswer& want, Model next, cons
     if (got.status().code() == Code::kOutcomeUnknown) {
       require(want.errors.empty(), "an illegal request got outcome_unknown");
       counters_.add("outcome_unknown");
-      if (want.changed) unknown_ = std::move(next);
+      unknown_ = std::move(next);  // also without a change, because it may have a seq of its own
       answered_unknown_ = true;
     }
     return;
@@ -148,10 +148,12 @@ void Runner::judge_write(const Op& op, const WriteAnswer& want, Model next, cons
   same(last_epoch_, result.epoch, "epoch");
   require(result.durability == Durability::kDisk || op.durability == Durability::kOs || !has_level(op),
           "a `disk` write reached only `os`");
-  if (!want.changed) {  // it needs no seq of its own (question 5)
+  if (!want.changed) {  // it may have a seq of its own, and a crash may then lose it (question 5)
     require(result.seq >= now().seq, "the seq went down");
-    points_.back().state.seq = result.seq;
-    return;
+    if (result.seq == now().seq) return;
+    next.seq = result.seq;
+    counters_.add("a write without a change got a seq");
+    return add_point(std::move(next), false);
   }
   require(result.seq > now().seq, "seq " + std::to_string(result.seq) + " was given out before");
   next.seq = result.seq;

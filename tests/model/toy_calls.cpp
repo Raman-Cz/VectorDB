@@ -167,7 +167,7 @@ Result<WriteResult> Database::remove(const std::string& name, const std::vector<
   if (deleted > 0 && VW_PLANT("model.delete_not_saved")) {
     ++next.seq;
     impl_->state = std::move(next);
-  } else if (deleted > 0) {
+  } else if (!ids.empty()) {  // missing ids get a seq too, but a set() without a row does not: both are right
     VW_TRY(impl_->commit(std::move(next), durability, true));
   }
   WriteResult result = impl_->answer(durability);

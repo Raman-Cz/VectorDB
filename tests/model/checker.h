@@ -48,7 +48,7 @@ struct RunConfig {
   uint64_t crash_again_at = 0;      // and at this operation of the reopen; 0: chance decides
   Fault crash = Fault::kPowerCut;   // or kKill
   bool threads = false;             // the engine works with its own threads; runs do not repeat then
-  std::vector<uint32_t> keep;       // only these entries of the workload; empty: all
+  std::vector<uint32_t> keep = {};  // only these entries of the workload; empty: all
 };
 // The command that repeats a run. Each program sets the path of the runner that it belongs to.
 inline std::string runner_path = "crash_runner";

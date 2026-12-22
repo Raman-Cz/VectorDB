@@ -49,7 +49,9 @@ void Runner::verify_answers(bool damaged) {
   for (const auto& [name, collection] : now().collections) {
     std::vector<SearchRequest> requests;
     for (const VectorFieldSpec& field : collection.spec.vectors) {
-      SearchRequest request{.vector = std::vector<float>(field.dim, 1.0F), .vector_field = field.name};
+      SearchRequest request;
+      request.vector = std::vector<float>(field.dim, 1.0F);
+      request.vector_field = field.name;
       for (const auto& [id, row] : collection.rows) {
         if (row->vectors.contains(field.name)) request.vector = row->vectors.at(field.name);
       }
@@ -60,7 +62,9 @@ void Runner::verify_answers(bool damaged) {
       for (const auto& [id, row] : collection.rows) {
         if (row->texts.contains(field) && words.size() < 300) words += " " + row->texts.at(field);
       }
-      requests.push_back({.text = words, .text_fields = {field}});
+      requests.emplace_back();
+      requests.back().text = words;
+      requests.back().text_fields = {field};
     }
     for (SearchRequest& request : requests) {
       request.k = kMaxK;

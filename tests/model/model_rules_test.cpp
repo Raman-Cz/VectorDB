@@ -35,6 +35,19 @@ Model small_world() {
   return model;
 }
 
+SearchRequest near(std::vector<float> vector, std::string field = "") {
+  SearchRequest request;
+  request.vector = std::move(vector);
+  request.vector_field = std::move(field);
+  return request;
+}
+
+SearchRequest about(std::string words) {
+  SearchRequest request;
+  request.text = std::move(words);
+  return request;
+}
+
 SearchResponse answer_of(const std::vector<std::pair<std::string, float>>& hits, uint64_t without) {
   SearchResponse response;
   for (const auto& [id, score] : hits) response.hits.push_back({{id, {}, {}, {}}, score, score, std::nullopt});
@@ -85,31 +98,36 @@ TEST_CASE("a keyword score adds the BM25 scores of the fields") {
   // body: 3 texts of 2, 1 and 2 words, "world" in one of them. ln(1 + 2.5 / 1.5) = 0.980829,
   // average 5 / 3, so 2.2 / (1 + 1.2 * (0.25 + 0.75 * 2 / (5 / 3))) = 0.924370.
   // title: 1 text of 1 word. ln(1 + 0.5 / 1.5) = 0.287682, and 2.2 / 2.2 = 1.
-  const SearchAnswer both = model.search("c", {.text = "world"});
+  const SearchAnswer both = model.search("c", about("world"));
   REQUIRE(both.by_text->size() == 2);
   CHECK(both.by_text->at(0).id == "a");
   CHECK(both.by_text->at(0).score == doctest::Approx(0.980829 * 0.924370).epsilon(1e-5));
   CHECK(both.by_text->at(1).id == "b");
   CHECK(both.by_text->at(1).score == doctest::Approx(0.287682).epsilon(1e-5));
-  CHECK(model.search("c", {.text = "World world", .text_fields = {"title"}}).matches == 1);
+  SearchRequest in_title = about("World world");
+  in_title.text_fields = {"title"};
+  CHECK(model.search("c", in_title).matches == 1);
   // The filter does not change the statistics.
-  const Filter only_a{Op::kEq, "year", {whole(2020)}, {}};
-  CHECK(model.search("c", {.text = "world", .filter = only_a}).by_text->at(0).score == both.by_text->at(0).score);
+  SearchRequest filtered = about("world");
+  filtered.filter = Filter{Op::kEq, "year", {whole(2020)}, {}};
+  CHECK(model.search("c", filtered).by_text->at(0).score == both.by_text->at(0).score);
 }
 
 TEST_CASE("a search counts what it cannot find") {
   const Model model = small_world();
-  const Filter unknown{Op::kNe, "never", {whole(1)}, {}};
-  const SearchAnswer found = model.search("c", {.vector = std::vector<float>{1, 1}, .k = 2, .filter = unknown});
+  SearchRequest request = near({1, 1});
+  request.k = 2;
+  request.filter = Filter{Op::kNe, "never", {whole(1)}, {}};
+  const SearchAnswer found = model.search("c", request);
   CHECK(found.matches == 3);
   CHECK(found.expected == 2);
   CHECK(found.rows_without_vector == 1);
   CHECK(found.unknown_fields == Words{"never"});
   CHECK(found.by_vector->at(0).id == "b");  // equal scores by id
   CHECK(found.by_vector->at(1).id == "d");
-  const Filter null_field{Op::kExists, "other", {}, {}};
-  CHECK(model.search("c", {.vector = std::vector<float>{1, 1}, .filter = null_field}).unknown_fields.empty());
-  const SearchAnswer far = model.search("c", {.vector = std::vector<float>{0, 0}, .vector_field = "w"});
+  request.filter = Filter{Op::kExists, "other", {}, {}};  // a row has this field, but its value is null
+  CHECK(model.search("c", request).unknown_fields.empty());
+  const SearchAnswer far = model.search("c", near({0, 0}, "w"));
   CHECK(far.by_vector->at(0).score == -5);
 }
 
@@ -130,19 +148,27 @@ TEST_CASE("the last row with an id wins, and counts are per id") {
 
 TEST_CASE("a new vector field with an old name starts empty") {
   Model model = small_world();
-  CHECK(model.change_schema("c", {.drop_vector = "v"}).errors == Codes{Code::kInvalidArgument});
-  CHECK(model.change_schema("c", {.default_vector = "w"}).errors == Codes{Code::kInvalidArgument});
-  CHECK(model.change_schema("c", {.default_vector = "w", .force = true}).changed);
-  CHECK(model.change_schema("c", {.drop_vector = "v"}).changed);
-  CHECK(model.change_schema("c", {.add_vector = VectorFieldSpec{"v", 3, index::Metric::kL2, ""}}).changed);
-  const SearchAnswer none = model.search("c", {.vector = std::vector<float>{1, 1, 1}, .vector_field = "v"});
+  SchemaChange drop_v;
+  drop_v.drop_vector = "v";
+  SchemaChange prefer_w;
+  prefer_w.default_vector = "w";
+  SchemaChange add_v;
+  add_v.add_vector = VectorFieldSpec{"v", 3, index::Metric::kL2, ""};
+  CHECK(model.change_schema("c", drop_v).errors == Codes{Code::kInvalidArgument});
+  CHECK(model.change_schema("c", prefer_w).errors == Codes{Code::kInvalidArgument});
+  prefer_w.force = true;
+  CHECK(model.change_schema("c", prefer_w).changed);
+  CHECK(model.change_schema("c", drop_v).changed);
+  CHECK(model.change_schema("c", add_v).changed);
+  const SearchAnswer none = model.search("c", near({1, 1, 1}, "v"));
   CHECK(none.matches == 0);
   CHECK(none.rows_without_vector == 4);
 }
 
 TEST_CASE("the comparison accepts rounding and nothing else") {
   const Model model = small_world();
-  const SearchRequest request{.vector = std::vector<float>{1, 1}, .k = 2};
+  SearchRequest request = near({1, 1});
+  request.k = 2;
   const SearchAnswer want = model.search("c", request);
   const ModelCollection& rows = *model.find("c");
   const auto difference = [&](const SearchResponse& got) { return difference_in_search(want, request, rows, got); };

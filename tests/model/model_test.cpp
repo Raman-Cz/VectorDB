@@ -187,7 +187,9 @@ TEST_CASE("a folder has one owner") {
   TestClock clock;
   SimRandom random(1);
   Env env{fs, clock, random};
-  const Options options{.workers = 0, .manual = true};
+  Options options;
+  options.workers = 0;
+  options.manual = true;
   {
     auto first = vw::test::must(Database::open(env, "db", options));
     auto second = vw::test::must(Database::open(env, "db", options));

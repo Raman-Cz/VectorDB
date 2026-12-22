@@ -45,16 +45,16 @@ enum class Fault { kPowerCut, kKill, kFailWrite, kFailSync, kLittleSpace, kFullA
 struct Op {
   OpKind kind = OpKind::kCheck;
   uint64_t salt = 0;
-  std::string collection;
-  CollectionSpec spec;
-  SchemaChange change;
-  std::vector<Row> rows;
-  std::vector<RowChange> changes;
-  std::vector<std::string> ids;
-  std::optional<filter::Filter> filter;
-  ListRequest list;
-  SearchRequest search;
-  Include include;
+  std::string collection = {};
+  CollectionSpec spec = {};
+  SchemaChange change = {};
+  std::vector<Row> rows = {};
+  std::vector<RowChange> changes = {};
+  std::vector<std::string> ids = {};
+  std::optional<filter::Filter> filter = {};
+  ListRequest list = {};
+  SearchRequest search = {};
+  Include include = {};
   Durability durability = Durability::kDisk;
   Fault fault = Fault::kPowerCut;
   uint64_t amount = 0;
