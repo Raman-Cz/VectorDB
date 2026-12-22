@@ -56,7 +56,8 @@ class Fs {
   virtual Status remove(const std::string& path) = 0;
   // Names of the files in a folder, sorted. A missing folder is kNotFound.
   virtual Result<std::vector<std::string>> list(const std::string& folder) = 0;
-  // Creates one folder with mode 0700. An existing folder is fine.
+  // Creates one folder with mode 0700. An existing folder is fine if it belongs to this user and
+  // nobody else can write to it.
   virtual Status create_folder(const std::string& folder) = 0;
   // Makes created, renamed and removed names in this folder safe from a power cut.
   virtual Status sync_folder(const std::string& folder) = 0;

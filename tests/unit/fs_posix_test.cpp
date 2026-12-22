@@ -49,6 +49,20 @@ TEST_CASE("files are private, and an existing name or a link is refused") {
   CHECK_CODE(fs.create_folder(path), Code::kInvalidArgument);
 }
 
+TEST_CASE("a folder that other users can change is refused, and its mode stays as it was") {
+  const test::TempFolder folder;
+  Fs& fs = real_env().fs;
+  for (const mode_t mode : {mode_t{0720}, mode_t{0702}, mode_t{0777}}) {
+    REQUIRE(::chmod(folder.path().c_str(), mode) == 0);
+    CHECK_CODE(fs.create_folder(folder.path()), Code::kInvalidArgument);
+    struct stat info {};
+    REQUIRE(::stat(folder.path().c_str(), &info) == 0);
+    CHECK((info.st_mode & 0777) == mode);
+  }
+  REQUIRE(::chmod(folder.path().c_str(), 0755) == 0);
+  CHECK(fs.create_folder(folder.path()).ok());
+}
+
 TEST_CASE("a folder has one owner, inside a process and between processes") {
   const test::TempFolder folder;
   Fs& fs = real_env().fs;

@@ -191,6 +191,12 @@ class PosixFs final : public Fs {
     struct stat info {};
     if (::stat(folder.c_str(), &info) != 0) return os_error("open folder " + folder, errno);
     if (!S_ISDIR(info.st_mode)) return {Code::kInvalidArgument, folder + " is a file, not a folder"};
+    // Whoever can write to the folder can replace our files. We refuse instead of changing the
+    // mode, because the folder existed before us. A link to a folder of the same user is fine.
+    if (info.st_uid != ::geteuid()) return {Code::kInvalidArgument, folder + " belongs to another user"};
+    if ((info.st_mode & 022) != 0) {
+      return {Code::kInvalidArgument, folder + " can be changed by other users; run: chmod go-w " + folder};
+    }
     return {};
   }
 

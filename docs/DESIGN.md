@@ -116,7 +116,7 @@ File name: `<number>.wal`. Integers are little-endian.
 
 ## 6. Files
 
-All files sit in one flat folder, so one folder sync covers them. The folder has mode 0700 and the files 0600.
+All files sit in one flat folder, so one folder sync covers them. The folder has mode 0700 and the files 0600. An existing folder is refused if another user owns it or can write to it.
 
 ```
 LOCK                 never deleted
