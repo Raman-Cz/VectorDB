@@ -13,40 +13,9 @@
 #include "base/status.h"
 #include "fs/fs.h"
 #include "store/container.h"
+#include "store/schema.h"
 
 namespace vw::store {
-
-// The schema types are plain numbers here. The engine gives them their meaning and checks them.
-struct VectorField {
-  uint32_t id = 0;  // never reused inside a collection
-  std::string name;
-  uint32_t dim = 0;
-  uint8_t metric = 0;
-  std::string model;
-  friend bool operator==(const VectorField&, const VectorField&) = default;
-};
-struct TextField {
-  uint32_t id = 0;
-  std::string name;
-  friend bool operator==(const TextField&, const TextField&) = default;
-};
-struct IndexedField {
-  uint32_t id = 0;
-  std::string name;
-  uint8_t type = 0;
-  friend bool operator==(const IndexedField&, const IndexedField&) = default;
-};
-struct Schema {
-  uint64_t collection = 0;  // never reused inside a database
-  std::string name;
-  uint64_t version = 0;     // the seq of its last change
-  uint32_t next_field_id = 1;
-  uint32_t default_vector = 0;  // field id; 0 means none
-  std::vector<VectorField> vectors;
-  std::vector<TextField> texts;
-  std::vector<IndexedField> fields;
-  friend bool operator==(const Schema&, const Schema&) = default;
-};
 
 struct SegmentEntry {
   uint64_t number = 0;
