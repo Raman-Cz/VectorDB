@@ -448,9 +448,20 @@ void Runner::salvage_damaged() {
   for (const auto& [name, part] : read_state(*copy.value(), false).collections) {
     for (const Row& row : part.rows) {
       ++rows;
-      const bool known = std::any_of(versions_.begin(), versions_.end(), [&](const auto& version) {
-        return difference_in_row(*version.second, version.first, {true, true, true}, row).empty();
-      });
+      const auto is_version = [&](bool parts) {
+        return std::any_of(versions_.begin(), versions_.end(), [&](const auto& version) {
+          Row stored = *version.second;
+          if (parts) {  // salvage leaves out what it cannot read, and its report says so
+            std::erase_if(stored.vectors, [&](const auto& item) { return !row.vectors.contains(item.first); });
+            std::erase_if(stored.texts, [&](const auto& item) { return !row.texts.contains(item.first); });
+            std::erase_if(stored.metadata, [&](const auto& item) { return !row.metadata.contains(item.first); });
+          }
+          return difference_in_row(stored, version.first, {true, true, true}, row).empty();
+        });
+      };
+      const bool whole = is_version(false);
+      const bool known = whole || is_version(true);
+      if (!whole && known) counters_.add("salvaged a part of a row");
       require(known, "salvage invented a row: " + describe(row));
     }
   }

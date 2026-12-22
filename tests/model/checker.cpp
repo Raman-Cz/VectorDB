@@ -103,7 +103,7 @@ const std::vector<std::string>& expected_situations() {
       "outcome_unknown", "unknown request survived", "unknown request vanished", "unconfirmed write lost",
       "read-only", "reopen of a read-only database", "write refused, disk almost full", "delete accepted, disk almost full",
       "write on disk", "write in the OS cache", "clean reopen", "torn end dropped", "requests replayed", "orphan files removed",
-      "refusal: damage", "refusal: unreadable file", "reads with an unreadable file", "opened despite damage", "salvage", "salvaged rows",
+      "refusal: damage", "refusal: unreadable file", "reads with an unreadable file", "opened despite damage", "salvage", "salvaged rows", "salvaged a part of a row",
       "purge completed", "purge age passed", "purged vector looked for", "purged unit vector looked for", "purged text looked for", "purged word looked for",
       "purged id looked for", "living vector found in a file", "living unit vector found in a file", "living text found in a file",
       "living id found in a file", "backup compared", "backup cut off, copy refused",
