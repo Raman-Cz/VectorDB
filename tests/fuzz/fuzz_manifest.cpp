@@ -1,7 +1,8 @@
 // Target "manifest": the sections of MANIFEST, behind correct checksums.
-// A manifest that is read keeps every rule of check_manifest(). Written and read again, it is equal.
+// A manifest that is read keeps every rule in fuzz_manifest_rules.h. Written and read again, it is equal.
 #include "fs/sim_fs.h"
 #include "fuzz_files.h"
+#include "fuzz_manifest_rules.h"
 #include "fuzz_sections.h"
 #include "store/manifest.h"
 
@@ -17,7 +18,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     return 0;
   }
   VW_CHECK(manifest->database_id == kDatabase);
-  VW_CHECK(store::check_manifest(manifest.value()).ok());
+  VW_CHECK(is_right(manifest.value()));
   // At most 1 bit in the file for each mark, and 4 bytes in memory.
   for (const store::SegmentEntry& segment : manifest->segments) VW_CHECK(segment.marks.size() <= size * 8);
 
