@@ -32,6 +32,12 @@ Status os_error(const std::string& what, int error) {
   return {code, what + ": " + std::strerror(error)};
 }
 
+// A failed sync is never "disk full, try again later": the system may already have dropped the data
+// (delayed allocation reports a full disk here). kIoError makes the engine stop.
+Status sync_error(const std::string& what, int error) {
+  return {Code::kIoError, "sync " + what + ": " + std::strerror(error)};
+}
+
 // Runs a system call again while a signal interrupts it.
 template <class Call>
 auto retry(Call call) {
@@ -105,7 +111,7 @@ class PosixFile final : public File {
   }
 
   Status sync(SyncKind kind) override {
-    if (sync_descriptor(fd_.get(), kind) == -1) return os_error("sync " + path_, errno);
+    if (sync_descriptor(fd_.get(), kind) == -1) return sync_error(path_, errno);
     return {};
   }
 
@@ -203,7 +209,7 @@ class PosixFs final : public Fs {
   Status sync_folder(const std::string& folder) override {
     const Descriptor fd(retry([&] { return ::open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); }));
     if (fd.get() < 0) return os_error("open folder " + folder, errno);
-    if (sync_descriptor(fd.get(), SyncKind::kFull) == -1) return os_error("sync folder " + folder, errno);
+    if (sync_descriptor(fd.get(), SyncKind::kFull) == -1) return sync_error("folder " + folder, errno);
     return {};
   }
 

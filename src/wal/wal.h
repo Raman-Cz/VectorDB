@@ -47,6 +47,8 @@ class LogWriter {
  public:
   // The rotation steps 2 and 3: create the file (it must not exist), write the header, sync the
   // file, sync the folder. The caller has synced the previous log before this call.
+  // Error kResourceExhausted: the disk was full while the header was written. The new file was
+  // removed, and the caller may go on with the old log. After any other error it must stop.
   static Result<LogWriter> create(Fs& fs, const std::string& folder, const Identity& identity, uint64_t number,
                                   uint64_t epoch, uint64_t first_group);
 
@@ -88,11 +90,12 @@ struct LogReport {
 };
 
 // Reads all logs from `oldest_number` on, in order, and calls `apply` for each valid group.
+// `safe_group` comes from the manifest: every group up to it was synced once.
 // Error kDamaged: confirmed data is damaged, the oldest log is missing, or groups are missing.
 // Error kIoError: a read failed. An unreadable log is never treated as a short log.
 // An error from `apply` ends the reading and is returned.
 Result<LogReport> read_logs(Fs& fs, const std::string& folder, const Identity& identity, uint64_t oldest_number,
-                            uint64_t first_group,
+                            uint64_t first_group, uint64_t safe_group,
                             const std::function<Status(const GroupHeader&, ByteSpan payload)>& apply);
 
 }  // namespace vw::wal

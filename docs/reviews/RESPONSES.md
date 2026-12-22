@@ -1,6 +1,6 @@
 # What we did with each review finding
 
-Written on 2026-12-22. "Design" means `DESIGN.md` draft 2.
+Written on 2026-12-22 and 23. "Design" means `DESIGN.md`.
 
 ## Review A: storage (17 serious findings, all accepted)
 
@@ -58,3 +58,22 @@ All 17 ambiguous rules were settled with the proposed wording or a close form of
 
 **Cuts that we did not follow, and why.** The owner asked for the search graph, a dashboard, a comparison with other products and research on the next step. They stay, but later in the order, and the first ones to go if time runs out.
 **Cuts that we followed:** listening on other addresses, full vectors on disk, x86-specific code.
+
+## Review A2: storage again, on draft 2 (10 findings, all accepted)
+
+The lead ran the reviewer's model again with other seeds: 0 failures in 268,594 runs with the fixes. The model is in `docs/reviews/model/`.
+
+| # | Finding | Answer |
+|---|---|---|
+| 1 | A backup has marks, but not the log behind them | Design 12. The copy includes the logs. **Changed more than asked:** a backup does not flush any more |
+| 2 | The log sync before a publish misses marks that a merge used up | Design 6, step 4: sync if anything is not synced |
+| 3 | No clear stop after a failed log write | Design 4. **Added:** a check of the free space before each group |
+| 4 | A field name is used again | Design 3: field numbers. The interface had them, the text did not |
+| 5 | The log header of an unfinished open counts as proof | Design 5, rule 5: same epoch only |
+| 6 | The epoch check has no reference | Design 5, rule 3: the header of the same file |
+| 7 | An existing folder without a manifest | Design 7: always sync the parent folder |
+| 8 | Collection numbers are not stored | Design 6: the next number, as it was at `flushed_seq`. The interface had it, the text did not. A counter instead of the seq, because one request can create several fields |
+| 9 | A second handle on `LOCK`, or a second path | Design 13. The code already did this. A test for the second path was added |
+| 10 | Damage in the last log group removes an old row | Design 5 and 6: `durable_group` in the manifest |
+
+**Unclear rules:** 1 to 5 use the proposed wording. 6 is solved another way: a flush leaves out dropped collections (D27). 7 is a known limit (design 15).

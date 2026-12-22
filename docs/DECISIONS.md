@@ -1,6 +1,6 @@
 # Decisions: what we chose, and why not the opposite
 
-Status: **draft 2**. Written on 2026-12-22, after three reviews. Evidence is in `docs/research/`, `docs/reviews/` and `bench/baseline/`.
+Status: **final for v0.1**. Written on 2026-12-22 and 23, after three reviews and one repeated storage review. Evidence is in `docs/research/`, `docs/reviews/` and `bench/baseline/`.
 
 Each entry has four parts: the choice, the reason, the rejected option with its cost, and what would change our mind.
 
@@ -71,16 +71,18 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 - **Rejected: a fast default.** It wins benchmarks. Changing a default from fast to safe later looks like a slowdown.
 - **Cost:** about 350 waiting writes per second for one client on this Mac. Batches and shared syncs reduce it.
 
-### D11. After a failed sync, the database stops writing
+### D11. After a failed sync or a failed log write, the database stops writing
 - **Why:** a second sync can report success after the data was dropped (USENIX ATC '20).
 - **Rejected: retry.** On macOS, LevelDB does a hidden retry. SQLite does it when `fullfsync` is on; the default is off.
+- **Why a failed write counts too:** the part of a group that was written hides every later group from the next open. The storage review lost confirmed writes this way in its model.
+- **Cost:** a full disk could make the database read-only. The committer therefore checks the free space before each group (design 4).
 - **Rule:** at reopen, the recovered state is written to new files and synced before any request is served.
 
 ### D12. Refuse to open when confirmed data is damaged
 - **Why:** SQLite, RocksDB and PostgreSQL stop at the damage and open with writes missing.
 - **Rejected: open with what is readable.** It is friendlier, but the loss is silent.
 - **Cost:** a refusal feels like total loss, so a `salvage` command ships in the same version.
-- **Limit:** damage in the last group of a busy log cannot be told from a torn write.
+- **Limit:** damage in the last group of a busy log cannot be told from a torn write. Each published manifest stores the highest synced group, so the limit covers only what came after it.
 
 ### D13. No `mmap`
 - **Why:** the OS can write or fail at any time, errors arrive as signals, and a simulated disk cannot replace it.
@@ -150,6 +152,15 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 - **Why:** the review found three ways to lose a delete when a flush and a merge cross. One file that holds everything removes the crossing.
 - **Rejected: one small file per segment, with rules for the order.** It writes less, but the rules were hard to get right twice.
 - **Cost:** at most one bit per row in each manifest, about 1.2 MB for 10 million rows.
+- **Checked:** the repeated review found no lost mark in 1,246,747 runs of its model.
+
+### D27. A backup copies the log, and a flush removes dropped collections
+- **Choice:** a backup copies the live logs and does not flush. A flush leaves out the segments of dropped collections.
+- **Why:** the manifest can hold a mark whose new row is only in the log. An empty log in the copy lost such rows. With the log in the copy, the flush before a backup has no purpose.
+  A dropped collection has no marks, so the rule "purge after 7 days" never found it.
+- **Rejected: store the time of each drop, and purge by age.** It adds a stored value and a second rule for the same goal.
+- **Checked:** the owner of the design tested both changes in the reviewer's model. The first version failed: a purge could wait forever for a file of a discarded part. With the rule "discarded work deletes its files" there were 0 failures in 1,829,018 runs.
+- **Cost:** a dropped collection cannot be brought back after the next flush.
 
 ## Process
 

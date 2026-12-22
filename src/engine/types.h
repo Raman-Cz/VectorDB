@@ -22,6 +22,8 @@ struct Options {
   uint32_t graph_min_rows = 100'000;
   uint32_t max_segment_rows = 1'000'000;
   uint64_t max_segment_bytes = uint64_t{1} << 30;
+  uint64_t min_free_disk = uint64_t{256} << 20;    // below it, writes are refused before the log
+  uint64_t min_free_for_deletes = uint64_t{32} << 20;
   unsigned workers = 3;              // threads that help with graph builds
   std::string lock_note;             // shown to a process that finds the folder locked
   // Test mode: no threads. A write runs on the calling thread, and background work runs only
