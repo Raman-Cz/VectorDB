@@ -43,12 +43,9 @@ void Committer::commit(std::deque<Waiting*>& waiting) {
       added = Status(Code::kResourceExhausted, "the last flush met a full disk. Free some space, or delete rows and purge");
     } else if (!is_delete(next.call) && puts_must_wait()) {
       if (!shared_.options.manual && flush_error_.ok()) break;
-      if (!flush_error_.ok()) {
-        next.finish(flush_error_);  // a wait could last for ever
-        waiting.pop_front();
-        continue;
-      }
-      added = Status(Code::kResourceExhausted, "two memtables wait for their flush, and nobody else runs it in manual mode");
+      // A wait could last for ever.
+      added = Status(Code::kResourceExhausted, "two memtables wait for their flush, and " +
+                                                   (flush_error_.ok() ? "nobody else runs it in manual mode" : "the last one failed: " + flush_error_.to_string()));
     } else {
       added = group.offer(next.call);
     }

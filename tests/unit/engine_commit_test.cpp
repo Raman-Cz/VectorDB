@@ -159,8 +159,8 @@ TEST_CASE("remove_where deletes what count_where counts, by declared fields only
   CHECK(must(m.db->remove_where("docs", equals("n", value(1)))).deleted == 3);
   CHECK(must(m.db->count_where("docs", equals("n", value(1)))) == 0);
   CHECK(m.db->stats().collections.at("docs").rows == 3);
-  CHECK_CODE(m.db->remove_where("docs", equals("free", value(1))).status(), Code::kInvalidArgument);
-  CHECK_CODE(m.db->count_where("docs", equals("free", value(1))).status(), Code::kInvalidArgument);
+  CHECK_CODE(m.db->remove_where("docs", equals("free", value(1))).status(), Code::kNotFound);
+  CHECK_CODE(m.db->count_where("docs", equals("free", value(1))).status(), Code::kNotFound);
   CHECK_CODE(m.db->remove_where("docs", filter::Filter{}).status(), Code::kInvalidArgument);  // an empty `and`
 }
 
