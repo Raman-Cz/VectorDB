@@ -257,7 +257,7 @@ Status publish_manifest(Fs& fs, const std::string& folder, const Manifest& manif
   const std::string path = join_path(folder, file_name(FileKind::kManifest, 0));
   const std::string temporary = path + ".tmp";
   const Status written = write_file(fs, temporary, manifest);
-  if (written.code() == Code::kResourceExhausted) {
+  if (written.code() == Code::kResourceExhausted || written.code() == Code::kTooLarge) {
     const Status removed = fs.remove(temporary);
     // The create itself can fail on a full disk. Then there is nothing to remove.
     if (!removed.ok() && removed.code() != Code::kNotFound) return state_unknown(removed);

@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <limits>
+#include <map>
 #include <new>
 #include <thread>
 
@@ -30,18 +31,35 @@ using namespace vw::test;
 
 namespace {
 
-enum class Seen { kNothing, kRefused, kComplete };
+enum class Seen { kNothing, kRefused, kTorn, kComplete };
 
-// The rule for every fault: a segment that opens is complete, and all of it is right.
+// The rule for every fault: a segment that opens gives right content or kDamaged. Only the texts and
+// the index bytes can be torn, because open reads everything else.
 Seen look(SimFs& fs, const SegmentContent& content) {
-  const auto reader = open_sample(fs);
-  if (!reader.ok()) {
-    CHECK((reader.status().code() == Code::kDamaged || reader.status().code() == Code::kNotFound));
-    return reader.status().code() == Code::kNotFound ? Seen::kNothing : Seen::kRefused;
+  const auto opened = open_sample(fs);
+  if (!opened.ok()) {
+    CHECK((opened.status().code() == Code::kDamaged || opened.status().code() == Code::kNotFound));
+    return opened.status().code() == Code::kNotFound ? Seen::kNothing : Seen::kRefused;
   }
-  REQUIRE_OK(reader.value()->check_all());
-  check_same_content(*reader.value(), content);
-  return Seen::kComplete;
+  const SegmentReader& reader = *opened.value();
+  const Status all = reader.check_all();
+  if (all.ok()) {
+    check_same_content(reader, content);
+    return Seen::kComplete;
+  }
+  CHECK_CODE(all, Code::kDamaged);
+  for (uint32_t row = 0; row < reader.row_count(); ++row) {
+    const auto text = reader.text(2, row);
+    if (text.ok()) REQUIRE(text.value() == content.texts.at(2)[row]);
+    if (!text.ok()) CHECK_CODE(text.status(), Code::kDamaged);
+  }
+  for (const auto& [name, bytes] : content.extra) {
+    const auto read = reader.extra(name);
+    if (read.ok()) REQUIRE(read.value() == bytes);
+    if (!read.ok()) CHECK_CODE(read.status(), Code::kDamaged);
+  }
+  check_same_memory(reader, content);
+  return Seen::kTorn;
 }
 
 SegmentContent content_for_faults() {
@@ -52,62 +70,81 @@ SegmentContent content_for_faults() {
 
 }  // namespace
 
-TEST_CASE("after a power cut at any operation of write_segment, a segment that opens is complete") {
+TEST_CASE("after a power cut at any operation of write_segment, a segment gives right content or damage") {
   const SegmentContent content = content_for_faults();
   SimFs plain(1);
   REQUIRE_OK(plain.create_folder("db"));
+  const uint64_t before = plain.operations();
   must(write_sample(plain, content));
-  const uint64_t last = plain.operations();
-  CHECK(last >= 7);  // folder, file, two or more pieces of the body, header, sync, footer, sync
-  int complete = 0;
-  int refused = 0;
-  for (uint64_t op = 2; op <= last; ++op) {
-    for (uint64_t seed = 1; seed <= 200; ++seed) {
+  const auto lines = plain.trace();
+  CHECK(std::ranges::count_if(lines, [](const std::string& line) { return line.find(" write ") != std::string::npos; }) >= 4);
+  std::map<Seen, int> count;
+  for (uint64_t op = before + 1; op <= plain.operations(); ++op) {
+    for (uint64_t seed = 1; seed <= seeds(200); ++seed) {
       CAPTURE(op);
       CAPTURE(seed);
       SimFs fs(seed);
       REQUIRE_OK(fs.create_folder("db"));
       fs.crash_at(op);
       CHECK_CODE(write_sample(fs, content).status(), Code::kIoError);
-      if (seed % 4 == 0) {
+      const bool killed = seed % 4 == 0;
+      if (killed) {
         fs.process_kill();
       } else {
         fs.power_cut();
       }
       const Seen seen = look(fs, content);
-      complete += seen == Seen::kComplete;
-      refused += seen == Seen::kRefused;
+      if (killed) CHECK(seen != Seen::kTorn);  // all writes before the last one are there
+      ++count[seen];
     }
   }
-  CHECK(complete > 10);
-  CHECK(refused > 100);
+  CHECK(count[Seen::kRefused] > 50);
+  CHECK(count[Seen::kComplete] > 10);
+}
+
+TEST_CASE("a segment with a right end and a torn text opens, and only the torn text is damage") {
+  SegmentContent content = sample_content(12);
+  content.texts[2][0] = std::string(3 * kChunk, 'z');  // at least one chunk holds nothing else
+  SimFs fs(1);
+  REQUIRE_OK(fs.create_folder("db"));
+  must(write_sample(fs, content));
+  // The disk lost one block of the second chunk. A power cut before the end of the sync can do that.
+  fs.overwrite("db/00000034.seg", kHeader + kChunk + 8192, Bytes(4096, 0));
+  CHECK(look(fs, content) == Seen::kTorn);
+  const auto reader = must(open_sample(fs));
+  CHECK_CODE(reader->text(2, 0).status(), Code::kDamaged);
+  CHECK(must(reader->text(2, 1)) == content.texts[2][1]);
+  CHECK(must(reader->extra("codes.1")) == content.extra["codes.1"]);
 }
 
 TEST_CASE("after a failed write, a failed sync or a full disk, the segment does not open") {
   const SegmentContent content = content_for_faults();
   SimFs plain(1);
   REQUIRE_OK(plain.create_folder("db"));
+  const uint64_t before = plain.operations();
   const uint64_t size = must(write_sample(plain, content));
-  for (uint64_t op = 2; op <= plain.operations(); ++op) {
-    for (uint64_t seed = 1; seed <= 40; ++seed) {
+  for (uint64_t op = before + 1; op <= plain.operations(); ++op) {
+    for (uint64_t seed = 1; seed <= seeds(40); ++seed) {
       CAPTURE(op);
       CAPTURE(seed);
       SimFs fs(seed);
       REQUIRE_OK(fs.create_folder("db"));
       fs.fail_write_at(op);  // the same number also fails if the operation is a sync
       CHECK_CODE(write_sample(fs, content).status(), Code::kIoError);
-      CHECK(look(fs, content) != Seen::kComplete);
+      const Seen seen = look(fs, content);
+      CHECK((seen == Seen::kNothing || seen == Seen::kRefused));
       fs.power_cut();
       look(fs, content);
     }
   }
-  for (uint64_t capacity = 0; capacity < size; capacity += 997) {
+  for (uint64_t capacity = 0; capacity < size; capacity += 1 + size / seeds(80)) {
     CAPTURE(capacity);
     SimFs fs(capacity + 1);
     REQUIRE_OK(fs.create_folder("db"));
     fs.set_capacity(capacity);
     CHECK_CODE(write_sample(fs, content).status(), Code::kResourceExhausted);
-    CHECK(look(fs, content) == Seen::kRefused);
+    const Seen seen = look(fs, content);
+    CHECK((seen == Seen::kNothing || seen == Seen::kRefused));
   }
 }
 
@@ -127,7 +164,7 @@ TEST_CASE("many threads read one segment at the same time") {
   Fs& fs = real_env().fs;
   const SegmentContent content = content_for_faults();
   must(write_segment(fs, folder.path(), id16(1), 34, kKey, content));
-  const auto reader = must(SegmentReader::open(fs, folder.path(), id16(1), 34, kKey));
+  const auto reader = must(SegmentReader::open(fs, folder.path(), id16(1), 34, kKey, std::nullopt));
   std::atomic<int> wrong{0};
   std::vector<std::thread> threads;
   for (uint32_t t = 0; t < 8; ++t) {

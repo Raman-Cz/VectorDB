@@ -1,4 +1,4 @@
-// The one small file that says what the database consists of.
+// The one small file that says what the database consists of. It has at most kMaxManifestSize bytes.
 // Promise: publish() replaces the manifest in one step. After a crash the folder holds the old
 // one or the new one, complete. A damaged manifest is an error and never "an empty database".
 // Design: docs/DESIGN.md sections 6 and 7. The stored form is the table at the top of manifest.cpp.
@@ -62,12 +62,16 @@ Status check_manifest(const Manifest& manifest);
 
 // kNotFound if there is no manifest, kDamaged if it fails any check, also if it is empty or cut.
 // kIoError if a read failed. A left-over MANIFEST.tmp is ignored.
+// Memory: a mark takes at least 1 bit in the file and 4 bytes in SegmentEntry::marks. So 64 MiB hold
+// at most 536,870,912 marks, and they take at most 2 GiB. Only a hostile file comes near to that.
 Result<Manifest> read_manifest(Fs& fs, const std::string& folder);
 
 // Writes MANIFEST.tmp, syncs it, renames it to MANIFEST, syncs the folder. Every file that the
 // manifest names must already be safe.
 // Error kResourceExhausted: the disk was full while MANIFEST.tmp was written. The function removed
 // it, the old manifest still counts, and the caller may go on and try again later.
+// Error kTooLarge: the manifest needs more than kMaxManifestSize. As with a full disk, MANIFEST.tmp
+// is gone and the old manifest still counts.
 // Error kInvalidArgument: the manifest breaks a rule of check_manifest. The disk was not touched.
 // Any other error: the state on disk is unknown. The caller stops writing and deletes nothing.
 Status publish_manifest(Fs& fs, const std::string& folder, const Manifest& manifest);

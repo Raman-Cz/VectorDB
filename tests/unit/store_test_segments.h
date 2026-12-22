@@ -67,11 +67,13 @@ class Watchdog {
 inline Result<uint64_t> write_sample(Fs& fs, const SegmentContent& content) {
   return store::write_segment(fs, "db", id16(1), 34, kKey, content);
 }
-inline Result<std::unique_ptr<SegmentReader>> open_sample(Fs& fs, const HashKey& key = kKey) {
-  return SegmentReader::open(fs, "db", id16(1), 34, key);
+inline Result<std::unique_ptr<SegmentReader>> open_sample(Fs& fs, const HashKey& key = kKey,
+                                                          std::optional<uint64_t> expected_bytes = std::nullopt) {
+  return SegmentReader::open(fs, "db", id16(1), 34, key, expected_bytes);
 }
 
-inline void check_same_content(const SegmentReader& reader, const SegmentContent& c) {
+// Everything that open reads and checks.
+inline void check_same_memory(const SegmentReader& reader, const SegmentContent& c) {
   REQUIRE(reader.row_count() == c.ids.size());
   std::vector<uint32_t> text_fields;
   for (const auto& [field, texts] : c.texts) text_fields.push_back(field);
@@ -80,7 +82,6 @@ inline void check_same_content(const SegmentReader& reader, const SegmentContent
     REQUIRE(reader.id(row) == c.ids[row]);
     REQUIRE(reader.find(c.ids[row]) == row);
     REQUIRE(std::ranges::equal(reader.metadata(row), c.metadata[row]));
-    for (const auto& [field, texts] : c.texts) REQUIRE(must(reader.text(field, row)) == texts[row]);
   }
   for (const auto& [field, column] : c.vectors) {
     const VectorColumn* read = reader.vectors(field);
@@ -90,6 +91,13 @@ inline void check_same_content(const SegmentReader& reader, const SegmentContent
     REQUIRE(read->data.size() == column.data.size());
     // Bytes, not values: -0.0 equals 0.0, and NaN does not equal itself.
     REQUIRE((column.data.empty() || std::memcmp(read->data.data(), column.data.data(), 4 * column.data.size()) == 0));
+  }
+}
+
+inline void check_same_content(const SegmentReader& reader, const SegmentContent& c) {
+  check_same_memory(reader, c);
+  for (const auto& [field, texts] : c.texts) {
+    for (uint32_t row = 0; row < reader.row_count(); ++row) REQUIRE(must(reader.text(field, row)) == texts[row]);
   }
   for (const auto& [name, bytes] : c.extra) REQUIRE(must(reader.extra(name)) == bytes);
 }

@@ -30,6 +30,16 @@ inline store::Id16 id16(uint8_t first) {
 }
 inline FileIdentity sample_identity() { return {FileKind::kSegment, id16(1), 34}; }
 
+// How many seeds a test runs. The optimized builds run all of them. The debug build checks each
+// access to memory and is about ten times slower, so it runs every operation with fewer seeds.
+inline uint64_t seeds(uint64_t all) {
+#ifdef NDEBUG
+  return all;
+#else
+  return all / 8 + 1;
+#endif
+}
+
 using Sections = std::vector<std::pair<std::string, Bytes>>;
 
 // Bytes that differ from place to place, so that a wrong position is seen.
@@ -113,6 +123,15 @@ inline void repair(Bytes& file, const Layout& l) {
     put_at(file, l.checksums_at + 4 * i, crc32c(ByteSpan(file).subspan(begin, length)));
   }
   put_at(file, l.tail_at + 16, crc32c(ByteSpan(file).subspan(l.footer_at, l.tail_at - l.footer_at)));
+}
+
+// For files after `repair`: a rule refused them and not a checksum. Otherwise `repair` is broken, and
+// a test about hostile numbers would pass without testing its rule.
+inline void check_refused_by_a_rule(const Status& status) {
+  CHECK_CODE(status, Code::kDamaged);
+  const bool checksum = status.message().find("fails its checksum") != std::string::npos ||
+                        status.message().find("fail their checksum") != std::string::npos;
+  CHECK_MESSAGE(!checksum, status.message());
 }
 
 }  // namespace vw::test

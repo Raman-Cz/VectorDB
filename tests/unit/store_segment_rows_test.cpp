@@ -181,5 +181,5 @@ TEST_CASE("file number 0, an existing file and a missing folder are refused") {
   CHECK(size == fs.content("db/00000034.seg")->size());
   CHECK_CODE(write_sample(fs, {}).status(), Code::kAlreadyExists);
   check_same_content(*must(open_sample(fs)), sample_content(3));
-  CHECK_CODE(SegmentReader::open(fs, "db", id16(1), 35, kKey).status(), Code::kNotFound);
+  CHECK_CODE(SegmentReader::open(fs, "db", id16(1), 35, kKey, std::nullopt).status(), Code::kNotFound);
 }

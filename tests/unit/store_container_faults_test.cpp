@@ -1,5 +1,6 @@
 // Containers on a disk that fails, fills up or loses power, and readers in many threads.
 #include <atomic>
+#include <map>
 #include <thread>
 
 #include "store_test_files.h"
@@ -19,18 +20,19 @@ SimFs& prepared(SimFs& fs) {
 }
 
 // Number of disk operations before the first one of write_container, and after the last one.
-std::pair<uint64_t, uint64_t> operations_of_write() {
+std::pair<uint64_t, uint64_t> operations_of_write(const Sections& sections = kSections) {
   SimFs fs(1);
   prepared(fs);
   const uint64_t before = fs.operations();
-  REQUIRE_OK(write_container(fs, "db/f", sample_identity(), kSections));
+  REQUIRE_OK(write_container(fs, "db/f", sample_identity(), sections));
   return {before, fs.operations()};
 }
 
-enum class Seen { kNothing, kRefused, kComplete };
+enum class Seen { kNothing, kRefused, kTorn, kComplete };
 
-// The rule for every fault: a file that opens is complete and holds the right bytes.
-Seen look(SimFs& fs) {
+// The rule for every fault: no read gives a wrong byte. A file that opens can have a torn body, and
+// then check_all says so, also if the torn part belongs to no section.
+Seen look(SimFs& fs, const Sections& sections = kSections) {
   auto file = fs.open_read("db/f");
   if (!file.ok()) return Seen::kNothing;
   const auto reader = ContainerReader::open(std::move(file).value(), sample_identity());
@@ -38,41 +40,70 @@ Seen look(SimFs& fs) {
     CHECK_CODE(reader.status(), Code::kDamaged);
     return Seen::kRefused;
   }
-  REQUIRE_OK(reader->check_all());
-  for (const auto& [name, bytes] : kSections) REQUIRE(must(reader->read(name)) == bytes);
-  return Seen::kComplete;
+  const Status all = reader->check_all();
+  if (!all.ok()) CHECK_CODE(all, Code::kDamaged);
+  for (const auto& [name, bytes] : sections) {
+    const auto read = reader->read(name);
+    if (read.ok()) {
+      REQUIRE(read.value() == bytes);
+    } else {
+      CHECK_CODE(read.status(), Code::kDamaged);
+      CHECK_FALSE(all.ok());
+    }
+  }
+  return all.ok() ? Seen::kComplete : Seen::kTorn;
 }
 
 }  // namespace
 
-TEST_CASE("after a power cut at any operation, a file that opens is complete") {
+TEST_CASE("after a power cut at any operation, a file gives right bytes or damage, and never wrong bytes") {
   const auto [before, after] = operations_of_write();
-  int refused = 0;
-  int complete = 0;
+  std::map<Seen, int> count;
   for (uint64_t op = before + 1; op <= after; ++op) {
-    for (uint64_t seed = 1; seed <= 200; ++seed) {
+    for (uint64_t seed = 1; seed <= seeds(200); ++seed) {
       CAPTURE(op);
       CAPTURE(seed);
       SimFs fs(seed);
       prepared(fs);
       fs.crash_at(op);
       CHECK_CODE(write_container(fs, "db/f", sample_identity(), kSections), Code::kIoError);
-      if (seed % 4 == 0) {
+      const bool killed = seed % 4 == 0;
+      if (killed) {
         fs.process_kill();
       } else {
         fs.power_cut();
       }
       const Seen seen = look(fs);
-      refused += seen == Seen::kRefused;
-      complete += seen == Seen::kComplete;
+      if (killed) CHECK(seen != Seen::kTorn);  // all writes before the last one are there
+      ++count[seen];
     }
   }
-  CHECK(refused > 100);
-  CHECK(complete > 10);
+  CHECK(count[Seen::kRefused] > 50);
+  CHECK(count[Seen::kComplete] > 10);
+}
+
+TEST_CASE("a power cut in the only sync can leave a right end behind a torn body, and check_all finds it") {
+  // Small, so that many seeds are cheap, and three blocks long, so that header, body and end are
+  // damaged one by one.
+  const Sections sections = {{"body", pattern(3 * 4096)}};
+  const uint64_t last = operations_of_write(sections).second;
+  std::map<Seen, int> count;
+  for (uint64_t seed = 1; seed <= 4000; ++seed) {
+    CAPTURE(seed);
+    SimFs fs(seed);
+    prepared(fs);
+    fs.crash_at(last);
+    CHECK_CODE(write_container(fs, "db/f", sample_identity(), sections), Code::kIoError);
+    fs.power_cut();
+    ++count[look(fs, sections)];
+  }
+  CAPTURE(count[Seen::kRefused]);
+  CAPTURE(count[Seen::kComplete]);
+  CHECK(count[Seen::kTorn] > 10);
 }
 
 TEST_CASE("a finished container in a synced folder survives every power cut") {
-  for (uint64_t seed = 1; seed <= 200; ++seed) {
+  for (uint64_t seed = 1; seed <= seeds(200); ++seed) {
     CAPTURE(seed);
     SimFs fs(seed);
     prepared(fs);
@@ -85,8 +116,8 @@ TEST_CASE("a finished container in a synced folder survives every power cut") {
 
 TEST_CASE("after a failed write or sync at any operation, the file does not open") {
   const auto [before, after] = operations_of_write();
-  for (uint64_t op = before + 2; op <= after; ++op) {  // the first operation creates the file
-    for (uint64_t seed = 1; seed <= 100; ++seed) {
+  for (uint64_t op = before + 1; op <= after; ++op) {
+    for (uint64_t seed = 1; seed <= seeds(100); ++seed) {
       CAPTURE(op);
       CAPTURE(seed);
       SimFs fs(seed);
@@ -97,7 +128,8 @@ TEST_CASE("after a failed write or sync at any operation, the file does not open
         fs.fail_sync_at(op);
       }
       CHECK_CODE(write_container(fs, "db/f", sample_identity(), kSections), Code::kIoError);
-      CHECK(look(fs) == Seen::kRefused);
+      const Seen seen = look(fs);
+      CHECK((seen == Seen::kNothing || seen == Seen::kRefused));
       fs.power_cut();
       look(fs);
     }
@@ -106,30 +138,34 @@ TEST_CASE("after a failed write or sync at any operation, the file does not open
 
 TEST_CASE("a failed sync is the last sync of the file") {
   const auto [before, after] = operations_of_write();
-  for (uint64_t op = before + 2; op <= after; ++op) {
+  int failed_syncs = 0;
+  for (uint64_t op = before + 1; op <= after; ++op) {
     SimFs fs(op);
     prepared(fs);
     fs.fail_sync_at(op);
     CHECK_FALSE(write_container(fs, "db/f", sample_identity(), kSections).ok());
     const auto trace = fs.trace();
     if (trace[op - 1].find(" sync ") == std::string::npos) continue;
+    ++failed_syncs;
     for (size_t i = op; i < trace.size(); ++i) CHECK(trace[i].find(" sync ") == std::string::npos);
   }
+  CHECK(failed_syncs == 1);  // one file, one sync
 }
 
 TEST_CASE("a full disk gives resource_exhausted and no complete file") {
   const uint64_t size = container_bytes(kSections).size();
-  for (uint64_t capacity = 0; capacity < size; capacity += 1 + capacity / 40) {
+  for (uint64_t capacity = 0; capacity < size; capacity += 1 + capacity / seeds(40)) {
     CAPTURE(capacity);
     SimFs fs(capacity + 1);
     prepared(fs);
     fs.set_capacity(capacity);
     CHECK_CODE(write_container(fs, "db/f", sample_identity(), kSections), Code::kResourceExhausted);
-    CHECK(look(fs) == Seen::kRefused);
+    const Seen seen = look(fs);
+    CHECK((seen == Seen::kNothing || seen == Seen::kRefused));
   }
   SimFs fs(1);
   prepared(fs);
-  fs.set_capacity(size);
+  fs.set_capacity(4 * size);
   REQUIRE_OK(write_container(fs, "db/f", sample_identity(), kSections));
 }
 

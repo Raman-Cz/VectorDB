@@ -102,9 +102,9 @@ TEST_CASE("a segment cut at any length is refused") {
 
 TEST_CASE("a segment of another number or database is refused") {
   OneFile disk(segment_bytes(sample_content(4)));
-  CHECK_CODE(SegmentReader::open(disk.fs(), "db", id16(2), 34, kKey).status(), Code::kDamaged);
+  CHECK_CODE(SegmentReader::open(disk.fs(), "db", id16(2), 34, kKey, std::nullopt).status(), Code::kDamaged);
   REQUIRE_OK(disk.fs().rename("db/00000034.seg", "db/00000035.seg"));
-  CHECK_CODE(SegmentReader::open(disk.fs(), "db", id16(1), 35, kKey).status(), Code::kDamaged);
+  CHECK_CODE(SegmentReader::open(disk.fs(), "db", id16(1), 35, kKey, std::nullopt).status(), Code::kDamaged);
   REQUIRE_OK(disk.fs().rename("db/00000035.seg", "db/00000034.seg"));
   REQUIRE_OK(open_sample(disk.fs()).status());
 }
