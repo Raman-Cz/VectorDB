@@ -249,7 +249,7 @@ The ranges include a small margin for rounding. Memtable rows are scanned with f
 **Graph (HNSW).** Built for a segment and field with 100,000 rows or more, in a separate step after the segment is published.
 - Equal vectors share one node with a list of rows. Copies then cannot fill the candidate list.
 - The build uses codes for distances. For `dot`, one number is added to each vector so that the product becomes a distance. That number is kept outside the codes, and rows are inserted longest first.
-- **Every row is found by its own vector.** After the build we search each node once with its own vector, at effort 100. A node that is not found becomes an **extra start**: every later search also begins there. From one start inside a lost group, the walk reaches the rest of the group.
+- **Every row is found by its own vector.** After the build we search each node once with its own vector, at effort 100. A node that is not found becomes an **extra start**: every later search also begins there. From one start inside a lost group, the walk reaches the rest of the group. A new start changes the walks, so the build repeats the search until no node is lost (2 to 4 rounds in our tests). After 10 rounds the graph is not used.
 - If more than one node in 20 is an extra start, the graph is not used.
 - The graph file holds the metric, the dimension and a checksum of the codes. A graph of other vectors is refused.
 - **A graph must earn its place.** We search it with 200 stored rows and compare with the scan. If recall@10 at effort 100 is below 0.95, the graph is not used, and the stats say so.

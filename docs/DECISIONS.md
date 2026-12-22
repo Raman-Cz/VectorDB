@@ -108,11 +108,11 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 - **Rejected: one field `complete`.** Our first draft had it. It would have been true for a graph answer that missed better rows.
 
 ### D17. Rows that the graph loses become extra starts
-- **Why:** HNSW does not guarantee that a search finds each row. After each build we search every row once with its own vector. A row that is not found becomes a start for every search.
+- **Why:** HNSW does not guarantee that a search finds each row. After each build we search every row with its own vector. A row that is not found becomes a start for every search. This repeats until no row is lost, because one more round still lost up to 100 rows.
 - **Our first version was too weak.** It listed only the rows that no path reaches. The review built 100,000 rows with 50 small groups: 721 of the 1,500 rows in these groups were not found by their own vector, although a path existed. The graph rated itself 0.99.
 - **Rejected: compare every lost row in every search.** That is about 800 more comparisons for each search. One start for each lost group is enough.
 - **Rejected: repair links only.** Repair can fail, and nothing would show it.
-- **Cost:** the build searches each row once more. The review measured 17% to 44% of the build time.
+- **Cost:** on synthetic data with many small groups, the build takes 2 to 2.7 times as long, and searches with 250 to 370 extra starts are 17% to 49% slower. On GloVe word vectors no row was lost, so only the build gets slower (12 to 15 s, now 18 to 19 s on one thread).
 - **Limit:** a row is found by its own vector at effort 100 or more, without a filter. A query of another kind can still miss it (D18).
 
 ### D18. A graph must earn its place
