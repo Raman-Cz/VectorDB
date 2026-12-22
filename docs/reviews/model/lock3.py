@@ -1,0 +1,18 @@
+import fcntl,os,subprocess,sys,time,shutil
+os.makedirs('db',exist_ok=True); p='db/LOCK'
+other=lambda: subprocess.run([sys.executable,'-c',"import fcntl,os;fd=os.open('db/LOCK',os.O_RDWR);\ntry: fcntl.lockf(fd,fcntl.LOCK_EX|fcntl.LOCK_NB);print('GETS THE LOCK')\nexcept OSError: print('refused')"],capture_output=True,text=True).stdout.strip()
+a=os.open(p,os.O_RDWR|os.O_CREAT); fcntl.lockf(a,fcntl.LOCK_EX|fcntl.LOCK_NB); print('owner holds it. other process:',other())
+b=os.open(p,os.O_RDWR); os.write(b,b'pid'); os.close(b); print('owner writes its number through a second handle and closes it. other process:',other())
+os.close(a); a=os.open(p,os.O_RDWR); fcntl.lockf(a,fcntl.LOCK_EX|fcntl.LOCK_NB)
+if os.path.lexists('alias'): os.remove('alias')
+os.symlink('db','alias')
+c=os.open('alias/LOCK',os.O_RDWR)
+try: fcntl.lockf(c,fcntl.LOCK_EX|fcntl.LOCK_NB); print('same process, other path to the same folder: GETS THE LOCK a second time')
+except OSError: print('same process, other path: refused')
+print('realpath equal:',os.path.realpath('alias')==os.path.realpath('db'),' same device and inode:',os.stat('alias').st_ino==os.stat('db').st_ino)
+os.close(c); print('that second handle closes. other process:',other())
+os.close(a); a=os.open(p,os.O_RDWR); fcntl.lockf(a,fcntl.LOCK_EX|fcntl.LOCK_NB)
+k=os.fork()
+if k==0: os.close(a); os._exit(0)
+os.waitpid(k,0); print('a forked child closes its copy and exits. other process:',other())
+os.remove('alias'); shutil.rmtree('db')

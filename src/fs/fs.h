@@ -32,6 +32,8 @@ class File {
   // Writes all bytes or returns an error. After an error, any part may have been written.
   virtual Status write_at(uint64_t offset, ByteSpan bytes) = 0;
   // Returns ok only when the content is safe from a power cut. Never call it again after an error.
+  // A failure is always kIoError, also for a full disk: the data may already be gone, and a second
+  // sync can report a false success. The caller must stop.
   virtual Status sync(SyncKind kind) = 0;
   virtual Result<uint64_t> size() = 0;
 };

@@ -1,4 +1,5 @@
 #include <random>
+#include <unordered_map>
 
 #include "base/budget.h"
 #include "base/checksum.h"
@@ -112,4 +113,10 @@ TEST_CASE("only the selected planted bug is on") {
   CHECK_FALSE(hooks::plant_is_on("b"));
   hooks::set_plant("");
   CHECK_FALSE(hooks::plant_is_on("a"));
+}
+
+TEST_CASE("strings can be keys of a hash map in every build") {
+  // This did not link with the clang from Homebrew before the build files chose its C++ library.
+  const std::unordered_map<std::string, int> map{{"a", 1}, {"b", 2}};
+  CHECK(map.at("b") == 2);
 }

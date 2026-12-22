@@ -1,5 +1,7 @@
 #include "base/bitmap.h"
 
+#include "base/check.h"
+
 namespace vw {
 
 Bitmap::Bitmap(uint32_t size, bool value)
@@ -18,11 +20,13 @@ uint32_t Bitmap::count() const {
 }
 
 Bitmap& Bitmap::operator&=(const Bitmap& other) {
+  VW_CHECK(size_ == other.size_);
   for (size_t i = 0; i < words_.size(); ++i) words_[i] &= other.words_[i];
   return *this;
 }
 
 Bitmap& Bitmap::operator|=(const Bitmap& other) {
+  VW_CHECK(size_ == other.size_);
   for (size_t i = 0; i < words_.size(); ++i) words_[i] |= other.words_[i];
   return *this;
 }

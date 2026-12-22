@@ -79,7 +79,7 @@ class ByteReader {
   ByteSpan get_bytes(uint64_t count);
   std::string_view get_string(uint64_t max_length);
   uint64_t get_varint();
-  // A count of items that each take at least `min_item_size` bytes. A larger count than the
+  // A 64-bit count of items that each take at least `min_item_size` bytes. A larger count than the
   // remaining bytes allow is a failure, so a damaged count can never cause a huge allocation.
   uint64_t get_count(uint64_t min_item_size);
 

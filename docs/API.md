@@ -27,7 +27,7 @@ If the code and this file disagree, one of them has a bug.
 | `unsupported_media_type` | 415 | The body is not `application/json` |
 | `resource_exhausted` | 429 | Memory or disk budget is full. Nothing changed. Try later |
 | `outcome_unknown` | 500 | The write may or may not exist after a reopen |
-| `read_only` | 503 | A disk write failed earlier. Reopen the database |
+| `read_only` | 503 | A write or sync of the disk failed earlier. Reads still work. Reopen the database |
 | `damaged` | 500 | Stored data failed a check |
 | `locked` | none | Another process owns the folder. Library only |
 | `internal` | 500 | A bug in vecwell |
@@ -187,6 +187,7 @@ Answer
 | `POST /v1/admin/backup` | `{"name": "2026-12-22"}` | writes below the folder given by `--backup-dir`. Refused without that option |
 
 - `recovery` says what the last open found: requests replayed, bytes dropped, and the file and position.
+- A dropped collection cannot be brought back. Its files leave the folder at the next flush, not after the purge age.
 - A backup is a normal folder. Open it like any other. It still holds rows that are deleted but not purged.
 
 **Command line:** `vecwell serve | check | salvage | export | import`
