@@ -68,11 +68,11 @@ void measure_claims() {
   const TempFolder folder;
   Fs& fs = real_env().fs;
   Bytes image = raw_header(2, 1, 1);
-  Bytes claim = raw_group({2, 0}, {1, 1, 2, 1, 1, 1}, {});
-  const auto length = static_cast<uint32_t>(wal::kMaxPayload);
-  std::memcpy(claim.data() + 8, &length, sizeof length);
-  claim.resize(kBlock);
-  while (image.size() < (uint64_t{256} << 20)) image.insert(image.end(), claim.begin(), claim.end());
+  while (image.size() < (uint64_t{256} << 20)) {
+    Bytes claim = raw_claim({2, image.size()}, static_cast<uint32_t>(wal::kMaxPayload));
+    claim.resize(kBlock);
+    image.insert(image.end(), claim.begin(), claim.end());
+  }
   auto file = must(fs.create(join_path(folder.path(), wal::log_name(2))));
   REQUIRE_OK(file->write_at(0, image));
   const uint64_t start = real_env().clock.steady_ms();

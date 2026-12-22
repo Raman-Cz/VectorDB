@@ -17,6 +17,7 @@ struct LogState {
   uint64_t first_group = 1;
   uint64_t safe_group = 0;
   uint64_t epoch = 0;
+  uint64_t next_file = 1;
 };
 
 struct WrittenGroup {
@@ -24,12 +25,23 @@ struct WrittenGroup {
   uint64_t at;
   Bytes bytes;  // header and payload, without the zeros
 };
+struct WrittenHeader {
+  uint64_t number;
+  uint64_t epoch;
+  uint64_t first_group;
+  Bytes bytes;
+};
 struct WrittenFile {
   uint64_t epoch;
   uint64_t first_group;
-  Bytes header;
   std::vector<WrittenGroup> groups;
 };
+
+inline uint64_t highest_log(SimFs& fs) {
+  uint64_t highest = 0;
+  for (const std::string& name : must(fs.list("db"))) highest = std::max(highest, wal::log_number(name));
+  return highest;
+}
 
 class LogEngine {
  public:
@@ -37,7 +49,10 @@ class LogEngine {
 
   SimFs& fs;
   LogState manifest;
+  // By number. A number is used again only if a power cut took the name away, and then the file
+  // before never held a group.
   std::map<uint64_t, WrittenFile> files;
+  std::vector<WrittenHeader> headers;  // every header that was ever written, oldest first
   std::vector<Bytes> history;  // payload of group i + 1; a seal is empty
   uint64_t confirmed = 0;      // the highest group that a good sync has covered
   bool stopped = true;         // after an error the engine must be opened again
@@ -65,7 +80,12 @@ class LogEngine {
   }
   void rotate() {
     if (stopped) return;
-    if (log_->has_unsynced() && !VW_PLANT("wal.old_log_not_synced_at_rotation")) sync();
+    // Step 1 of a rotation. Sometimes the engine forgets it, and then the log must refuse.
+    if (log_->has_unsynced() && pick(4) == 0) {
+      auto refused = log_->rotate(fs, "db", next_file);
+      if (refused.status().code() != Code::kInternal) FAIL("a new log started although groups were not synced");
+    }
+    sync();
     if (stopped) return;
     create_log(manifest_epoch_of_log(), history.size() + 1);
   }
@@ -87,11 +107,15 @@ class LogEngine {
 
   // Opens the database after a crash. `finish` false: the open stops before it publishes.
   // The caller has checked the result of read() and passes the number of groups that came back.
-  void open(uint64_t groups_that_came_back, uint64_t last_number, bool finish) {
+  void open(uint64_t groups_that_came_back, bool finish) {
     log_.reset();
     stopped = false;
-    next_file = std::max(next_file, last_number + 1);
+    // Step 5 of the opening: a manifest with a new epoch is safe before there is any new file.
     ++manifest.epoch;
+    manifest.next_file = std::max(manifest.next_file, highest_log(fs) + 1);
+    // New segments take numbers too. Their names can be lost, and then the next open uses the
+    // same numbers in another way.
+    next_file = manifest.next_file + pick(3);
     create_log(manifest.epoch, groups_that_came_back + 1);
     if (stopped || !finish) {
       stopped = true;
@@ -103,6 +127,25 @@ class LogEngine {
   }
   void stop() { stopped = true; }
 
+  // A disk that is harsher than the simulated one, for the time after a power cut. A log whose
+  // create() did not report success shows a complete header from the past. It can have the same
+  // number: a file whose name was lost had it before. Returns what the log shows now.
+  std::string show_old_header(bool same_number) {
+    const std::string path = "db/" + wal::log_name(unfinished_);
+    if (unfinished_ == 0 || !fs.content(path).has_value()) return "no unfinished log";
+    std::vector<const WrittenHeader*> choice;
+    for (const WrittenHeader& old : headers) {
+      if (&old != &headers.back() && (old.number == unfinished_) == same_number) choice.push_back(&old);
+    }
+    if (choice.empty()) return "no old header";
+    const WrittenHeader& old = *choice[pick(choice.size())];
+    fs.overwrite(path, 0, old.bytes);
+    if (!same_number) return "header of another number";
+    const uint64_t expected = headers.back().first_group;
+    if (old.first_group == expected) return "same number, same group";
+    return old.first_group < expected ? "same number, lower group" : "same number, higher group";
+  }
+
  private:
   uint64_t manifest_epoch_of_log() const { return files.at(log_->number()).epoch; }
 
@@ -113,10 +156,15 @@ class LogEngine {
 
   void create_log(uint64_t epoch, uint64_t first_group) {
     const uint64_t number = next_file++;
-    files[number] = {epoch, first_group, raw_header(number, epoch, first_group), {}};
-    auto created = wal::LogWriter::create(fs, "db", sample_identity(), number, epoch, first_group);
-    if (created.status().code() == Code::kResourceExhausted && log_.has_value()) return;  // go on with the old log
+    files[number] = {epoch, first_group, {}};
+    headers.push_back({number, epoch, first_group, raw_header(number, epoch, first_group)});
+    unfinished_ = number;
+    auto created = log_.has_value() ? log_->rotate(fs, "db", number)
+                                    : wal::LogWriter::create(fs, "db", sample_identity(), number, epoch, first_group);
+    if (created.status().code() == Code::kResourceExhausted) unfinished_ = 0;  // the disk had no block for it
+    if (unfinished_ == 0 && log_.has_value()) return;                          // go on with the old log
     if (!keep(created.status())) return;
+    unfinished_ = 0;
     log_ = std::move(created).value();
     last_is_seal_ = false;
   }
@@ -125,6 +173,7 @@ class LogEngine {
     manifest.oldest = log_->number();
     manifest.first_group = files.at(manifest.oldest).first_group;
     manifest.safe_group = confirmed;
+    manifest.next_file = next_file;
     for (uint64_t number = 1; number < manifest.oldest && !stopped; ++number) {
       if (fs.content("db/" + wal::log_name(number)).has_value()) keep(fs.remove("db/" + wal::log_name(number)));
     }
@@ -153,7 +202,8 @@ class LogEngine {
 
   std::mt19937_64 random_;
   std::optional<wal::LogWriter> log_;
-  uint64_t durable_ = 0;  // the reference for durable_group
+  uint64_t durable_ = 0;     // the reference for durable_group
+  uint64_t unfinished_ = 0;  // the last new log, if its create() reported an error or never ended
   bool last_is_seal_ = false;
 };
 
@@ -174,6 +224,12 @@ inline bool holds(const Bytes& file, uint64_t at, const Bytes& part) {
   return at + part.size() <= file.size() && std::equal(part.begin(), part.end(), file.begin() + static_cast<std::ptrdiff_t>(at));
 }
 
+// The header that the first block shows, out of all that were ever written.
+inline const WrittenHeader* shown_header(const LogEngine& engine, const Bytes& content) {
+  const auto it = std::ranges::find_if(engine.headers, [&](const WrittenHeader& h) { return holds(content, 0, h.bytes); });
+  return it == engine.headers.end() ? nullptr : &*it;
+}
+
 // The simple reference. It parses nothing: it knows what was written where, and compares bytes.
 inline Expected expect(const LogEngine& engine) {
   Expected out;
@@ -184,28 +240,29 @@ inline Expected expect(const LogEngine& engine) {
   for (const auto& [number, written] : engine.files) {
     const auto content = engine.fs.content("db/" + wal::log_name(number));
     if (number < engine.manifest.oldest || !content.has_value()) continue;
-    const bool header = holds(*content, 0, written.header);
-    // A complete header of another file: the file was renamed, or a block went to the wrong file.
-    for (const auto& [other_number, other] : engine.files) {
-      if (other_number == number || !holds(*content, 0, other.header)) continue;
-      out.reasons.push_back("does not belong here: it was written as " + wal::log_name(other_number));
-      if (number == engine.manifest.oldest) return out;
-    }
+    const bool only_header = content->size() <= kBlock;  // such a file never held a group
+    const WrittenHeader* header = shown_header(engine, *content);
+    if (header != nullptr && header->number != number) header = nullptr;
     if (number == engine.manifest.oldest) {
-      if (!header) return {{"the header of the oldest live log"}, 0, false};
+      if (header == nullptr) return {{"the header of the oldest live log"}, 0, false};
       oldest_seen = true;
     }
     if (!oldest_seen) break;
-    const auto complete = [&](const WrittenGroup& g) { return holds(*content, g.at, g.bytes); };
-    if (!header) {
-      if (std::ranges::any_of(written.groups, complete)) out.reasons.push_back("It was complete once");
+    if (header == nullptr) {
+      // The header was synced before the first group. A short file is only new.
+      if (!only_header) out.reasons.push_back("It was complete once");
       continue;
     }
-    if (written.first_group != next) out.torn = true;
-    if (!out.torn) epoch = written.epoch;
-    if (out.torn && written.epoch == epoch) proofs.emplace_back(written.first_group - 1, "says that every group before");
+    if (header->first_group < next) {
+      // Only an old header can say this. Without a group in the file it does not matter.
+      if (!only_header) out.reasons.push_back("that number is already used");
+      continue;
+    }
+    if (header->first_group != next) out.torn = true;
+    if (!out.torn) epoch = header->epoch;
+    if (out.torn && header->epoch == epoch) proofs.emplace_back(header->first_group - 1, "says that every group before");
     for (const WrittenGroup& g : written.groups) {
-      if (!complete(g)) {
+      if (!holds(*content, g.at, g.bytes)) {
         out.torn = true;
       } else if (out.torn) {
         proofs.emplace_back(g.durable, "was written when every group up to");
@@ -241,6 +298,7 @@ inline std::string compare(const LogEngine& engine, const Read& read) {
     return "ends at " + std::to_string(next - 1) + ", expected " + std::to_string(expected.last_group);
   }
   if (read.report.next_group != next) return "wrong next_group";
+  if (read.report.last_number != highest_log(engine.fs)) return "wrong last_number";
   return "";
 }
 

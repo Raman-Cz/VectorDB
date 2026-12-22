@@ -185,8 +185,7 @@ TEST_CASE("hostile files with correct checksums give an answer, not a crash or a
           // A length that does not fit the bytes, with a checksum over the bytes that are there.
           const uint32_t length = static_cast<uint32_t>(value(random() % 100000));
           std::memcpy(bytes.data() + 8, &length, sizeof length);
-          const uint32_t checksum = raw_checksum(image.next(), ByteSpan(bytes).subspan(8));
-          std::memcpy(bytes.data() + 4, &checksum, sizeof checksum);
+          repair_group(image.next(), bytes);
         }
         image.add(bytes);
       }
@@ -244,13 +243,14 @@ std::string damage(LogEngine& engine) {
 }  // namespace
 
 TEST_CASE("random damage gives a refusal exactly when something proves that a lost group was safe") {
+  hooks::reset_probes();
   const uint64_t base = seed_or(1);
   std::map<std::string, int> seen;
   for (uint64_t seed = base; seed < base + seeds(4000); ++seed) {
     CAPTURE(seed);
     Disk disk(seed);
     LogEngine engine(disk.fs, seed);
-    engine.open(0, 0, true);
+    engine.open(0, true);
     for (uint64_t step = 3 + engine.pick(14); step > 0; --step) {
       const uint64_t kind = engine.pick(12);
       if (kind < 6) engine.append();
@@ -274,7 +274,7 @@ TEST_CASE("random damage gives a refusal exactly when something proves that a lo
     if (!expected.reasons.empty()) continue;
     ++seen[read.headers.size() == before.headers.size() ? "harmless" : "shorter"];
   }
-  for (const char* event :
+  for (const std::string event :
        {"damage: bit", "damage: zeros", "damage: garbage", "damage: missing file", "damage: cut", "harmless", "shorter",
         "refused: the header of the oldest live log", "refused: the oldest live log", "refused: It was complete once",
         "refused: the manifest says", "refused: says that every group before", "refused: was written when every group up to"}) {
@@ -282,6 +282,7 @@ TEST_CASE("random damage gives a refusal exactly when something proves that a lo
     CAPTURE(seen[event]);
     CHECK(seen[event] > 5);
   }
+  check_paths_ran({"wal.torn_end", "wal.wrong_header_ignored", "wal.refused_by_manifest", "wal.refused_by_header", "wal.refused_by_group"});
 }
 
 TEST_CASE("a block at a wrong place is damage there, and never counts as a group") {
@@ -293,7 +294,7 @@ TEST_CASE("a block at a wrong place is damage there, and never counts as a group
     CAPTURE(seed);
     Disk disk(seed);
     LogEngine engine(disk.fs, seed);
-    engine.open(0, 0, true);
+    engine.open(0, true);
     for (int step = 0; step < 12; ++step) {
       engine.append();
       if (engine.pick(3) == 0) engine.sync();

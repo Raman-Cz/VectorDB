@@ -42,9 +42,10 @@ bool covered(const Map& a, const Map& b) {
 }  // namespace
 
 Status check_id(std::string_view id) {
-  if (id.empty() || id.size() > kMaxIdBytes) {
-    return invalid("an id has 1 to " + std::to_string(kMaxIdBytes) + " bytes, but this one has " +
-                   std::to_string(id.size()));
+  if (id.empty()) return invalid("an id has no bytes");
+  if (id.size() > kMaxIdBytes) {
+    return {Code::kTooLarge, "an id has at most " + std::to_string(kMaxIdBytes) + " bytes, but this one has " +
+                                 std::to_string(id.size())};
   }
   for (size_t at = 0; at < id.size();) {
     const Utf8Character character = utf8_character_at(id, at);

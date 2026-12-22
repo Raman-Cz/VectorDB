@@ -28,7 +28,7 @@
 // | Position | Bytes  | Field         | Rule                                                       |
 // |----------|--------|---------------|------------------------------------------------------------|
 // | 0        | 4      | magic         | the letters "vwlg"                                         |
-// | 4        | 4      | checksum      | CRC32C, see below                                          |
+// | 4        | 4      | checksum      | CRC32C of the bytes 8 to 63 + length. It finds damage      |
 // | 8        | 4      | length        | payload bytes, at most 68157440 (65 MiB)                   |
 // | 12       | 4      | count         | requests in the payload. 0 means a seal                    |
 // | 16       | 8      | epoch         | equal to the epoch in the file header                      |
@@ -36,19 +36,19 @@
 // | 32       | 8      | first seq     | seq of the first request. For a seal, seq of the next one  |
 // | 40       | 8      | durable group | every group up to this one was safe when this one was written |
 // | 48       | 8      | time          | wall clock, milliseconds since 1970                        |
-// | 56       | 8      | zero          | a reader ignores it. The checksum covers it                |
+// | 56       | 8      | proof         | SipHash-2-4, see below                                     |
 // | 64       | length | payload       | any bytes                                                  |
 // |          |        | zeros         | up to the next multiple of 4096. No checksum covers them. A reader ignores them, and they can be missing at the end of the file |
 //
-// Checksum of a group: CRC32C of these bytes, one after the other. The first three are not stored in
-// the group.
+// Proof of a group: SipHash-2-4 of these 64 bytes. The key is the secret of the database, from the
+// manifest. The last two parts are not stored in the group. So nobody without the secret can make a
+// group, and a copy of a group is not valid at any other place.
 //
-// | Bytes       | Part                                                                               |
-// |-------------|------------------------------------------------------------------------------------|
-// | 16          | the secret of the database, from the manifest                                      |
-// | 8           | the file number                                                                    |
-// | 8           | the position of the group in the file                                              |
-// | 56 + length | the bytes 8 to 63 + length of the group                                            |
+// | Bytes | Part                                  |
+// |-------|---------------------------------------|
+// | 48    | the bytes 8 to 55 of the group        |
+// | 8     | the file number                       |
+// | 8     | the position of the group in the file |
 #include "wal/layout.h"
 
 #include <algorithm>
@@ -68,12 +68,23 @@ constexpr std::string_view kEnding = ".wal";
 constexpr uint32_t kFormatVersion = 1;
 constexpr uint64_t kUsedFileHeader = 64;
 constexpr uint64_t kFileChecksumAt = kBlockSize - 4;
+constexpr uint64_t kProofAt = 56;  // in a group
 
-ParsedFileHeader broken(std::string problem) {
-  return {ParsedFileHeader::State::kBroken, {}, std::move(problem)};
+ParsedFileHeader wrong(std::string problem) {
+  return {ParsedFileHeader::State::kWrong, {}, std::move(problem)};
 }
 ParsedFileHeader refused(std::string problem) {
   return {ParsedFileHeader::State::kRefused, {}, std::move(problem)};
+}
+
+// `fields` are the bytes 8 to 55 of a group.
+uint64_t make_proof(const Identity& identity, const Place& place, ByteSpan fields) {
+  ByteWriter covered;
+  covered.put_bytes(fields);
+  const bool no_place = VW_PLANT("wal.place_left_out");
+  covered.put(no_place ? 0 : place.file_number);
+  covered.put(no_place ? 0 : place.at);
+  return siphash(covered.span(), VW_PLANT("wal.secret_left_out") ? HashKey{} : identity.secret);
 }
 
 }  // namespace
@@ -111,9 +122,9 @@ Bytes make_file_header(const Identity& identity, const FileHeader& header) {
 }
 
 ParsedFileHeader parse_file_header(ByteSpan block, const Identity& identity, uint64_t expected_number) {
-  if (block.size() < kBlockSize) return broken("the file has only " + std::to_string(block.size()) + " bytes");
+  if (block.size() < kBlockSize) return wrong("the file has only " + std::to_string(block.size()) + " bytes");
   ByteReader in(block);
-  if (as_text(in.get_bytes(kFileMagic.size())) != kFileMagic) return broken("its first 8 bytes are not those of a log");
+  if (as_text(in.get_bytes(kFileMagic.size())) != kFileMagic) return wrong("its first 8 bytes are not those of a log");
   const auto version = in.get<uint32_t>();
   const auto reader_flags = in.get<uint32_t>();
   static_cast<void>(in.get<uint32_t>());  // writer flags: we never change an existing log
@@ -124,7 +135,7 @@ ParsedFileHeader parse_file_header(ByteSpan block, const Identity& identity, uin
   header.epoch = in.get<uint64_t>();
   header.first_group = in.get<uint64_t>();
   ByteReader end(block.subspan(kFileChecksumAt, sizeof(uint32_t)));
-  if (crc32c(block.first(kFileChecksumAt)) != end.get<uint32_t>()) return broken("the header fails its checksum");
+  if (crc32c(block.first(kFileChecksumAt)) != end.get<uint32_t>()) return wrong("the header fails its checksum");
   // From here on the header is complete, exactly as somebody wrote it.
   if (version != kFormatVersion) {
     return refused("it has format version " + std::to_string(version) + ", and this program reads version " +
@@ -133,29 +144,17 @@ ParsedFileHeader parse_file_header(ByteSpan block, const Identity& identity, uin
   if (reader_flags != 0) {
     return refused("it uses a feature that this program does not know (reader flags " + std::to_string(reader_flags) + ")");
   }
-  if (!std::ranges::equal(database_id, identity.database_id)) return refused("it belongs to another database");
-  if (header.number != expected_number) {
-    return refused("it was written as " + log_name(header.number));
-  }
+  if (!std::ranges::equal(database_id, identity.database_id)) return wrong("it belongs to another database");
+  if (header.number != expected_number) return wrong("it was written as " + log_name(header.number));
   if (header.first_group == 0 || header.first_group > kLastGroup) return refused("its first group number is impossible");
   return {ParsedFileHeader::State::kValid, header, ""};
-}
-
-uint32_t checksum_start(const Identity& identity, const Place& place) {
-  ByteWriter start;
-  if (!VW_PLANT("wal.secret_left_out")) start.put_bytes(identity.secret);
-  if (!VW_PLANT("wal.place_left_out")) {
-    start.put(place.file_number);
-    start.put(place.at);
-  }
-  return crc32c(start.span());
 }
 
 Bytes make_group(const Identity& identity, const Place& place, const GroupHeader& header, ByteSpan payload) {
   VW_CHECK(payload.size() <= kMaxPayload);
   ByteWriter out;
   out.put_bytes(as_bytes(kGroupMagic));
-  out.put(uint32_t{0});  // the checksum, see below
+  out.put(uint32_t{0});  // the checksum comes last, because it covers the proof
   out.put(static_cast<uint32_t>(payload.size()));
   out.put(header.count);
   out.put(header.epoch);
@@ -163,10 +162,10 @@ Bytes make_group(const Identity& identity, const Place& place, const GroupHeader
   out.put(header.first_seq);
   out.put(header.durable_group);
   out.put(header.time_ms);
-  out.put(uint64_t{0});
+  VW_CHECK(out.size() == kProofAt);
+  out.put(make_proof(identity, place, out.span().subspan(kGroupChecksumFrom)));
   VW_CHECK(out.size() == kGroupHeaderSize);
-  const uint32_t head = crc32c(out.span().subspan(kGroupChecksumFrom), checksum_start(identity, place));
-  out.patch(4, crc32c(payload, head));
+  out.patch(4, crc32c(payload, crc32c(out.span().subspan(kGroupChecksumFrom))));
   // One allocation of the final size. A payload can have 65 MiB, and a growing buffer would need twice that.
   Bytes group(round_up_to_block(kGroupHeaderSize + payload.size()));
   std::ranges::copy(out.span(), group.begin());
@@ -174,7 +173,8 @@ Bytes make_group(const Identity& identity, const Place& place, const GroupHeader
   return group;
 }
 
-std::optional<ParsedGroupHeader> parse_group_header(ByteSpan block, uint64_t available) {
+std::optional<ParsedGroupHeader> parse_group_header(ByteSpan block, uint64_t available, const Identity& identity,
+                                                    const Place& place) {
   if (available < kGroupHeaderSize) return std::nullopt;
   ByteReader in(block);
   if (as_text(in.get_bytes(kGroupMagic.size())) != kGroupMagic) return std::nullopt;
@@ -187,9 +187,11 @@ std::optional<ParsedGroupHeader> parse_group_header(ByteSpan block, uint64_t ava
   group.header.first_seq = in.get<uint64_t>();
   group.header.durable_group = in.get<uint64_t>();
   group.header.time_ms = in.get<uint64_t>();
-  static_cast<void>(in.get<uint64_t>());
+  const auto proof = in.get<uint64_t>();
   if (!in.ok() || group.length > kMaxPayload || group.length > available - kGroupHeaderSize) return std::nullopt;
   if (group.header.group > kLastGroup) return std::nullopt;
+  if (VW_PLANT("wal.proof_not_checked")) return group;
+  if (proof != make_proof(identity, place, block.subspan(kGroupChecksumFrom, kProofAt - kGroupChecksumFrom))) return std::nullopt;
   return group;
 }
 

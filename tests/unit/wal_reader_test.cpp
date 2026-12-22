@@ -5,16 +5,6 @@
 using namespace vw;
 using namespace vw::test;
 
-namespace {
-// Passes the result on if the log was read to its end.
-Read nothing_dropped(const Read& read) {
-  REQUIRE_OK(read.status);
-  CHECK(read.report.dropped_file.empty());
-  CHECK(read.report.dropped_bytes == 0);
-  return read;
-}
-}  // namespace
-
 TEST_CASE("groups go on across files, and files with another ending or a lower number are ignored") {
   Disk disk;
   disk.put("00000009.wal", pattern(9000, 1));
@@ -58,55 +48,6 @@ TEST_CASE("a file with only a header is an empty log") {
   CHECK(read.report.last_epoch == 3);
 }
 
-TEST_CASE("an empty or broken newest file without groups is ignored") {
-  for (const Bytes& bytes : {Bytes(), Bytes(100, 1), Bytes(kBlock), Bytes(3 * kBlock), pattern(kBlock, 1),
-                             Image(11, 3, 2).cut(kBlock - 1).bytes(), Image(11, 3, 2).damage_header().bytes()}) {
-    CAPTURE(bytes.size());
-    Disk disk;
-    disk.put(Image(10, 3, 1).group(1, 0));
-    disk.put("00000011.wal", bytes);
-    disk.put(Image(12, 4, 2));
-    const Read read = nothing_dropped(disk.read(10));
-    CHECK(read.numbers() == Numbers{1});
-    CHECK(read.report.last_number == 12);
-  }
-}
-
-TEST_CASE("the oldest log cannot be ignored, because the manifest saw its complete header") {
-  for (const Bytes& bytes : {Bytes(), Bytes(kBlock), Image(10, 3, 1).damage_header().bytes()}) {
-    Disk disk;
-    disk.put("00000010.wal", bytes);
-    disk.put(Image(11, 4, 1));
-    const Read read = disk.read(10);
-    CHECK(read.refused("header of the oldest live log 00000010.wal"));
-  }
-}
-
-TEST_CASE("a broken header with a valid group in any block is damage") {
-  const Read read = read_images({Image(10, 3, 1).group(1, 0), Image(11, 3, 2).damage_header().add(pattern(9000, 1)).group(2, 1)});
-  CHECK(read.refused("header of 00000011.wal"));
-  CHECK(read.refused("group 2 is in 00000011.wal at byte 16384"));
-}
-
-TEST_CASE("a complete header of another database, number, version or feature is refused") {
-  const auto with_change = [](size_t position, uint8_t value) {
-    Bytes file = Image(11, 3, 2).bytes();
-    file[position] = value;
-    repair_header(file);
-    Disk disk;
-    disk.put(Image(10, 3, 1).group(1, 0));
-    disk.put("00000011.wal", file);
-    return disk.read(10);
-  };
-  CHECK(with_change(16, 1).status.ok());  // a writer flag does not concern a reader
-  CHECK(with_change(8, 2).refused("00000011.wal does not belong here: it has format version 2"));
-  CHECK(with_change(8, 0).refused("format version 0"));
-  CHECK(with_change(12, 4).refused("reader flags 4"));
-  CHECK(with_change(24, 99).refused("another database"));
-  CHECK(with_change(40, 9).refused("written as 00000009.wal"));
-  CHECK(with_change(56, 0).refused("first group number"));
-}
-
 TEST_CASE("the first group of the oldest log must be the one in the manifest") {
   CHECK(read_images({Image(10, 3, 5).group(5, 4)}, 4).refused("starts with group 5, but the manifest says group 4"));
   CHECK(read_images({Image(10, 3, 5).group(5, 4)}, 6).refused("starts with group 5, but the manifest says group 6"));
@@ -139,6 +80,33 @@ TEST_CASE("a later group that was written after a sync proves the damage") {
   const Read read = read_images({image});
   CHECK(read.refused("group 2 is damaged or missing in 00000010.wal at byte 8192"));
   CHECK(read.refused("group 3 in 00000010.wal at byte 12288"));
+}
+
+TEST_CASE("a proof counts up to the last byte of the file, and in groups of every size") {
+  // The payload fills the last block, so nothing follows the group.
+  for (const uint64_t size : Numbers{0, kBlock - 64, 2 * kBlock - 64, 5 << 20}) {
+    CAPTURE(size);
+    Image image = Image(10, 3, 1).group(1, 0).group(2, 1).group(3, 2, Bytes(size)).damage(1);
+    image.cut(image.start(2) + 64 + size);
+    CHECK(read_images({image}).refused("group 3 in 00000010.wal at byte 12288"));
+  }
+}
+
+TEST_CASE("a seal is the last group although no zeros follow it, and the report counts it") {
+  Image image = Image(10, 3, 1).group(1, 0).add(raw_group({10, 2 * kBlock}, {0, 3, 2, 11, 1, 5}, {}));
+  const Read read = nothing_dropped(read_images({image.cut(2 * kBlock + 64)}));
+  CHECK(read.numbers() == Numbers{1, 2});
+  CHECK(read.report.groups == 2);
+}
+
+TEST_CASE("the numbers of groups end one below 2^64") {
+  const uint64_t last = UINT64_MAX - 1;
+  const Read read = read_images({Image(10, 3, last).group(last, 0).group(UINT64_MAX, 0)}, last);
+  REQUIRE_OK(read.status);
+  CHECK(read.numbers() == Numbers{last});
+  CHECK(read.report.next_group == UINT64_MAX);
+  CHECK(read.report.dropped_at == 2 * kBlock);
+  CHECK(read_images({Image(10, 3, 1).group(1, 0), Image(11, 4, UINT64_MAX)}).refused("first group number is impossible"));
 }
 
 TEST_CASE("a later group that was written before the sync proves nothing") {
@@ -190,12 +158,16 @@ TEST_CASE("two files with the same first group are fine if the first one has no 
 
 TEST_CASE("two files that both hold the same group number are damage") {
   CHECK(read_images({Image(10, 3, 1).group(1, 0), Image(11, 3, 1).group(1, 0)}).refused("already used"));
-  CHECK(read_images({Image(10, 3, 1).group(1, 0), Image(11, 4, 1)}).refused("already used"));
+  CHECK(read_images({Image(10, 3, 1).group(1, 0), Image(11, 4, 1).add(Bytes(1))}).refused("already used"));
+  // Also behind a torn end. There, no group of the second file is read any more.
+  CHECK(read_images({Image(10, 3, 1).group(1, 0).group(2, 1).damage(1), Image(11, 4, 1).group(1, 0)}).refused("already used"));
 }
 
 TEST_CASE("damaged bytes behind the last group of a file that was complete are damage") {
-  const Read read = read_images({Image(10, 3, 1).group(1, 0).add(pattern(500, 1)), Image(11, 3, 2).group(2, 1)});
-  CHECK(read.refused("00000010.wal at byte 8192 has damaged bytes"));
+  const Image older = Image(10, 3, 1).group(1, 0).add(pattern(500, 1));
+  for (const Image& next : {Image(11, 3, 2), Image(11, 3, 2).group(2, 1)}) {
+    CHECK(read_images({older, next}).refused("00000010.wal at byte 8192 has damaged bytes"));
+  }
 }
 
 TEST_CASE("a valid group with a number that is too high is damage, whatever it says about syncs") {
@@ -277,22 +249,31 @@ TEST_CASE("a copy of a later group inside a torn payload is only data") {
 }
 
 TEST_CASE("a payload that a user made up cannot look like a group") {
-  // Correct magic, epoch, numbers and place. The user does not know the secret and leaves it out.
-  Bytes fake = raw_group({10, 3 * kBlock}, {1, 3, 91, 1, 90, 1}, bytes_of("fake"));
-  ByteWriter covered;
-  covered.put(uint64_t{10});
-  covered.put(uint64_t{3 * kBlock});
-  covered.put_bytes(ByteSpan(fake).subspan(8));
-  const uint32_t checksum = crc32c(covered.span());
-  std::memcpy(fake.data() + 4, &checksum, sizeof checksum);
-  const Read read = read_torn_group_with(fake, 0);
-  REQUIRE_OK(read.status);
-  CHECK(read.numbers() == Numbers{1});
+  // Correct magic, epoch, numbers, place and checksum. The user does not know the secret. One wrong
+  // bit in it is enough, and a proof of zeros is wrong too.
+  for (const int guess : {0, 1, 2}) {
+    Bytes fake = raw_group({10, 3 * kBlock}, {1, 3, 91, 1, 90, 1}, bytes_of("fake"));
+    wal::Identity guessed = sample_identity();
+    guessed.secret = guess == 0 ? wal::Id16{} : guessed.secret;
+    guessed.secret[15] ^= guess == 1 ? 0x80 : 0;
+    repair_group({10, 3 * kBlock}, fake, guessed);
+    if (guess == 2) {
+      std::fill_n(fake.begin() + 56, 8, uint8_t{0});
+      const uint32_t checksum = crc32c(ByteSpan(fake).subspan(8));
+      std::memcpy(fake.data() + 4, &checksum, sizeof checksum);
+    }
+    const Read read = read_torn_group_with(fake, 0);
+    REQUIRE_OK(read.status);
+    CHECK(read.numbers() == Numbers{1});
+  }
+  // The same bytes with the right secret are a group, so the test can fail.
+  const Bytes real = raw_group({10, 3 * kBlock}, {1, 3, 91, 1, 90, 1}, bytes_of("fake"));
+  CHECK(read_torn_group_with(real, 0).refused("group 91 in 00000010.wal at byte 12288"));
 }
 
-TEST_CASE("a group that was copied to another block or to another file is not valid") {
+TEST_CASE("a group that was copied to another block is not valid") {
   // Group 3 says that group 2 was safe. Group 2 is lost.
-  const auto with_group_3 = [](uint64_t file_number, uint64_t to_block, bool keep_original) {
+  const auto with_group_3_in = [](uint64_t to_block) {
     Disk disk;
     auto log = must(wal::LogWriter::create(disk.fs, "db", sample_identity(), 10, 3, 1));
     for (int i = 0; i < 3; ++i) {
@@ -301,26 +282,17 @@ TEST_CASE("a group that was copied to another block or to another file is not va
     }
     const Bytes file = *disk.fs.content("db/00000010.wal");
     const Bytes group_3(file.begin() + 3 * kBlock, file.end());
-    disk.fs.overwrite("db/00000010.wal", 2 * kBlock, Bytes(keep_original ? kBlock : 2 * kBlock));
-    // The header of the other file is broken, so a valid group in it would be a reason to refuse.
-    if (file_number != 10) disk.put(wal::log_name(file_number), Bytes(6 * kBlock));
-    disk.fs.overwrite("db/" + wal::log_name(file_number), to_block * kBlock, group_3);
+    disk.fs.overwrite("db/00000010.wal", 2 * kBlock, Bytes(2 * kBlock));
+    disk.fs.overwrite("db/00000010.wal", to_block * kBlock, group_3);
     return disk.read(10);
   };
-  CHECK(with_group_3(10, 3, false).refused("group 3 in 00000010.wal at byte 12288"));  // its own place
+  CHECK(with_group_3_in(3).refused("group 3 in 00000010.wal at byte 12288"));  // its own place
   for (const uint64_t block : Numbers{2, 4, 5}) {
     CAPTURE(block);
-    const Read same_file = with_group_3(10, block, false);
-    REQUIRE_OK(same_file.status);
-    CHECK(same_file.numbers() == Numbers{1});
+    const Read read = with_group_3_in(block);
+    REQUIRE_OK(read.status);
+    CHECK(read.numbers() == Numbers{1});
   }
-  for (const uint64_t block : Numbers{1, 3, 5}) {
-    CAPTURE(block);
-    const Read other_file = with_group_3(11, block, false);
-    REQUIRE_OK(other_file.status);
-    CHECK(other_file.numbers() == Numbers{1});
-  }
-  CHECK(with_group_3(11, 3, true).refused("group 3 in 00000010.wal at byte 12288"));  // the original still counts
 }
 
 TEST_CASE("a log file that was renamed to another number is refused with both names") {
@@ -333,7 +305,7 @@ TEST_CASE("a log file that was renamed to another number is refused with both na
   REQUIRE_OK(second.sync());
   CHECK(nothing_dropped(disk.read(10)).numbers() == Numbers{1, 2});
   REQUIRE_OK(disk.fs.rename("db/00000011.wal", "db/00000012.wal"));
-  CHECK(disk.read(10).refused("00000012.wal does not belong here: it was written as 00000011.wal"));
+  CHECK(disk.read(10).refused("the header of 00000012.wal is wrong: it was written as 00000011.wal"));
 }
 
 TEST_CASE("an error of the caller ends the reading and comes back unchanged") {

@@ -8,12 +8,6 @@
 #include "engine/flush.h"
 
 namespace vw {
-namespace {
-
-wal::Identity identity_of(const store::Manifest& manifest) { return {manifest.database_id, manifest.secret}; }
-
-}  // namespace
-
 Committer::Committer(Shared& shared, State state, store::Manifest manifest, wal::LogWriter log,
                      std::vector<uint64_t> old_logs)
     : shared_(shared), state_(std::move(state)), manifest_(std::move(manifest)), log_(std::move(log)),
@@ -179,11 +173,9 @@ bool Committer::wants_flush() const {
 
 Status Committer::seal_memtable() {
   VW_TRY(check_health());
-  // Rotation: the old log is safe before a group can go into the new one. Otherwise a power cut
-  // could keep a later group and lose an earlier one.
-  if (!VW_PLANT("engine.old_log_not_synced")) VW_TRY(sync_log());
+  VW_TRY(sync_log());  // rotate() refuses without it
   const uint64_t number = shared_.take_file_number();
-  auto next = wal::LogWriter::create(shared_.env.fs, shared_.folder, identity_of(manifest_), number, manifest_.epoch, log_.next_group());
+  auto next = log_.rotate(shared_.env.fs, shared_.folder, number);
   if (next.status().code() == Code::kResourceExhausted) {
     disk_full_ = true;  // a flush that cannot begin has failed too
     return next.status();
