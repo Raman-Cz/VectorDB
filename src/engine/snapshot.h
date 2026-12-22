@@ -34,14 +34,22 @@ struct RowPlace {
   uint32_t row = 0;
 };
 std::optional<RowPlace> find_row(const CollectionView& view, std::string_view id, uint64_t seq);
+// The row as a user sees it: fields by name, and only fields of the schema. An error if a text
+// cannot be read. set() also uses it.
+Result<Row> read_row(const CollectionView& view, RowPlace place, Include include);
 
+// One answer for each id, also if an id is repeated. An id that no row can have is just missing.
+// At most 10,000 ids (else kTooLarge).
 Result<GetResult> get_rows(const Snapshot& snapshot, const std::string& collection,
                            const std::vector<std::string>& ids, Include include);
+// `limit` is 1 to 10,000. It has no time limit.
 Result<ListResult> list_rows(const Snapshot& snapshot, const std::string& collection, const ListRequest& request);
+// The clock is asked only if the request has a time limit.
 Result<SearchResponse> search_rows(const Snapshot& snapshot, const std::string& collection,
                                    const SearchRequest& request, Clock& clock);
 
-// For a delete by filter and its dry run: declared fields only, no time limit. In no special order.
+// For a delete by filter and its dry run: declared fields only (else kInvalidArgument), no time
+// limit. In no special order.
 Result<std::vector<RowPlace>> rows_that_match(const CollectionView& view, uint64_t seq, const filter::Filter& filter);
 
 }  // namespace vw

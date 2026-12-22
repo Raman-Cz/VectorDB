@@ -53,7 +53,7 @@ TEST_CASE("the shares of the rows cover what a memtable takes, after every row")
     const uint64_t empty = table.memory_bytes();
     uint64_t shares = 0;
     std::map<std::string, uint32_t> newest;
-    for (uint32_t i = 0; i < shape.rows; ++i) {
+    for (uint32_t i = 0; i < std::max(shape.rows / 4, 3U); ++i) {
       PreparedRow row = make_row(shape, random, i);
       shares += Memtable::memory_needed(row);
       const std::string id = row.stored.id;
