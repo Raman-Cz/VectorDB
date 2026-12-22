@@ -47,9 +47,23 @@ Result<LogWriter> LogWriter::create(Fs& fs, const std::string& folder, const Ide
   return log;
 }
 
+Result<LogWriter> LogWriter::rotate(Fs& fs, const std::string& folder, uint64_t number) {
+  VW_TRY(usable());
+  if (number <= number_) return invalid(log_name(number) + " cannot follow " + log_name(number_));
+  if (has_unsynced() && !VW_PLANT("wal.old_log_not_synced_at_rotation")) {
+    return Status(Code::kInternal, log_name(number_) + " has groups that are not synced, so no new log can start");
+  }
+  failed_ = !VW_PLANT("wal.old_log_goes_on_after_a_rotation");
+  Result<LogWriter> next = create(fs, folder, identity_, number, epoch_, next_group_);
+  // Without space, no new file exists. After any other error it can exist, and its header says that
+  // this log is complete.
+  if (next.status().code() == Code::kResourceExhausted) failed_ = false;
+  return next;
+}
+
 Status LogWriter::usable() const {
   if (!failed_) return {};
-  return {Code::kReadOnly, "an earlier call on " + log_name(number_) + " failed. Reopen the database"};
+  return {Code::kReadOnly, log_name(number_) + " takes no more groups: an earlier call failed, or a newer log follows it"};
 }
 
 Result<uint64_t> LogWriter::append(uint32_t count, uint64_t first_seq, uint64_t time_ms, ByteSpan payload) {
@@ -66,6 +80,9 @@ Result<uint64_t> LogWriter::write_group(GroupHeader header, ByteSpan payload) {
                                        std::to_string(kMaxPayload));
   }
   if (next_group_ > kLastGroup) return Status(Code::kInternal, "no group number is left");
+  if (round_up_to_block(kGroupHeaderSize + payload.size()) > kMaxLogSize - offset_ && !VW_PLANT("wal.writer_has_no_largest_size")) {
+    return Status(Code::kInternal, log_name(number_) + " is full: a log has at most " + std::to_string(kMaxLogSize) + " bytes");
+  }
   header.epoch = epoch_;
   header.group = next_group_;
   header.durable_group = durable_group_ + (VW_PLANT("wal.durable_group_too_high") ? 1 : 0);

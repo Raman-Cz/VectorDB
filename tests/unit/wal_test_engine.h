@@ -80,7 +80,12 @@ class LogEngine {
   }
   void rotate() {
     if (stopped) return;
-    if (log_->has_unsynced() && !VW_PLANT("wal.old_log_not_synced_at_rotation")) sync();
+    // Step 1 of a rotation. Sometimes the engine forgets it, and then the log must refuse.
+    if (log_->has_unsynced() && pick(4) == 0) {
+      auto refused = log_->rotate(fs, "db", next_file);
+      if (refused.status().code() != Code::kInternal) FAIL("a new log started although groups were not synced");
+    }
+    sync();
     if (stopped) return;
     create_log(manifest_epoch_of_log(), history.size() + 1);
   }
@@ -154,7 +159,8 @@ class LogEngine {
     files[number] = {epoch, first_group, {}};
     headers.push_back({number, epoch, first_group, raw_header(number, epoch, first_group)});
     unfinished_ = number;
-    auto created = wal::LogWriter::create(fs, "db", sample_identity(), number, epoch, first_group);
+    auto created = log_.has_value() ? log_->rotate(fs, "db", number)
+                                    : wal::LogWriter::create(fs, "db", sample_identity(), number, epoch, first_group);
     if (created.status().code() == Code::kResourceExhausted) unfinished_ = 0;  // the disk had no block for it
     if (unfinished_ == 0 && log_.has_value()) return;                          // go on with the old log
     if (!keep(created.status())) return;

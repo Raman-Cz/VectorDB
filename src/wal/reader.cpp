@@ -111,6 +111,9 @@ class Reading {
     const auto size = log.file->size();
     if (!size.ok()) return Status(Code::kIoError, "size of " + log.name + ": " + size.status().message());
     log.size = size.value();
+    if (log.size > kMaxLogSize && !VW_PLANT("wal.reader_has_no_largest_size")) {
+      return damaged(log.name + " has " + std::to_string(log.size) + " bytes, and a log has at most " + std::to_string(kMaxLogSize));
+    }
     Bytes block(std::min(log.size, kBlockSize));  // a log that is only being created can be shorter
     VW_TRY(read_fully(*log.file, log.name, 0, block));
     log.header_bytes = used_bytes(block);

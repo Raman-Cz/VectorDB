@@ -193,11 +193,12 @@ TEST_CASE("a disk that is full during create leaves no file and the old log goes
     static_cast<void>(must(log.append(1, 1, 1, bytes_of("one"))));
     REQUIRE_OK(log.sync());
     disk.fs.set_capacity(2 * kBlock + 100);
-    const Status status = LogWriter::create(disk.fs, "db", sample_identity(), 13, 1, 2).status();
+    const Status status = log.rotate(disk.fs, "db", 13).status();
     const bool stays = disk.fs.content("db/00000013.wal").has_value();
     if (stays) {
-      // The full disk refused the remove too. The caller must stop.
+      // The full disk refused the remove too. The engine must stop, and the old log sees to it.
       CHECK_CODE(status, Code::kIoError);
+      CHECK_CODE(log.append(1, 2, 1, bytes_of("two")).status(), Code::kReadOnly);
       CHECK(status.message().find("remove 00000013.wal after a full disk") != std::string::npos);
     } else {
       CHECK_CODE(status, Code::kResourceExhausted);
@@ -229,10 +230,16 @@ TEST_CASE("every other error of create is not resource_exhausted") {
     Disk disk;
     disk.fs.fail_sync_at(disk.fs.operations() + step);
     CHECK_CODE(LogWriter::create(disk.fs, "db", sample_identity(), 12, 1, 1).status(), Code::kIoError);
+    // After a failed sync nothing is deleted. Without the first step there is no file.
+    if (step > 1) CHECK(disk.fs.content("db/00000012.wal").has_value());
   }
   Disk disk;
-  static_cast<void>(new_log(disk.fs));
+  auto log = new_log(disk.fs);
+  static_cast<void>(must(log.append(1, 1, 1, bytes_of("safe"))));
+  REQUIRE_OK(log.sync());
+  const Bytes before = *disk.fs.content("db/00000012.wal");
   CHECK_CODE(LogWriter::create(disk.fs, "db", sample_identity(), 12, 1, 1).status(), Code::kAlreadyExists);
+  CHECK(disk.fs.content("db/00000012.wal") == before);
   CHECK_CODE(LogWriter::create(disk.fs, "db", sample_identity(), 0, 1, 1).status(), Code::kInvalidArgument);
   CHECK_CODE(LogWriter::create(disk.fs, "db", sample_identity(), 13, 1, 0).status(), Code::kInvalidArgument);
   CHECK_CODE(LogWriter::create(disk.fs, "db", sample_identity(), 13, 1, UINT64_MAX).status(), Code::kInvalidArgument);

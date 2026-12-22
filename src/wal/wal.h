@@ -20,6 +20,9 @@
 namespace vw::wal {
 
 inline constexpr uint64_t kMaxPayload = (uint64_t{64} << 20) + (uint64_t{1} << 20);
+// The largest size of a log file. The engine starts a new file long before. The limit keeps the
+// time of an open short if somebody puts a huge file with holes into the folder.
+inline constexpr uint64_t kMaxLogSize = uint64_t{16} << 30;
 
 using Id16 = std::array<uint8_t, 16>;
 
@@ -45,8 +48,8 @@ uint64_t log_number(const std::string& name);
 // One log file. Only the committer uses it, so there is no locking.
 class LogWriter {
  public:
-  // The rotation steps 2 and 3: create the file (it must not exist), write the header, sync the
-  // file, sync the folder. The caller has synced the previous log before this call.
+  // The first log after an open: create the file (it must not exist), write the header, sync the
+  // file, sync the folder. For every later log use rotate().
   // Error kResourceExhausted: the disk was full before the header was written. No new file is left,
   // and the caller may go on with the old log. After any other error it must stop.
   // A full disk can also refuse to remove the new file. Then the file stays, and the error is
@@ -54,8 +57,17 @@ class LogWriter {
   static Result<LogWriter> create(Fs& fs, const std::string& folder, const Identity& identity, uint64_t number,
                                   uint64_t epoch, uint64_t first_group);
 
+  // Starts the next log file. The secret, the epoch and the next group number come from this log.
+  // The new header is a proof that every group of this log was synced. So the call refuses with
+  // kInternal, and changes nothing, while this log has groups that are not synced.
+  // `number` must be higher than the number of this log.
+  // After success, this log takes no more groups. The errors are those of create(): only after
+  // kResourceExhausted, or a refusal before the disk was touched, can this log go on.
+  Result<LogWriter> rotate(Fs& fs, const std::string& folder, uint64_t number);
+
   // Writes one group on a block boundary. It is safe only after sync(). Returns its number.
   // `count` is at least 1. A full disk gives kIoError, because a part of the group can be written.
+  // A group that does not fit below kMaxLogSize is kInternal: the engine must rotate before that.
   Result<uint64_t> append(uint32_t count, uint64_t first_seq, uint64_t time_ms, ByteSpan payload);
   // Makes every appended group safe. Does nothing if all of them are safe.
   Status sync();
@@ -80,14 +92,14 @@ class LogWriter {
   uint64_t durable_group_ = 0;  // first_group - 1 for a new file: the older ones are safe
   uint64_t offset_ = 0;
   bool last_is_seal_ = false;
-  bool failed_ = false;  // after any error every later call fails
+  bool failed_ = false;  // after any error every later call fails, and also after a rotation
 };
 
 struct LogReport {
   uint64_t groups = 0;         // valid groups, seals included
   uint64_t next_group = 0;     // one above the last valid group
   uint64_t last_epoch = 0;     // highest epoch in a valid file header, dropped files included
-  uint64_t last_number = 0;    // highest log number that was seen, valid or not
+  uint64_t last_number = 0;    // highest number of a log file in the folder, valid or not
   // A torn end that was dropped. Empty name: nothing was dropped.
   std::string dropped_file;
   uint64_t dropped_at = 0;
@@ -98,7 +110,8 @@ struct LogReport {
 // The proof of damage can come after `apply` has seen the groups before it. After an error the
 // caller must throw away everything that `apply` has built.
 // `safe_group` comes from the manifest: every group up to it was synced once.
-// Error kDamaged: confirmed data is damaged, the oldest log is missing, or groups are missing.
+// Error kDamaged: confirmed data is damaged, the oldest log is missing, groups are missing, or a
+// log is larger than kMaxLogSize.
 // Error kIoError: a read failed. An unreadable log is never treated as a short log.
 // An error from `apply` ends the reading and is returned.
 Result<LogReport> read_logs(Fs& fs, const std::string& folder, const Identity& identity, uint64_t oldest_number,
