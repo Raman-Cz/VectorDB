@@ -111,7 +111,7 @@ std::vector<Found> fuse(const std::vector<RankedRow>& by_vector, const std::vect
 // then nobody reads "all rows are here" from the two numbers.
 uint64_t possible_hits(const CollectionView& view, const SearchPlan& plan, bool complete, const VectorSide& by_vector,
                        const TextSide& by_text) {
-  if (!complete) {
+  if (!complete && !VW_PLANT("engine.expected_too_low_after_stop")) {
     if (plan.vector_field != nullptr && plan.words.empty()) {
       const auto with_vector = view.totals.vectors.find(plan.vector_field->id);
       return with_vector == view.totals.vectors.end() ? 0 : with_vector->second;

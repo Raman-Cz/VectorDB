@@ -215,6 +215,33 @@ TEST_CASE("after a time limit the answer holds only rows with their true scores,
   CHECK(finished > 10);
 }
 
+TEST_CASE("a scan that stops in the middle of a memtable or a segment says so, and its counts are complete") {
+  // A scan asks for the time after 4,096 rows, so this needs more of them.
+  constexpr int kRows = 12'000;
+  World world(test_schema());
+  std::vector<TestRow> rows;
+  for (int i = 0; i < kRows; ++i) rows.push_back({"r" + std::to_string(i), {{2, {static_cast<float>(i), 0}}}, {}, {}});
+  SearchRequest request = by_vector({0, 0});
+  request.vector_field = "v2";
+  request.k = 1000;
+  world.put(rows);
+  for (const bool sealed : {false, true}) {
+    CAPTURE(sealed);
+    if (sealed) world.flush();
+    uint32_t in_the_middle = 0;
+    for (uint32_t limit = 1; limit < 8; ++limit) {
+      CountingClock clock;
+      request.time_limit_ms = limit;
+      const SearchResponse found = must(search_rows(*world.snapshot(), "docs", request, clock));
+      CHECK(found.expected == 1000);
+      CHECK(found.exact != found.stopped_early);
+      in_the_middle += found.stopped_early && !found.hits.empty() ? 1U : 0U;
+      for (const SearchHit& hit : found.hits) REQUIRE("r" + std::to_string(static_cast<int>(-hit.score)) == hit.row.id);
+    }
+    CHECK(in_the_middle > 0);
+  }
+}
+
 TEST_CASE("rows that come after the snapshot are not in a text search, though the lists hold them") {
   const store::Schema schema = test_schema();
   auto table = std::make_shared<Memtable>(kKey);

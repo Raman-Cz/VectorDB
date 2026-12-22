@@ -52,7 +52,9 @@ Result<VectorAnswer> Segment::search_vector(const VectorQuery& query, const Bitm
   index::SearchOptions options;
   options.k = query.k;
   options.allowed = matches == slots.size() ? nullptr : &slots;
-  options.tie_before = [&](uint32_t a, uint32_t b) { return id(row_of(a)) < id(row_of(b)); };
+  if (!VW_PLANT("engine.ties_in_segment_by_row")) {
+    options.tie_before = [&](uint32_t a, uint32_t b) { return id(row_of(a)) < id(row_of(b)); };
+  }
   options.should_stop = query.should_stop;
   std::optional<index::SearchResult> found;
   const auto graph = graphs_.find(query.field);
