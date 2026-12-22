@@ -2,6 +2,7 @@
 import atexit
 import os
 import sys
+import threading
 import time
 import weakref
 from types import TracebackType
@@ -30,6 +31,10 @@ class Database:
     """
 
     def __init__(self, folder: Folder, *, backup_dir: Optional[Folder] = None) -> None:
+        self._handle = 0  # the number of the open database. 0: closed
+        self._process = os.getpid()
+        self._closing = threading.Lock()  # protects _handle, so that two threads do not close it twice
+        self._warned: Set[Tuple[str, str]] = set()  # (collection, unknown field): one warning for each
         self.folder: str = _complete_path(folder)
         self._has_backup_dir = backup_dir is not None
         options = {} if backup_dir is None else {"backup_dir": _complete_path(backup_dir)}
@@ -47,12 +52,6 @@ class Database:
                 error, f"Nothing was changed. This reads what is left into a new folder: vecwell salvage {self.folder} NEW_FOLDER"
             )
             raise
-        self._process = os.getpid()
-        self._warned: Set[Tuple[str, str]] = set()  # (collection, unknown field): one warning for each
-        # It runs once: at close(), or when nobody uses the object any more. For the end of the program
-        # there is _close_all().
-        self._close = weakref.finalize(self, _close_handle, self._handle, self._process)
-        self._close.atexit = False
         _open_databases.add(self)
 
     # --- Collections ---
@@ -214,11 +213,22 @@ class Database:
 
         >>> db.close()
         """
-        self._close()
+        # After a fork, the database belongs to the parent. The child must not even wait for a lock: a
+        # thread that does not exist in the child may hold it.
+        if os.getpid() != self._process:
+            return
+        with self._closing:
+            handle, self._handle = self._handle, 0
+        if handle != 0:
+            _library.close(handle)
 
     @property
     def closed(self) -> bool:
-        return not self._close.alive
+        return self._handle == 0
+
+    def __del__(self) -> None:
+        if self._handle != 0:  # nobody uses the object any more, so the folder can be free for others
+            self.close()
 
     def __enter__(self) -> "Database":
         return self
@@ -243,10 +253,11 @@ class Database:
                 f"this database was opened by the process {self._process}, and this process is a fork of it. "
                 "Only the process that opened a database can use it"
             )
-        if self.closed:
+        handle = self._handle  # another thread can close it now
+        if handle == 0:
             _library.hold_daemon_thread_at_the_end()
             raise InvalidArgument("this database is closed. Open it again with vecwell.open()")
-        return self._handle
+        return handle
 
     def _call(self, name: str, body: Mapping[str, Any]) -> Any:
         """Runs one call of docs/API.md. A value None means "not given"."""
@@ -270,13 +281,6 @@ def _close_all() -> None:
             database.close()
         except Error:  # show it, and close the others too
             sys.excepthook(*sys.exc_info())
-
-
-def _close_handle(handle: int, process: int) -> None:
-    # After a fork, the database belongs to the parent. The child must not even call the library: a
-    # thread that does not exist in the child may hold one of its locks.
-    if os.getpid() == process:
-        _library.close(handle)
 
 
 def _complete_path(folder: Folder) -> str:

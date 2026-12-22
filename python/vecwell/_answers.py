@@ -241,6 +241,7 @@ class Quality(TypedDict):
     enough_data: bool  # False: fewer than 100 samples
     graph_searches: int  # the others were scans, which are always right
     queries_from: str  # "stored_rows" or "request"
+    field: str  # the vector field
     k: int
 
 

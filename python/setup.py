@@ -1,17 +1,20 @@
 """Gives the wheel its platform. Everything else is in pyproject.toml."""
 import os
 
-from setuptools import setup
+from setuptools import Distribution, setup
 from setuptools.command.bdist_wheel import bdist_wheel
 
 
-class PlatformWheel(bdist_wheel):
-    """The package holds a library for one kind of machine, but it does not depend on a version of
-    Python: ctypes loads it. So one wheel is right for every Python 3."""
+class WithLibrary(Distribution):
+    """Tells setuptools that this package holds machine code, although Python did not compile it."""
 
-    def finalize_options(self):
-        super().finalize_options()
-        self.root_is_pure = False
+    def has_ext_modules(self):
+        return True
+
+
+class PlatformWheel(bdist_wheel):
+    """The library is for one kind of machine, but it does not depend on a version of Python, because
+    ctypes loads it. So one wheel is right for every Python 3."""
 
     def get_tag(self):
         platform = os.environ.get("VECWELL_WHEEL_PLATFORM")
@@ -20,4 +23,4 @@ class PlatformWheel(bdist_wheel):
         return "py3", "none", platform
 
 
-setup(cmdclass={"bdist_wheel": PlatformWheel})
+setup(distclass=WithLibrary, cmdclass={"bdist_wheel": PlatformWheel})

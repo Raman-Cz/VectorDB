@@ -35,9 +35,8 @@ cp -R python/pyproject.toml python/setup.py python/vecwell "$work/source/"
 rm -rf "$work/source/vecwell/__pycache__"
 strip -x -o "$work/source/vecwell/$library" "$work/library/$library"
 # The library contains the JSON parser, and its licence asks for this copy.
-mkdir "$work/source/licenses"
-cp LICENSE "$work/source/licenses/LICENSE"
-cp extern/json/LICENSE "$work/source/licenses/LICENSE.nlohmann-json"
+cp LICENSE "$work/source/LICENSE"
+cp extern/json/LICENSE "$work/source/LICENSE.nlohmann-json"
 
 # What must never reach a user: planted bugs, and a library for a newer system than the wheel says.
 if strings "$work/source/vecwell/$library" | grep -q VW_PLANT; then
@@ -46,7 +45,8 @@ if strings "$work/source/vecwell/$library" | grep -q VW_PLANT; then
 fi
 otool -l "$work/source/vecwell/$library" | grep -q "minos $macos" || { echo "the library does not run on macOS $macos"; exit 1; }
 
-(cd "$work/source" && VECWELL_WHEEL_PLATFORM="$platform" "$python" -m build --wheel --no-isolation --outdir "$work/dist" . > "$work/wheel.log" 2>&1) ||
+export VECWELL_WHEEL_PLATFORM="$platform"
+"$python" -m build --wheel --no-isolation --outdir "$work/dist" "$work/source" > "$work/wheel.log" 2>&1 ||
   { tail -30 "$work/wheel.log"; exit 1; }
 
 try="$(mktemp -d)"
@@ -54,5 +54,6 @@ trap 'rm -rf "$try"' EXIT
 "$python" -m venv "$try/environment"
 "$try/environment/bin/pip" install --quiet --no-index --disable-pip-version-check "$work"/dist/*.whl
 cp python/examples/quickstart.py "$try/"
-(cd "$try" && env -u PYTHONPATH -u VECWELL_LIBRARY environment/bin/python quickstart.py > quickstart.log) || { echo "the quick start fails with the wheel"; exit 1; }
+unset PYTHONPATH VECWELL_LIBRARY
+(cd "$try" && environment/bin/python -W ignore quickstart.py > quickstart.log) || { echo "the quick start fails with the wheel"; exit 1; }
 ls -l "$work"/dist/*.whl

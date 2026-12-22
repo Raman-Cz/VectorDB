@@ -106,7 +106,9 @@ def test_quality(filled):
     report = filled.quality(samples=3, k=1)
     assert set(report) == set(vecwell.Quality.__annotations__)
     assert (report["recall"], report["sample_size"], report["queries_from"], report["k"]) == (1.0, 3, "stored_rows", 1)
-    assert filled.quality(queries=[(1, 0), [0, 1]])["queries_from"] == "request"
+    assert filled.quality(queries=[(1, 0), [0, 1]], field="v1")["queries_from"] == "request"
+    with pytest.raises(vecwell.NotFound):
+        filled.quality(field="v9")
     with pytest.raises(vecwell.InvalidArgument):
         filled.quality(samples=0)
     with pytest.raises(vecwell.InvalidArgument):

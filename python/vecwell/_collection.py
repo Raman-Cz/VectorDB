@@ -251,17 +251,24 @@ class Collection:
             warnings.warn(problem, SearchWarning, stacklevel=2)  # 2: Python shows the line that called search()
         return hits
 
-    def quality(self, *, samples: Optional[int] = None, queries: Optional[Iterable[Iterable[float]]] = None, k: int = 10) -> Quality:
+    def quality(
+        self,
+        *,
+        samples: Optional[int] = None,
+        queries: Optional[Iterable[Iterable[float]]] = None,
+        field: Optional[str] = None,
+        k: int = 10,
+    ) -> Quality:
         """Compares normal searches with exact ones. The answer says how many of the best rows they find.
 
         Give your own queries if you can. Without them it takes stored rows (100, or `samples`), and
-        these are easier to find.
+        these are easier to find. `field` is the vector field, if you do not mean the default one.
 
         >>> docs.quality(samples=200)["recall"]
         0.9935
         """
         vectors = None if queries is None else [to_numbers(query).tolist() for query in queries]
-        quality: Quality = self._call("quality", {"samples": samples, "queries": vectors, "k": k})
+        quality: Quality = self._call("quality", {"samples": samples, "queries": vectors, "field": field, "k": k})
         return quality
 
     # --- Fields ---

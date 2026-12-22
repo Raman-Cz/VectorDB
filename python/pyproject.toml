@@ -9,7 +9,7 @@ description = "One local store for text and vectors: keyword and vector search t
 dynamic = ["version"]
 requires-python = ">=3.9"
 license = "Apache-2.0 AND MIT"
-license-files = ["licenses/*"]
+license-files = ["LICENSE*"]
 keywords = ["vector database", "hybrid search", "bm25", "embeddings", "embedded database"]
 classifiers = [
   "Development Status :: 3 - Alpha",

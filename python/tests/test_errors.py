@@ -66,6 +66,8 @@ def test_a_value_that_cannot_be_stored_is_named(docs):
 
     with pytest.raises(vecwell.InvalidArgument, match="the type date cannot be stored. Use text"):
         docs.put({"id": "a", "metadata": {"day": date(2026, 12, 22)}})
+    with pytest.raises(vecwell.InvalidArgument, match="Out of range float"):
+        docs.put({"id": "a", "metadata": {"x": float("nan")}})
     loop = {}
     loop["loop"] = loop
     with pytest.raises(vecwell.InvalidArgument):
@@ -73,8 +75,10 @@ def test_a_value_that_cannot_be_stored_is_named(docs):
 
 
 def test_too_large_says_what_to_use(docs):
+    many = iter([{"id": str(i)} for i in range(20_000)])
     with pytest.raises(vecwell.TooLarge, match=r"put_many\(\)"):
-        docs.put({"id": str(i)} for i in range(10_001))
+        docs.put(many)
+    assert next(many)["id"] == "10001"  # it did not read all rows only to refuse them
     with pytest.raises(vecwell.TooLarge, match=r"set_many\(\)"):
         docs.set({"id": str(i)} for i in range(10_001))
     with pytest.raises(vecwell.TooLarge, match=r"put_many\(\)"):

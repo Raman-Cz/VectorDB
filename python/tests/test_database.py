@@ -7,7 +7,7 @@ import warnings
 import pytest
 
 import vecwell
-from conftest import skip_if_not_built
+from conftest import run_program, skip_if_not_built
 
 
 def test_data_is_there_after_a_reopen(folder):
@@ -33,7 +33,12 @@ def test_a_closed_database_says_so(folder):
 
 def test_a_folder_is_free_again_when_nobody_uses_the_database(folder):
     vecwell.open(folder).create_collection("docs")
-    db = vecwell.open(folder)  # a second object for one folder is the same database
+    assert run_program("import sys, vecwell; vecwell.open(sys.argv[1])", folder) == (0, "", "")
+
+
+def test_two_objects_for_one_folder_are_one_database(folder):
+    vecwell.open(folder).create_collection("docs")
+    db = vecwell.open(folder)
     same = vecwell.open(folder)
     db.close()
     assert [docs.name for docs in same.list_collections()] == ["docs"]

@@ -75,8 +75,8 @@ def test_other_threads_run_during_a_long_call(docs):
 
     thread = threading.Thread(target=search)
     longest = 0.0
-    thread.start()
     last = time.perf_counter()
+    thread.start()
     while thread.is_alive():
         time.sleep(0.001)
         now = time.perf_counter()
@@ -209,6 +209,39 @@ def test_a_database_that_nobody_closed_does_not_stop_the_end(folder, end):
         assert run_program(program(end), folder, seconds=20) == (0, "", "")
     with vecwell.open(folder) as db:
         assert db.collection("docs").get("a") is not None
+
+
+def test_the_end_of_the_program_closes_every_open_database(folder):
+    code, output, errors = run_program(
+        program("""
+        real = vecwell._library.close
+        def close(handle):
+            print("closing", flush=True)
+            real(handle)
+        vecwell._library.close = close
+        second = vecwell.open(sys.argv[1])
+        with vecwell.open(sys.argv[1] + "-2"):
+            pass
+        print("end", flush=True)
+        """),
+        folder,
+    )
+    assert (code, output.split(), errors) == (0, ["closing", "end", "closing", "closing"], "")
+
+
+def test_a_close_that_fails_at_the_end_is_shown_and_the_others_are_closed(folder):
+    code, output, errors = run_program(
+        program("""
+        second = vecwell.open(sys.argv[1] + "-2")
+        def close(handle):
+            print("closing", flush=True)
+            raise vecwell.IoError("the disk is gone")
+        vecwell._library.close = close
+        """),
+        folder,
+    )
+    assert output.split() == ["closing", "closing"]
+    assert errors.count("vecwell.IoError: the disk is gone") == 2
 
 
 def test_a_call_after_the_end_of_all_databases_is_an_error_and_does_not_hang(folder):
