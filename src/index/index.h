@@ -43,7 +43,7 @@ Result<std::vector<float>> prepare_vector(std::span<const float> input, uint32_t
 // One damaged row spoils the codes of its whole segment, so call this when a segment is opened.
 Status check_vectors(const VectorSet& vectors);
 
-// Higher is better: cosine, dot product, or minus the distance (not squared).
+// Higher is better: cosine (-1 to 1), dot product, or minus the distance (not squared).
 struct Hit {
   uint32_t slot;
   float score;
@@ -55,7 +55,7 @@ struct SearchOptions {
   const Bitmap* allowed = nullptr;
   // Orders two slots with equal scores (the caller compares ids). Empty means by slot number.
   std::function<bool(uint32_t, uint32_t)> tie_before;
-  // Asked now and then during long work. True means: stop and return what you have.
+  // Asked after about every 1,000 rows. True means: stop and return what you have.
   std::function<bool()> should_stop;
 };
 

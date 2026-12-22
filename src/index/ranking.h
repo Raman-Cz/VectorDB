@@ -16,13 +16,15 @@ namespace vw::index {
 
 constexpr float kLowestScore = -std::numeric_limits<float>::infinity();
 
-// Higher is better. A row with damaged numbers (NaN) gets the lowest score, so that the order of
-// the hits always stays a valid order.
+// Higher is better. Rounding can lift a cosine to 1.0000001, so it is cut to -1..1 here, in the one
+// place that every path uses. A later cut would change the order of equal scores.
+// A row with damaged numbers (NaN) gets the lowest score, so that the hits always have an order.
 inline float full_score(const VectorSet& vectors, const float* query, uint32_t slot) {
   const float* row = vectors.at(slot);
   const float score = vectors.metric == Metric::kL2 ? 0.0F - std::sqrt(squared_distance(query, row, vectors.dim))
                                                     : dot(query, row, vectors.dim);
-  return std::isnan(score) ? kLowestScore : score;
+  if (std::isnan(score)) return kLowestScore;
+  return vectors.metric == Metric::kCosine ? std::clamp(score, -1.0F, 1.0F) : score;
 }
 
 // Asks the caller now and then whether to stop. Every loop over rows reports its work here.

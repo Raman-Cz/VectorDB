@@ -8,6 +8,7 @@
 using namespace vw;
 using namespace vw::test;
 using index::CodeSet;
+using index::GraphParams;
 using index::Hit;
 using index::SearchOptions;
 using index::SearchResult;
@@ -174,10 +175,35 @@ TEST_CASE("rows that differ less than the float rounding are ranked by their flo
 TEST_CASE("a cosine scan is exact even if the stored rows are not unit vectors") {
   Data data = make_data(shapes::random, 1000, 10, 6, Metric::kDot, seed_or(20));
   data.metric = Metric::kCosine;
+  for (std::vector<float>& query : data.queries) {
+    for (float& x : query) x /= 20;  // scores above 1 would be cut, and the order would be lost
+  }
   ThreadPool pool(0);
   const CodeSet codes = CodeSet::build(data.set(), pool);
   CHECK(codes.unit_error > 1);
   check_exact(data, codes, {});
+}
+
+// Such rows can have products far above 1 or below -1. All of them are cut to the same score, so
+// the rule of the caller must order rows whose products differ.
+TEST_CASE("cosine scores that are cut to 1 or -1 are ties, with codes and without") {
+  const auto one_side = [](Numbers& numbers, uint32_t, std::vector<double>& v) {
+    for (double& x : v) x = 2 + 0.1 * numbers.normal();
+  };
+  Data data = make_data(one_side, 500, 4, 6, Metric::kDot, seed_or(92));
+  data.metric = Metric::kCosine;
+  for (float& x : data.queries[2]) x = -x;
+  for (float& x : data.queries[3]) x = -x;
+  ThreadPool pool(0);
+  const CodeSet codes = CodeSet::build(data.set(), pool);
+  for (const std::vector<float>& query : data.queries) {
+    SearchOptions options;
+    options.tie_before = [](uint32_t a, uint32_t b) { return (a ^ 341) < (b ^ 341); };
+    const std::vector<Hit> expected = plain_best(data.set(), query, options);
+    CHECK(expected.front().slot == 341);
+    CHECK(same_hits(must(index::scan(data.set(), &codes, query, options)).hits, expected));
+    CHECK(same_hits(must(index::scan(data.set(), nullptr, query, options)).hits, expected));
+  }
 }
 
 TEST_CASE("codes save most of the full comparisons on ordinary data") {
@@ -266,4 +292,124 @@ TEST_CASE("many threads can scan the same codes") {
   }
   for (std::thread& reader : readers) reader.join();
   CHECK(wrong == 0);
+}
+
+// One number of 1e8 moves the mean, and the codes of all rows become nearly equal. A scan with
+// them must stay exact, and it must not take more full comparisons than there are rows.
+TEST_CASE("a scan whose codes say nothing compares in slot order and stays exact") {
+  ThreadPool pool(0);
+  for (const Metric metric : {Metric::kDot, Metric::kL2}) {
+    CAPTURE(name_of(metric));
+    Data data = make_data(shapes::random, 3000, 5, 24, metric, seed_or(91));
+    data.rows[24 * 1234 + 5] = 1e8F;
+    const CodeSet codes = CodeSet::build(data.set(), pool);
+    Bitmap some(3000);
+    for (uint32_t slot = 0; slot < 3000; slot += 3) some.set(slot);
+    hooks::reset_probes();
+    for (const std::vector<float>& query : data.queries) {
+      for (const Bitmap* allowed : {static_cast<const Bitmap*>(nullptr), static_cast<const Bitmap*>(&some)}) {
+        SearchOptions options;
+        options.allowed = allowed;
+        const SearchResult result = must(index::scan(data.set(), &codes, query, options));
+        CHECK(same_hits(result.hits, plain_best(data.set(), query, options)));
+        CHECK(result.full_checks <= (allowed == nullptr ? 3000 : 1000));
+      }
+    }
+    CHECK(hooks::probe_count("index.scan_in_slot_order") == 10);
+  }
+  // Ordinary data still goes through the few best candidates.
+  const Data data = make_data(shapes::random, 3000, 1, 24, Metric::kL2, seed_or(91));
+  const CodeSet codes = CodeSet::build(data.set(), pool);
+  hooks::reset_probes();
+  CHECK(must(index::scan(data.set(), &codes, data.queries[0], {})).full_checks < 600);
+  CHECK(hooks::probe_count("index.scan_in_slot_order") == 0);
+}
+
+// Rounding makes the product of a unit vector with itself up to 1.0000001.
+TEST_CASE("a cosine score is never above 1 or below -1, and rows cut to 1 are ties") {
+  ThreadPool pool(0);
+  Data data = make_data(shapes::random, 300, 0, 50, Metric::kCosine, 1);
+  float highest = -1;
+  float lowest = 1;
+  for (uint32_t slot = 0; slot < data.count(); ++slot) {
+    std::vector<float> query(data.set().at(slot), data.set().at(slot) + 50);
+    highest = std::max(highest, must(index::scan(data.set(), nullptr, query, {})).hits.front().score);
+    for (float& x : query) x = -x;
+    SearchOptions all;
+    all.k = 300;
+    lowest = std::min(lowest, must(index::scan(data.set(), nullptr, query, all)).hits.back().score);
+  }
+  CHECK(highest == 1.0F);
+  CHECK(lowest == -1.0F);
+
+  // Rows that differ from one vector by one float step. Before the cut their scores differ, after it
+  // many of them are 1, and then the rule of the caller orders them, with codes and without.
+  Data near{50, Metric::kCosine, {}, {}};
+  const std::vector<float> one(data.rows.begin(), data.rows.begin() + 50);
+  for (uint32_t row = 0; row < 200; ++row) {
+    std::vector<float> v = one;
+    v[row % 50] = std::nextafter(v[row % 50], row % 2 == 0 ? 2.0F : -2.0F);
+    near.rows.insert(near.rows.end(), v.begin(), v.end());
+  }
+  const CodeSet codes = CodeSet::build(near.set(), pool);
+  uint32_t wrong = 0;
+  for (uint32_t twist = 0; twist < 64; ++twist) {
+    SearchOptions options;
+    options.k = 5;
+    options.tie_before = [twist](uint32_t a, uint32_t b) { return (a ^ twist) < (b ^ twist); };
+    const std::vector<float> query(near.set().at(twist), near.set().at(twist) + 50);
+    const std::vector<Hit> expected = plain_best(near.set(), query, options);
+    if (!same_hits(must(index::scan(near.set(), &codes, query, options)).hits, expected)) ++wrong;
+    if (!same_hits(must(index::scan(near.set(), nullptr, query, options)).hits, expected)) ++wrong;
+  }
+  CHECK(wrong == 0);
+}
+
+// Each loop over rows has to ask. The rows that lie between two questions show a loop that does not.
+TEST_CASE("should_stop is asked in every loop of a scan and of a graph search") {
+  ThreadPool pool(0);
+  constexpr uint32_t kRows = 4500;
+  const Data ordinary = make_data(shapes::random, kRows, 1, 4, Metric::kL2, 1);
+  const Data copies = make_data(shapes::all_equal, kRows, 1, 4, Metric::kL2, 1);
+  Data useless_codes = ordinary;
+  useless_codes.rows[7] = 1e8F;
+  Bitmap last(kRows);
+  last.set(kRows - 1);
+
+  struct Loop {
+    const char* name;
+    const Data& data;
+    const Bitmap* allowed;
+    bool codes;
+    bool graph;
+    uint32_t rows;  // that the loops look at
+  };
+  for (const Loop& loop : {Loop{"full scan", ordinary, nullptr, false, false, kRows},
+                           Loop{"scan by codes", ordinary, nullptr, true, false, kRows},
+                           Loop{"candidates in slot order", useless_codes, nullptr, true, false, 2 * kRows},
+                           Loop{"rows of one node", copies, nullptr, true, true, kRows},
+                           Loop{"filter on the rows of one node", copies, &last, true, true, 2 * kRows}}) {
+    CAPTURE(loop.name);
+    GraphParams params;
+    params.links = 4;  // the graph of ordinary data is not used here, so it can be a poor one
+    params.build_effort = 5;
+    params.check_queries = 1;
+    const Built built = build(loop.data, params);
+    const auto run = [&](uint32_t stop_at) {
+      uint32_t asked = 0;
+      SearchOptions options;
+      options.allowed = loop.allowed;
+      options.should_stop = [&asked, stop_at] { return ++asked == stop_at; };
+      const std::vector<float>& query = loop.data.queries[0];
+      const SearchResult result =
+          loop.graph ? built.search(query, 10, options)
+                     : must(index::scan(loop.data.set(), loop.codes ? &built.codes : nullptr, query, options));
+      CHECK(result.stopped == (stop_at <= asked));
+      return asked;
+    };
+    const uint32_t questions = run(UINT32_MAX);
+    REQUIRE(questions >= loop.rows / 1100);
+    // Whenever the answer is "stop", nobody asks again.
+    for (uint32_t at = 1; at <= questions; ++at) CHECK(run(at) == at);
+  }
 }
