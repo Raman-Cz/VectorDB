@@ -7,7 +7,8 @@
 // | Groups | 4096, then the end of the group before   | 64 + length, plus zeros up to a multiple of 4096 |
 //
 // File header. Magic, format version, reader flags and checksum stay at these positions in every
-// later version. They are at the same positions as in the container file.
+// later version. They are at the same positions as in the container file. Database id and file
+// number stay too, so that a reader can tell a log of a newer program from old bytes on the disk.
 //
 // | Position | Bytes | Field          | Rule                                                       |
 // |----------|-------|----------------|------------------------------------------------------------|
@@ -126,16 +127,17 @@ ParsedFileHeader parse_file_header(ByteSpan block, const Identity& identity, uin
   ByteReader end(block.subspan(kFileChecksumAt, sizeof(uint32_t)));
   if (crc32c(block.first(kFileChecksumAt)) != end.get<uint32_t>()) return broken("the header fails its checksum");
   // From here on the header is complete, exactly as somebody wrote it.
+  const auto foreign = [](const std::string& problem) {
+    return ParsedFileHeader{ParsedFileHeader::State::kForeign, {}, problem};
+  };
+  if (!std::ranges::equal(database_id, identity.database_id)) return foreign("it belongs to another database");
+  if (header.number != expected_number) return foreign("it was written as " + log_name(header.number));
   if (version != kFormatVersion) {
     return refused("it has format version " + std::to_string(version) + ", and this program reads version " +
                    std::to_string(kFormatVersion));
   }
   if (reader_flags != 0) {
     return refused("it uses a feature that this program does not know (reader flags " + std::to_string(reader_flags) + ")");
-  }
-  if (!std::ranges::equal(database_id, identity.database_id)) return refused("it belongs to another database");
-  if (header.number != expected_number) {
-    return refused("it was written as " + log_name(header.number));
   }
   if (header.first_group == 0 || header.first_group > kLastGroup) return refused("its first group number is impossible");
   return {ParsedFileHeader::State::kValid, header, ""};

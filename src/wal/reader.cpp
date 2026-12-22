@@ -24,6 +24,7 @@ struct Log {
   ParsedFileHeader parsed;
   uint64_t end = kBlockSize;  // position after the last valid group that was read
 
+  bool has_no_group() const { return size <= kBlockSize; }
   bool has_header() const { return parsed.state == ParsedFileHeader::State::kValid; }
   uint64_t epoch() const { return parsed.header.epoch; }
   uint64_t first_group() const { return parsed.header.first_group; }
@@ -71,7 +72,9 @@ class Reading {
     report_.last_number = numbers.back();
     for (const uint64_t number : numbers) {
       VW_ASSIGN(Log log, open(number));
-      if (log.has_header()) {
+      if (number != oldest_number && is_old_header(log)) {
+        if (torn_) report_.dropped_bytes += log.size;
+      } else if (log.has_header()) {
         report_.last_epoch = std::max(report_.last_epoch, log.epoch());
         VW_TRY(number == oldest_number ? read_oldest(log) : read_next(log));
         if (!torn_) last_ = std::move(log);
@@ -85,6 +88,8 @@ class Reading {
   }
 
  private:
+  using State = ParsedFileHeader::State;
+
   Result<std::vector<uint64_t>> live_logs(uint64_t oldest_number) {
     const auto names = fs_.list(folder_);
     if (!names.ok()) return Status(Code::kIoError, "list " + folder_ + ": " + names.status().message());
@@ -110,14 +115,36 @@ class Reading {
     Bytes block(std::min(log.size, kBlockSize));
     VW_TRY(read_fully(*log.file, log.name, 0, block));
     log.parsed = parse_file_header(block, identity_, number);
-    if (log.parsed.state == ParsedFileHeader::State::kRefused) {
-      return damaged(log.name + " does not belong here: " + log.parsed.problem);
-    }
+    VW_TRY(check_owner(log));
     return log;
   }
 
-  // Rule 2. A crash while a file is created leaves a broken header and no group. The manifest
-  // names a log only after its header was synced, so for the oldest log no crash explains it.
+  // Rule 2, for complete headers. After a power cut, a new file can show the header of a removed
+  // log, because its block belonged to that log. Groups enter a file only after its own header was
+  // synced. So a file without any group can be such a new file, and a longer one was renamed or copied.
+  static Status check_owner(const Log& log) {
+    bool refuse = log.parsed.state == State::kRefused;
+    if (log.parsed.state == State::kForeign && log.has_no_group()) {
+      VW_PROBE("wal.header_of_a_removed_log");
+      refuse = VW_PLANT("wal.header_of_a_removed_log_refused");
+    } else if (log.parsed.state == State::kForeign) {
+      refuse = !VW_PLANT("wal.renamed_log_ignored");
+    }
+    if (!refuse) return {};
+    return damaged(log.name + " does not belong here: " + log.parsed.problem);
+  }
+
+  // The old header can have the right number too: a power cut took the name of a new file away, and
+  // the next open used the number again. If the logs before it go further than its first group, it
+  // is certainly old. If they do not, it is an empty log, or it has an older epoch and proves nothing.
+  bool is_old_header(const Log& log) const {
+    if (!log.has_header() || !log.has_no_group() || log.first_group() >= report_.next_group) return false;
+    VW_PROBE("wal.old_header_with_the_same_number");
+    return !VW_PLANT("wal.old_header_with_the_same_number_refused");
+  }
+
+  // Rule 2. A crash while a file is created leaves a bad header and no group. The manifest names
+  // a log only after its header was synced, so for the oldest log no crash explains it.
   Status check_broken(const Log& log, bool oldest) {
     if (oldest) {
       return damaged("the header of the oldest live log " + log.name + " is damaged: " + log.parsed.problem +
@@ -145,8 +172,8 @@ class Reading {
   Status read_next(Log& log) {
     const uint64_t expected = report_.next_group;
     if (log.first_group() < expected) {
-      return damaged(log.name + " starts with " + numbered(log.first_group()) + ", but that number is already used in " +
-                     last_.name);
+      return damaged(log.name + " starts with " + numbered(log.first_group()) +
+                     ", but that number is already used in a log before it");
     }
     if (!torn_ && log.first_group() == expected) return read_groups(log);
     // Groups are missing between the last file and this one.

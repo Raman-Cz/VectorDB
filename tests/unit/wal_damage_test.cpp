@@ -250,7 +250,7 @@ TEST_CASE("random damage gives a refusal exactly when something proves that a lo
     CAPTURE(seed);
     Disk disk(seed);
     LogEngine engine(disk.fs, seed);
-    engine.open(0, 0, true);
+    engine.open(0, true);
     for (uint64_t step = 3 + engine.pick(14); step > 0; --step) {
       const uint64_t kind = engine.pick(12);
       if (kind < 6) engine.append();
@@ -293,7 +293,7 @@ TEST_CASE("a block at a wrong place is damage there, and never counts as a group
     CAPTURE(seed);
     Disk disk(seed);
     LogEngine engine(disk.fs, seed);
-    engine.open(0, 0, true);
+    engine.open(0, true);
     for (int step = 0; step < 12; ++step) {
       engine.append();
       if (engine.pick(3) == 0) engine.sync();

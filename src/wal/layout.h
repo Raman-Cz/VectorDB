@@ -30,11 +30,13 @@ struct ParsedFileHeader {
   enum class State {
     kValid,
     kBroken,   // incomplete or damaged: a crash can leave this behind
-    kRefused,  // complete, but not for this program or this place: no crash can leave this behind
+    kForeign,  // complete, but written for another file or database. After a power cut, a new file
+               // can show it: the block belonged to a removed log
+    kRefused,  // written for this file, but this program cannot read it
   };
   State state = State::kBroken;
   FileHeader header;    // only for kValid
-  std::string problem;  // for the other two
+  std::string problem;  // for all others
 };
 
 // Where a group stands. The checksum covers this, but no field stores it. A copy of a group in
