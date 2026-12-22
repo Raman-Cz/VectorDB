@@ -9,6 +9,13 @@
     {"name": "fast", "inherits": "base", "displayName": "Optimized tests, with planted bugs and probes",
      "cacheVariables": {"CMAKE_BUILD_TYPE": "RelWithDebInfo"}},
     {"name": "release", "inherits": "base", "displayName": "What users get: no planted bugs, no probes",
-     "cacheVariables": {"CMAKE_BUILD_TYPE": "Release", "VW_TEST_HOOKS": "OFF"}}
+     "cacheVariables": {"CMAKE_BUILD_TYPE": "Release", "VW_TEST_HOOKS": "OFF"}},
+    {"name": "fuzz", "inherits": "base", "displayName": "Fuzz targets, see tools/fuzz.sh",
+     "cacheVariables": {"CMAKE_BUILD_TYPE": "RelWithDebInfo", "VW_SANITIZE": "address", "VW_BUILD_FUZZERS": "ON",
+                        "VW_TEST_HOOKS": "OFF", "BUILD_TESTING": "OFF"}},
+    {"name": "fuzz-plants", "inherits": "fuzz", "displayName": "Fuzz targets with planted bugs, to test the targets",
+     "cacheVariables": {"VW_TEST_HOOKS": "ON"}},
+    {"name": "fuzz-coverage", "inherits": "fuzz", "displayName": "Fuzz targets that count which lines ran",
+     "cacheVariables": {"VW_SANITIZE": "", "VW_FUZZ_COVERAGE": "ON"}}
   ]
 }
