@@ -7,6 +7,7 @@
 #include "base/plant.h"
 #include "engine_test_full.h"
 #include "engine_test_salvage.h"
+#include "fs/look_lock.h"
 
 namespace vw::test {
 namespace {
@@ -107,7 +108,7 @@ TEST_CASE("nobody can open the source during a salvage") {
   must(db->create_collection(docs_spec()));
   REQUIRE_OK(db->close());
   db.reset();
-  const auto lock = must(real_env().fs.lock(source, ""));  // what salvage does first
+  const auto lock = must(look_lock(real_env().fs, source));  // what salvage does first
   CHECK_CODE(Database::open(real_env(), source, manual_options()).status(), Code::kLocked);
   CHECK_CODE(salvage(real_env(), source, join_path(folder.path(), "new")).status(), Code::kLocked);
 }
