@@ -54,7 +54,9 @@ function(vw_module name)
   target_include_directories(vw_${name} PUBLIC src)
   target_link_libraries(vw_${name} PUBLIC vw_options)
   foreach(dep ${ARGN})
-    target_link_libraries(vw_${name} PUBLIC vw_${dep})
+    if(TARGET vw_${dep})  # a part that has only headers so far has no target
+      target_link_libraries(vw_${name} PUBLIC vw_${dep})
+    endif()
   endforeach()
 endfunction()
 
