@@ -61,7 +61,8 @@ class Segment final : public RowSource {
   std::vector<uint32_t> marked_rows() const;  // rising, for the manifest
 
   // --- Graphs. ---
-  // Builds and serializes a graph for one field. Does not change the segment.
+  // Builds and serializes a graph for one field. Does not change the segment. write_graph_file()
+  // stores the bytes. After a cancel: kResourceExhausted with the message "cancelled".
   Result<Bytes> build_graph(uint32_t field, ThreadPool& pool, const std::atomic<bool>* cancel) const;
   // Reads the graph file. The new object shares rows and marks with this one. A damaged or missing
   // file is an error here; the caller goes on without a graph and builds it again.
@@ -102,5 +103,10 @@ class Segment final : public RowSource {
   std::shared_ptr<Marks> marks_;
   std::map<uint32_t, std::pair<uint64_t, std::shared_ptr<const index::Graph>>> graphs_;
 };
+
+// Creates the file <number>.graph with the bytes of Segment::build_graph, and syncs it. Returns its
+// size. Like store::write_segment, it never deletes the file after an error.
+Result<uint64_t> write_graph_file(Fs& fs, const std::string& folder, const store::Id16& database_id, uint64_t number,
+                                  ByteSpan graph);
 
 }  // namespace vw

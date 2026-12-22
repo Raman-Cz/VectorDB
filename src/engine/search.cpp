@@ -154,13 +154,16 @@ Result<SearchResponse> search_rows(const Snapshot& snapshot, const std::string& 
 
   SearchResponse response;
   response.seq = snapshot.seq;
-  response.stopped_early = rows.stopped || by_vector.stopped || by_text.stopped;
+  UnknownFields unknown;
+  if (request.filter) unknown = unknown_fields(view, rows, *request.filter, should_stop);
+  response.unknown_fields = std::move(unknown.names);
+  // The hits can be complete although the names are not. Then "stopped" still is the careful answer.
+  response.stopped_early = rows.stopped || by_vector.stopped || by_text.stopped || unknown.stopped;
   response.exact = !by_vector.used_graph && (!response.stopped_early || VW_PLANT("engine.stopped_answer_is_exact"));
   if (by_vector.used_graph) response.method = by_vector.used_scan ? Method::kMixed : Method::kGraph;
   response.rows_without_vector = by_vector.without_vector;
   const bool counts_complete = !rows.stopped && !by_text.stopped;
   response.expected = std::min<uint64_t>(request.k, possible_hits(view, plan, counts_complete, by_vector, by_text));
-  if (request.filter) response.unknown_fields = unknown_fields(view, rows, *request.filter, should_stop);
 
   std::vector<Found> found;
   if (plan.vector_field != nullptr && !plan.words.empty()) {

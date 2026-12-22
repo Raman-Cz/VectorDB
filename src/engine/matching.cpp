@@ -8,9 +8,9 @@ namespace {
 constexpr uint32_t kRowsPerQuestion = 1024;  // rows between two calls of should_stop
 
 // Reads row by row, because the first row with the field ends the search. For a real field that is
-// almost always one of the first rows.
-bool field_is_unknown(const CollectionView& view, const Matching& rows, const std::string& field,
-                      const std::function<bool()>& should_stop) {
+// almost always one of the first rows. Nothing after a stop.
+std::optional<bool> field_is_unknown(const CollectionView& view, const Matching& rows, const std::string& field,
+                                     const std::function<bool()>& should_stop) {
   filter::Filter has_field;
   has_field.op = filter::Op::kOr;
   has_field.children.resize(2);
@@ -25,7 +25,7 @@ bool field_is_unknown(const CollectionView& view, const Matching& rows, const st
     const std::vector<uint64_t>& words = rows.sources[i].visible.words();
     for (size_t w = 0; w < words.size(); ++w) {
       for (uint64_t bits = words[w]; bits != 0; bits &= bits - 1) {
-        if (should_stop && looked_at++ % kRowsPerQuestion == 0 && should_stop()) return false;
+        if (should_stop && looked_at++ % kRowsPerQuestion == 0 && should_stop()) return std::nullopt;
         const auto row = static_cast<uint32_t>(w * 64) + static_cast<uint32_t>(std::countr_zero(bits));
         if (filter::matches_stored(has_field, view.sources[i]->metadata(row))) return false;
       }
@@ -65,14 +65,16 @@ Result<Matching> match_rows(const CollectionView& view, uint64_t seq, const std:
   return out;
 }
 
-std::vector<std::string> unknown_fields(const CollectionView& view, const Matching& rows, const filter::Filter& filter,
-                                        const std::function<bool()>& should_stop) {
-  std::vector<std::string> unknown;
+UnknownFields unknown_fields(const CollectionView& view, const Matching& rows, const filter::Filter& filter,
+                             const std::function<bool()>& should_stop) {
+  UnknownFields out;
   for (const std::string& field : filter::fields_of(filter)) {
     if (field_named(view.schema->fields, field) != nullptr) continue;
-    if (field_is_unknown(view, rows, field, should_stop)) unknown.push_back(field);
+    const std::optional<bool> unknown = field_is_unknown(view, rows, field, should_stop);
+    if (unknown == true) out.names.push_back(field);
+    if (!unknown) out.stopped = true;
   }
-  return unknown;
+  return out;
 }
 
 Result<const store::VectorField*> vector_field_named(const store::Schema& schema, const std::string& name) {

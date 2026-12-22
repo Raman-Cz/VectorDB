@@ -27,9 +27,13 @@ Result<Matching> match_rows(const CollectionView& view, uint64_t seq, const std:
                             const std::function<bool()>& should_stop);
 
 // The field names of the filter that the schema does not declare and that no visible row has. A null
-// counts as "has". A name that was not looked for to the end, because of should_stop, is left out.
-std::vector<std::string> unknown_fields(const CollectionView& view, const Matching& rows, const filter::Filter& filter,
-                                        const std::function<bool()>& should_stop);
+// counts as "has".
+struct UnknownFields {
+  std::vector<std::string> names;
+  bool stopped = false;  // names that were not looked for to the end are left out
+};
+UnknownFields unknown_fields(const CollectionView& view, const Matching& rows, const filter::Filter& filter,
+                             const std::function<bool()>& should_stop);
 
 // The field with this name, or null.
 template <class Field>
