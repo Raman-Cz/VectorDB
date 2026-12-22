@@ -46,21 +46,20 @@ bool job_once(Machine& m) {
 
 uint64_t graphs(const Machine& m) { return m.db->stats().collections.at("docs").graphs; }
 
-// Changes the file so that it says "this graph finds none of the best rows".
-void make_untrusted(Machine& m, const std::string& name) {
-  const store::Manifest manifest = must(store::read_manifest(m.fs, "db"));
-  const uint64_t number = store::parse_name(name).number;
-  const std::string path = join_path("db", name);
+// The same graph in a new file that says "this graph finds none of the best rows".
+void write_untrusted(Fs& fs, uint64_t from, uint64_t to) {
+  const store::Id16 database = must(store::read_manifest(fs, "db")).database_id;
   Bytes graph;
   {
-    const auto file = must(store::ContainerReader::open(must(m.fs.open_read(path)), {store::FileKind::kGraph, manifest.database_id, number}));
+    const std::string path = join_path("db", store::file_name(store::FileKind::kGraph, from));
+    const auto file = must(store::ContainerReader::open(must(fs.open_read(path)), {store::FileKind::kGraph, database, from}));
     graph = must(file.read("graph"));
   }
   constexpr size_t kRecallAt = (1 + 8 + 4) + (1 + 1 + 4 + 4 + 4);  // the header of the engine, then that of the graph
   std::fill_n(graph.begin() + kRecallAt, sizeof(float), uint8_t{0});
-  REQUIRE_OK(m.fs.remove(path));
-  must(write_graph_file(m.fs, "db", manifest.database_id, number, graph));
-  REQUIRE_OK(m.fs.sync_folder("db"));
+  if (from == to) REQUIRE_OK(fs.remove(join_path("db", store::file_name(store::FileKind::kGraph, from))));
+  must(write_graph_file(fs, "db", database, to, graph));
+  REQUIRE_OK(fs.sync_folder("db"));
 }
 
 }  // namespace
@@ -111,7 +110,8 @@ TEST_CASE("a damaged, missing or untrusted graph is reported and built again") {
   SUBCASE("damaged") { REQUIRE(m.fs.flip_bit("db/" + name, 5000 * 8)); }
   SUBCASE("missing") { REQUIRE_OK(m.fs.remove("db/" + name)); }
   SUBCASE("untrusted") {
-    make_untrusted(m, name);
+    const uint64_t number = store::parse_name(name).number;
+    write_untrusted(m.fs, number, number);
     damaged = 0;
   }
   REQUIRE_OK(m.open());
@@ -222,6 +222,21 @@ TEST_CASE("the graph of a segment that a merge has replaced is discarded") {
   CHECK(std::ranges::find(names, name) == names.end());
   CHECK(bench.view()->segments.at("docs").graphs == 0);
   CHECK(bench.view()->snapshot.collections.at("docs")->totals.rows == kRows - 15);
+}
+
+TEST_CASE("a graph that fails its check again is not built a third time in the same run") {
+  Bench bench(with_graphs());
+  must(bench.commit(bench.put(many_rows(kRows))));
+  bench.flush();
+  GraphResult graph = bench.build_next_graph();
+  // The build takes the same time and gives the same poor graph each time.
+  const uint64_t number = bench.shared.take_file_number();
+  write_untrusted(bench.fs, graph.number, number);
+  graph.segment.file = must(graph.work.segment.file->with_graph(bench.fs, "db", graph.work.field, number));
+  graph.segment.entry.graphs[graph.work.field] = graph.number = number;
+  REQUIRE_OK(bench.committer().publish_job(std::move(graph)));
+  CHECK(bench.view()->segments.at("docs").untrusted_graphs == 1);
+  CHECK_FALSE(bench.committer().next_job().has_value());
 }
 
 TEST_CASE("only one of two graphs for the same segment is published") {
