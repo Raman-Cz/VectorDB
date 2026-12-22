@@ -32,6 +32,17 @@ namespace vw {
 // deleted_seq of a row that nobody deleted.
 inline constexpr uint64_t kNeverDeleted = UINT64_MAX;
 
+// The one rule for ids (docs/API.md section 8): 1 to 512 bytes, valid UTF-8, no control characters
+// (U+0000 to U+001F, U+007F to U+009F). Whoever puts a row into a memtable must use it too, because
+// a segment with another id does not open. An error is kInvalidArgument.
+Status check_id(std::string_view id);
+
+// The store keeps metric and type as plain numbers. A schema from a file or from the log must pass
+// check_kinds (else kDamaged). After that, the other two are always right.
+Status check_kinds(const store::Schema& schema);
+inline index::Metric metric_of(const store::VectorField& field) { return index::Metric{field.metric}; }
+inline filter::FieldType type_of(const store::IndexedField& field) { return filter::FieldType{field.type}; }
+
 // A row that is ready for a memtable: checked against the schema, with its words counted. The
 // caller's thread does this work, so that the committer does not have to.
 struct PreparedRow {
@@ -67,22 +78,28 @@ class RowSource {
   virtual std::string_view id(uint32_t row) const = 0;
   virtual ByteSpan metadata(uint32_t row) const = 0;  // the stored form
   virtual std::span<const float> vector(uint32_t field, uint32_t row) const = 0;  // empty: no value
+  // kDamaged also if the text is not valid UTF-8. For a segment this reads the file.
   virtual Result<std::optional<std::string>> text(uint32_t field, uint32_t row) const = 0;
+  virtual bool has_text(uint32_t field, uint32_t row) const = 0;  // never reads a file
 
   virtual bool visible(uint32_t row, uint64_t seq) const = 0;
   // `rows` bits, for the rows 0 .. rows - 1.
   virtual Bitmap visible_rows(uint64_t seq, uint32_t rows) const = 0;
-  // The version of this id that is visible at `seq`, if it is in this source.
+  // Which of the rows 0 .. rows - 1 have a value in this vector field.
+  virtual Bitmap with_vector(uint32_t field, uint32_t rows) const = 0;
+  // The version of this id that is visible at `seq`, if it is in this source. Takes the text lock.
   virtual std::optional<uint32_t> find(std::string_view id, uint64_t seq) const = 0;
 
-  // Only rows of `allowed` can be hits. Rows without this vector never are.
+  // Only rows of `allowed` can be hits. It has one bit for each row up to a row count that was seen.
+  // Rows without this vector never are hits.
   virtual Result<VectorAnswer> search_vector(const VectorQuery& query, const Bitmap& allowed) const = 0;
 
   // Null: no index for this field. Then the filter reads each row, with the same answer.
   virtual const filter::FieldIndex* field_index(uint32_t field) const = 0;
 
   // Null: no row here has a text in this field. For a memtable, hold text_lock() from before
-  // text_source() until the last use of it, and make the bitmaps under it too.
+  // text_source() until the last use of it: its row count rises between two locks. A thread must
+  // not take the lock twice.
   virtual const text::Source* text_source(uint32_t field) const = 0;
   virtual std::shared_lock<std::shared_mutex> text_lock() const = 0;  // empty for a segment
 
@@ -95,8 +112,11 @@ struct Totals {
   std::map<uint32_t, uint64_t> vectors;      // vector field -> visible rows with a value
   std::map<uint32_t, text::Totals> texts;    // text field -> visible rows with a text, and words
   // For one row that becomes visible, or stops being visible. Only fields of the schema count.
+  // Both take the text lock of the source.
   void add(const store::Schema& schema, const RowSource& source, uint32_t row);
   void remove(const store::Schema& schema, const RowSource& source, uint32_t row);
+  // For a field that was dropped from the schema.
+  void forget(uint32_t field);
   // Counts again from the rows. Recovery and tests use it.
   static Totals count(const store::Schema& schema, const std::vector<const RowSource*>& sources, uint64_t seq);
   friend bool operator==(const Totals& a, const Totals& b);  // a missing field equals zero
