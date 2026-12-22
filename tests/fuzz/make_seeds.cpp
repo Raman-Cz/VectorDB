@@ -172,6 +172,14 @@ void segment_seeds() {
   }
 }
 
+// For the targets that make their own case from the bytes. Any bytes are a legal input.
+void choice_seeds() {
+  for (const char* target : {"log"}) {
+    add(target, Bytes(200, 0));
+    for (uint32_t seed = 1; seed <= 20; ++seed) add(target, random_bytes(seed, 30 * seed));
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -185,6 +193,7 @@ int main(int argc, char** argv) {
   text_seeds();
   field_seeds();
   segment_seeds();
+  choice_seeds();
   for (const auto& [target, inputs] : seeds) {
     const std::filesystem::path folder = std::filesystem::path(argv[1]) / target;
     std::filesystem::create_directories(folder);

@@ -15,6 +15,10 @@ endfunction()
 
 vw_fuzz_target(container store)
 vw_fuzz_target(manifest store section_mutator.cpp)
+vw_fuzz_target(log wal test_library.cpp)
+# The second reader of the log. It uses the test library for its own checks only.
+target_include_directories(fuzz_log PRIVATE ${PROJECT_SOURCE_DIR}/tests)
+target_link_libraries(fuzz_log PRIVATE vw_extern)
 vw_fuzz_target(segment engine section_mutator.cpp)
 vw_fuzz_target(codes index section_mutator.cpp)
 vw_fuzz_target(graph index section_mutator.cpp)
