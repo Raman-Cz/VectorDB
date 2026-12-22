@@ -33,7 +33,7 @@ class Database:
     def __init__(self, folder: Folder, *, backup_dir: Optional[Folder] = None) -> None:
         self._handle = 0  # the number of the open database. 0: closed
         self._process = os.getpid()
-        self._closing = threading.Lock()  # protects _handle, so that two threads do not close it twice
+        self._closing = threading.RLock()  # protects _handle, so that two threads do not close it twice
         self._warned: Set[Tuple[str, str]] = set()  # (collection, unknown field): one warning for each
         self.folder: str = _complete_path(folder)
         self._has_backup_dir = backup_dir is not None

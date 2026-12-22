@@ -22,7 +22,7 @@ asyncio.to_thread(docs.search, text="...").
 PROCESSES: one process at a time can have a folder open. A second one gets vecwell.Locked. After a
 fork, for example in multiprocessing or gunicorn, open the database in the child, not before the fork.
 
-This is version 0.1 alpha: the format of the files can still change.
+This is version 0.1 alpha. Keep a copy of data that you cannot create again.
 """
 from typing import Optional
 

@@ -194,10 +194,21 @@ def test_a_purge_that_cannot_finish_does_not_wait_for_ever(db, monkeypatch):
     assert db.purge(wait=True) == 9
 
 
-def test_merge_and_check(db, docs):
-    docs.put({"id": "a"})
+def test_check(db, docs, folder):
+    docs.put({"id": "a", "text": "a text on the disk"})
+    db.flush()
     try:
         assert db.check() is None
+    except vecwell.InvalidArgument as error:
+        skip_if_not_built(error)
+    (segment,) = pathlib.Path(folder).glob("*.seg")
+    segment.write_bytes(segment.read_bytes().replace(b"a text on the disk", b"a text on the disc"))
+    with pytest.raises(vecwell.Damaged):
+        db.check()
+
+
+def test_merge(db):
+    try:
         assert db.merge() is None
     except vecwell.InvalidArgument as error:
         skip_if_not_built(error)
