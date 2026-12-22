@@ -30,15 +30,20 @@ bool equal(const Value& a, const Value& b);
 // Order between two numbers or two strings (by bytes). Anything else has no order.
 std::optional<int> compare(const Value& a, const Value& b);
 
+// Depth: the metadata object is level 1, and each list or object inside adds one level. A filter
+// is level 1, and each child adds one level.
 inline constexpr uint32_t kMaxDepth = 16;
-inline constexpr uint64_t kMaxMetadataBytes = 1U << 20;
-inline constexpr uint32_t kMaxFilterParts = 1024;
-inline constexpr uint32_t kMaxFilterValues = 10'000;
+inline constexpr uint64_t kMaxMetadataBytes = 1U << 20;  // of the stored form
+inline constexpr uint32_t kMaxFilterParts = 1024;        // filters at every level, together
+inline constexpr uint32_t kMaxFilterValues = 10'000;     // values of all parts; items of a list count too
 
 // Finite floats, valid UTF-8 keys and strings, depth and size limits.
 Status check_metadata(const Object& metadata);
 
-// Stored form of a metadata object. One object has exactly one stored form.
+// Stored form of a metadata object. One object has exactly one stored form: read_object refuses
+// every other one. An empty object has no bytes. 1 and 1.0 are equal in a filter, but they are
+// stored apart, because a user gets back what he stored.
+// The object must have passed check_metadata.
 void write_object(ByteWriter& out, const Object& object);
 Result<Object> read_object(ByteSpan bytes);
 
@@ -57,6 +62,7 @@ Status check_filter(const Filter& filter);
 std::vector<std::string> fields_of(const Filter& filter);
 
 // The plain check. It is the definition that every faster path is compared with.
+// Here and below, the filter must have passed check_filter.
 bool matches(const Filter& filter, const Object& metadata);
 // The same answer straight from stored bytes, without building the whole object.
 // `metadata` must have passed read_object once.
@@ -70,11 +76,12 @@ bool accepts(FieldType type, const Value& value);
 // Finds the rows of a sealed segment for one declared field.
 class FieldIndex {
  public:
-  // values[row] is empty if the row lacks the field.
+  // values[row] is empty if the row lacks the field. Each value must pass accepts().
   static FieldIndex build(FieldType type, const std::vector<std::optional<Value>>& values);
   void write(ByteWriter& out) const;
   static Result<FieldIndex> read(ByteSpan bytes, FieldType type, uint32_t row_count);
-  // For every op with a field. The answer equals matches() on each row.
+  // For every op with a field. The answer equals matches() on each row. The field name of the
+  // filter is not looked at.
   Bitmap find(const Filter& filter) const;
   uint64_t memory_bytes() const;
   FieldType type() const { return type_; }
@@ -82,14 +89,26 @@ class FieldIndex {
  private:
   FieldType type_ = FieldType::kString;
   uint32_t row_count_ = 0;
-  // Sorted distinct keys, and for each key its rows. The author of filter.cpp adds the rest.
-  std::vector<std::string> string_keys_;
-  std::vector<int64_t> int_keys_;
-  std::vector<double> float_keys_;
-  std::vector<uint32_t> starts_;  // rows of key i are rows_[starts_[i] .. starts_[i + 1])
-  std::vector<uint32_t> rows_;
-  Bitmap present_;                // the field exists and is not null
-  Bitmap null_;                   // the field exists and is null
+  template <class Key>
+  struct Table {
+    std::vector<Key> keys;                // sorted, without copies
+    std::vector<uint32_t> starts = {0};   // rows of key i are rows[starts[i] .. starts[i + 1])
+    std::vector<uint32_t> rows;
+  };
+  template <class Key, class Entry>
+  static void fill(Table<Key>& table, std::vector<Entry>& entries);
+  template <class Key>
+  Status read_table(ByteReader& in, Table<Key>& table);
+  Status add_present(uint32_t row);
+  template <class Key, class Wanted>
+  static void add_rows(const Table<Key>& table, Op op, const Wanted& wanted, Bitmap& out);
+  void add_matches(Op op, const Value& wanted, Bitmap& out) const;
+
+  Table<std::string> strings_;  // kString
+  Table<int64_t> ints_;         // kInt; kBool as 0 and 1; kFloat for integers that no float equals
+  Table<double> floats_;        // kFloat
+  Bitmap present_;              // the field exists and is not null
+  Bitmap null_;                 // the field exists and is null
 };
 
 // Rows of a segment that pass the filter. Declared fields use `indexes`; for the rest,
