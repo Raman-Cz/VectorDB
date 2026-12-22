@@ -13,6 +13,7 @@
 
 #include "base/bitmap.h"
 #include "base/bytes.h"
+#include "base/checksum.h"
 #include "base/status.h"
 
 namespace vw::text {
@@ -49,15 +50,25 @@ struct Posting {
 class Source {
  public:
   virtual ~Source() = default;
-  // Calls `visit` for each row with this word, in row order. Reads nothing else.
+  // Calls `visit` for each row with this word, in row order. Reads nothing else. Every row is below
+  // row_count().
   virtual void visit(std::string_view word, const std::function<void(const Posting&)>& visit) const = 0;
   virtual uint32_t length_of(uint32_t row) const = 0;  // 0 if the row has no text
   virtual uint32_t row_count() const = 0;
 };
 
+// Spreads words over a hash table. If the key is secret, nobody can choose words that all land in
+// one place and make every write slow.
+struct WordHash {
+  using is_transparent = void;  // a string_view finds a string
+  HashKey key{};
+  size_t operator()(std::string_view word) const { return siphash(as_bytes(word), key); }
+};
+
 // Grows by one row at a time, in row order. The caller provides the locking.
 class GrowingText final : public Source {
  public:
+  explicit GrowingText(const HashKey& key = {}) : lists_(0, WordHash{key}) {}
   void add_row(const Counted& text);  // an empty Counted for a row without text
   void visit(std::string_view word, const std::function<void(const Posting&)>& visit) const override;
   uint32_t length_of(uint32_t row) const override;
@@ -65,7 +76,7 @@ class GrowingText final : public Source {
   uint64_t memory_bytes() const;
 
  private:
-  std::unordered_map<std::string, std::vector<Posting>> lists_;
+  std::unordered_map<std::string, std::vector<Posting>, WordHash, std::equal_to<>> lists_;
   std::vector<uint32_t> lengths_;
   uint64_t bytes_ = 0;
 };
@@ -73,8 +84,8 @@ class GrowingText final : public Source {
 // Sealed form for a segment.
 class SealedText final : public Source {
  public:
-  // rows[i] is the text of row i.
-  static SealedText build(const std::vector<Counted>& rows);
+  // rows[i] is the text of row i, as count_words returned it.
+  static SealedText build(const std::vector<Counted>& rows, const HashKey& key = {});
   void write(ByteWriter& out) const;
   static Result<SealedText> read(ByteSpan bytes, uint32_t row_count);
   void visit(std::string_view word, const std::function<void(const Posting&)>& visit) const override;
@@ -102,12 +113,12 @@ struct Totals {
   uint64_t words = 0;
 };
 
-// Both bitmaps have the same size. It may be below row_count(): rows that a memtable received
-// after the snapshot are ignored.
+// Both bitmaps have exactly source->row_count() bits. A memtable can hold rows that are newer than
+// the snapshot: their bits are 0. So the caller makes the bitmaps under the same lock as the search.
 struct Part {
   const Source* source;
   Bitmap visible;  // rows of the snapshot; they decide the word statistics
-  Bitmap allowed;  // visible rows that also pass the filter; only they are returned
+  Bitmap allowed;  // rows that pass the filter; a row that is not visible is never returned
 };
 
 struct Hit {
@@ -125,8 +136,10 @@ struct TextResult {
 // BM25 with k1 = 1.2 and b = 0.75 over one text field. Repeated query words count once.
 // idf = ln(1 + (N - n + 0.5) / (n + 0.5)). `tie_before` orders equal scores.
 // `totals` must describe the visible rows of `parts`. `should_stop` is asked before each list.
-TextResult search(const std::vector<Part>& parts, const Totals& totals, const std::vector<std::string>& query_words,
-                  uint32_t k, const std::function<bool(const Hit&, const Hit&)>& tie_before,
-                  const std::function<bool()>& should_stop);
+// kInvalidArgument: a part has no source, or a bitmap has another size than its source.
+Result<TextResult> search(const std::vector<Part>& parts, const Totals& totals,
+                          const std::vector<std::string>& query_words, uint32_t k,
+                          const std::function<bool(const Hit&, const Hit&)>& tie_before,
+                          const std::function<bool()>& should_stop);
 
 }  // namespace vw::text
