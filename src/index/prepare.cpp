@@ -28,13 +28,16 @@ Result<std::vector<float>> prepare_vector(std::span<const float> input, uint32_t
   for (size_t i = 0; i < input.size(); ++i) {
     if (!std::isfinite(input[i])) return invalid("number " + std::to_string(i) + " of the vector is not finite");
   }
-  const double length = std::sqrt(sum_of_squares(input.data(), input.size()));
+  const double squares = sum_of_squares(input.data(), input.size());
+  const double length = std::sqrt(squares);
   std::vector<float> result(input.begin(), input.end());
   if (metric != Metric::kCosine) {
     if (length > kMaxLength) return invalid("the vector is longer than 1e18");
     return result;
   }
   if (length == 0) return invalid("a vector of length zero has no direction, so cosine cannot compare it");
+  // A stored vector that comes back, for example in a salvage, stays the same to the last bit.
+  if (std::abs(squares - 1) <= kUnitTolerance && !VW_PLANT("index.unit_vector_changed")) return result;
   for (float& number : result) number = static_cast<float>(static_cast<double>(number) / length);
   return result;
 }

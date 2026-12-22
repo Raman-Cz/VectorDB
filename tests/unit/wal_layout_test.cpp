@@ -50,6 +50,9 @@ TEST_CASE("the format table has the positions that the test helper writes") {
   CHECK(header[40] == 0x22);
   CHECK(header[48] == 0x44);
   CHECK(header[56] == 0x66);
+  CHECK(header[64] == 200);  // secret
+  CHECK(header[79] == 185);
+  CHECK(header[80] == 0);
   const Bytes group = raw_group({12, 4096}, {0x0A0B, 0x1C1D, 0x2E2F, 0x3031, 0x4243, 0x5455}, bytes_of("xyz"));
   CHECK(group.size() == 67);
   CHECK(as_text(ByteSpan(group).first(4)) == "vwlg");

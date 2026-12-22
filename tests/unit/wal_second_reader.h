@@ -92,6 +92,7 @@ inline Bytes file_header(const wal::Identity& id, uint64_t number, uint64_t epoc
   poke<uint64_t>(b, 40, number);
   poke<uint64_t>(b, 48, epoch);
   poke<uint64_t>(b, 56, first);
+  std::memcpy(b.data() + 64, id.secret.data(), 16);
   poke<uint32_t>(b, 4092, plain_crc(b.data(), 4092));
   return b;
 }
@@ -159,7 +160,8 @@ inline Header parse_header(const Bytes& f, const wal::Identity& id, uint64_t num
   if (plain_crc(f.data(), 4092) != peek<uint32_t>(f, 4092)) return r;
   r.epoch = peek<uint64_t>(f, 48);
   r.first = peek<uint64_t>(f, 56);
-  const bool own = std::memcmp(f.data() + 24, id.database_id.data(), 16) == 0 && peek<uint64_t>(f, 40) == number;
+  const bool own = std::memcmp(f.data() + 24, id.database_id.data(), 16) == 0 &&
+                   std::memcmp(f.data() + 64, id.secret.data(), 16) == 0 && peek<uint64_t>(f, 40) == number;
   r.unreadable = peek<uint32_t>(f, 8) != 1 || peek<uint32_t>(f, 12) != 0 || (own && (r.first == 0 || r.first == UINT64_MAX));
   r.valid = own && !r.unreadable;
   return r;

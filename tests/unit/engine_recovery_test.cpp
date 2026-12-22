@@ -50,6 +50,7 @@ TEST_CASE("the report of an open says what was replayed") {
   DocsMachine m;
   fill(m);
   const std::string before = contents(*m.db);
+  const uint64_t first_epoch = m.db->stats().epoch;
   m.power_cut();
   REQUIRE_OK(m.open());
   CHECK(contents(*m.db) == before);
@@ -57,11 +58,11 @@ TEST_CASE("the report of an open says what was replayed") {
   CHECK(stats.recovery.replayed_requests == 3);
   CHECK(stats.recovery.dropped_file.empty());
   CHECK(stats.recovery.removed_orphans == 0);
-  CHECK(stats.epoch == 2);
+  CHECK(stats.epoch > first_epoch);
   REQUIRE_OK(m.db->close());
   REQUIRE_OK(m.open());
   CHECK(m.db->stats().recovery.replayed_requests == 0);
-  CHECK(m.db->stats().epoch == 3);
+  CHECK(m.db->stats().epoch > stats.epoch);
 }
 
 TEST_CASE("a torn end of the log is dropped and reported") {
@@ -371,4 +372,30 @@ TEST_CASE("a request from the log that cannot fit the state is damage") {
   CHECK(code_of(SetSchema{schema}) == Code::kOk);
   schema.name = "docs";  // the name of another collection
   CHECK(code_of(SetSchema{schema}) == Code::kDamaged);
+}
+
+TEST_CASE("a backup and its original get different epochs, and every epoch rises") {
+  // Both start with the same files, as after a copy of the folder. Only the random numbers differ.
+  std::map<uint64_t, int> met;
+  for (const size_t skipped : {size_t{1000}, size_t{2000}}) {
+    Machine m;
+    REQUIRE_OK(m.open());
+    uint64_t last = m.db->stats().epoch;
+    Bytes others(skipped);
+    m.random.fill(others);
+    for (int i = 0; i < 40; ++i) {
+      if (i % 4 == 3) {  // two opens end early, after they have written a new epoch
+        m.fs.crash_at(m.fs.operations() + 12);
+        CHECK_FALSE(m.open().ok());
+        m.power_cut();
+      }
+      REQUIRE_OK(m.open());
+      const uint64_t epoch = m.db->stats().epoch;
+      CHECK(epoch > last);
+      if (i % 4 != 3) CHECK(epoch - last <= 1'048'576);
+      last = epoch;
+      ++met[epoch];
+    }
+  }
+  CHECK(met.size() == 80);
 }

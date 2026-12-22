@@ -1,6 +1,7 @@
 #include "engine/state.h"
 
 #include <algorithm>
+#include <iterator>
 #include <utility>
 
 #include "base/check.h"
@@ -19,12 +20,13 @@ void note_mark(uint64_t& oldest_mark_ms, uint64_t time_ms) {
 // A source that keeps its share of the budget as long as somebody uses it.
 std::shared_ptr<const RowSource> source_of(const std::shared_ptr<Table>& table) { return {table, &table->rows}; }
 std::shared_ptr<const RowSource> source_of(const LiveSegment& segment) {
-  struct Both {
+  struct Parts {
     std::shared_ptr<Segment> file;
     std::shared_ptr<const Share> memory;
+    std::shared_ptr<const Share> graph_memory;
   };
-  const auto both = std::make_shared<const Both>(segment.file, segment.memory);
-  return {both, both->file.get()};
+  const auto parts = std::make_shared<const Parts>(segment.file, segment.memory, segment.graph_memory);
+  return {parts, parts->file.get()};
 }
 
 }  // namespace
@@ -289,6 +291,40 @@ void State::copy_new_marks(FlushResult& flush) {
   }
 }
 
+void State::copy_new_marks(RewriteResult& rewrite) {
+  if (!rewrite.segment.has_value() || VW_PLANT("engine.merge_loses_new_marks")) return;
+  LiveSegment& to = *rewrite.segment;
+  uint32_t next = 0;
+  for (size_t i = 0; i < rewrite.rows.size(); ++i) {
+    const Segment& from = *rewrite.work.sources[i].file;
+    for (const uint32_t row : rewrite.rows[i]) {
+      const uint32_t at = next++;
+      const uint64_t deleted = from.deleted_seq(row);
+      if (deleted == kNeverDeleted || to.file->deleted_seq(at) != kNeverDeleted) continue;
+      to.file->mark(at, deleted);
+      // The old segment knows only its oldest mark, which can be a row that is gone now.
+      note_mark(to.entry.oldest_mark_ms, rewrite.work.started_ms);
+    }
+  }
+}
+
+void State::bring_mark_times_back(uint64_t now_ms) {
+  for (auto& [number, collection] : collections_) {
+    for (LiveSegment& segment : collection.segments) {
+      if (segment.entry.oldest_mark_ms > now_ms) segment.entry.oldest_mark_ms = std::max<uint64_t>(now_ms, 1);
+    }
+  }
+}
+
+std::pair<const Collection*, size_t> State::find_segment(uint64_t number) const {
+  for (const auto& [name, collection] : collections_) {
+    for (size_t i = 0; i < collection.segments.size(); ++i) {
+      if (collection.segments[i].entry.number == number) return {&collection, i};
+    }
+  }
+  return {nullptr, 0};
+}
+
 store::SegmentEntry State::entry_with_marks(const LiveSegment& segment) {
   store::SegmentEntry entry = segment.entry;
   entry.marks = segment.file->marked_rows();
@@ -305,7 +341,7 @@ std::vector<store::SegmentEntry> State::entries(uint64_t flushed_seq) const {
   return out;
 }
 
-std::vector<std::string> State::install(FlushResult flush) {
+std::vector<LiveSegment> State::install(FlushResult flush) {
   for (const auto& [number, table] : flush.sealed->tables) {
     // It still exists: only the flush behind its drop forgets a collection, and flushes keep their order.
     Collection& collection = at(number);
@@ -313,20 +349,35 @@ std::vector<std::string> State::install(FlushResult flush) {
     if (collection.dropped_at == 0) changed_[number] = collection.schema->name;
   }
   for (FlushPart& part : flush.parts) at(part.collection).segments.push_back(std::move(part.segment));
-  std::vector<std::string> unused;
+  std::vector<LiveSegment> gone;
   for (auto it = collections_.begin(); it != collections_.end();) {
-    const Collection& collection = it->second;
+    Collection& collection = it->second;
     if (collection.dropped_at == 0 || collection.dropped_at > flush.sealed->seq) {
       ++it;
       continue;
     }
-    for (const LiveSegment& segment : collection.segments) {
-      unused.push_back(store::file_name(store::FileKind::kSegment, segment.entry.number));
-      for (const auto& [field, number] : segment.entry.graphs) unused.push_back(store::file_name(store::FileKind::kGraph, number));
-    }
+    std::ranges::move(collection.segments, std::back_inserter(gone));
     it = collections_.erase(it);
   }
-  return unused;
+  return gone;
+}
+
+std::vector<LiveSegment> State::install(RewriteResult rewrite) {
+  Collection& collection = at(rewrite.work.schema->collection);
+  for (const LiveSegment& source : rewrite.work.sources) {
+    std::erase_if(collection.segments, [&](const LiveSegment& s) { return s.entry.number == source.entry.number; });
+  }
+  if (rewrite.segment.has_value()) collection.segments.push_back(*std::move(rewrite.segment));
+  if (collection.dropped_at == 0) changed_[collection.schema->collection] = collection.schema->name;
+  return std::move(rewrite.work.sources);
+}
+
+void State::install(GraphResult graph) {
+  Collection& collection = at(graph.segment.entry.collection);
+  LiveSegment& place = *std::ranges::find(collection.segments, graph.segment.entry.number, [](const LiveSegment& s) { return s.entry.number; });
+  graph.segment.entry.oldest_mark_ms = place.entry.oldest_mark_ms;  // marks can have come during the build
+  place = std::move(graph.segment);
+  if (collection.dropped_at == 0) changed_[collection.schema->collection] = collection.schema->name;
 }
 
 std::shared_ptr<const Published> State::publish() {

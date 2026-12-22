@@ -11,6 +11,12 @@
 // | words.<f>     | one bit for each row, lowest bit first: 1 = the row has a text. Then a            |
 // |               | text::SealedText. Present if the segment has a column for text field f            |
 // | index.<f>     | filter::FieldIndex of each indexed field of the list                              |
+// | origin        | version (1), newest seq (8), and the schema when the segment was made, in the     |
+// |               | form of store::write_schema. No row was written by a request after `newest seq`   |
+//
+// The manifest is the truth about schemas. `origin` repeats it, so that salvage can give the rows
+// their names when the manifest is lost. If two segments then hold the same id, the segment with the
+// higher newest seq has the newer version: the other one was built before that version was written.
 //
 // The bits in words.<f> repeat what the text column knows, because the totals of a keyword search
 // need them, and a reader must not open a text for that.
@@ -25,10 +31,12 @@
 #include "base/bitmap.h"
 #include "base/bytes.h"
 #include "base/status.h"
+#include "store/schema.h"
 
 namespace vw::sections {
 
 inline const std::string kFields = "fields";
+inline const std::string kOrigin = "origin";
 inline std::string codes(uint32_t field) { return "codes." + std::to_string(field); }
 inline std::string words(uint32_t field) { return "words." + std::to_string(field); }
 inline std::string index(uint32_t field) { return "index." + std::to_string(field); }
@@ -59,10 +67,39 @@ struct FieldList {
     if (!in.at_end()) return damaged("the field list has a wrong length");
     return fields;
   }
+  static FieldList of(const store::Schema& schema) {
+    FieldList fields;
+    for (const store::VectorField& field : schema.vectors) fields.vectors.push_back(field.id);
+    for (const store::TextField& field : schema.texts) fields.texts.push_back(field.id);
+    for (const store::IndexedField& field : schema.fields) fields.indexed.push_back(field.id);
+    for (auto* list : {&fields.vectors, &fields.texts, &fields.indexed}) std::sort(list->begin(), list->end());
+    return fields;
+  }
+  friend bool operator==(const FieldList&, const FieldList&) = default;
 };
 inline bool contains(const std::vector<uint32_t>& rising, uint32_t field) {
   return std::binary_search(rising.begin(), rising.end(), field);
 }
+
+struct Origin {
+  store::Schema schema;
+  uint64_t newest_seq = 0;
+
+  void write(ByteWriter& out) const {
+    out.put(uint8_t{1});
+    out.put(newest_seq);
+    store::write_schema(out, schema);
+  }
+  static Result<Origin> read(ByteSpan bytes) {
+    ByteReader in(bytes);
+    Origin origin;
+    if (in.get<uint8_t>() != 1) return damaged("the origin has an unknown version");
+    origin.newest_seq = in.get<uint64_t>();
+    VW_ASSIGN(origin.schema, store::read_schema(in));
+    if (!in.at_end()) return damaged("the origin has a wrong length");
+    return origin;
+  }
+};
 
 inline void write_bits(ByteWriter& out, const Bitmap& rows) {
   Bytes bits((uint64_t{rows.size()} + 7) / 8, 0);

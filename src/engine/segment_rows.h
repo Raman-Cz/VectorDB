@@ -31,6 +31,7 @@ struct Segment::Rows {
   uint64_t number = 0;
   HashKey key{};
   sections::FieldList fields;  // all fields of the schema when the file was made
+  uint64_t newest_seq = 0;     // no row was written by a later request
   // Only fields that the schema still knows, by field number.
   std::map<uint32_t, SegmentVectors> vectors;
   std::map<uint32_t, SegmentWords> texts;

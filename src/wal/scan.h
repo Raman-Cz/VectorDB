@@ -15,8 +15,9 @@
 namespace vw::wal {
 
 struct FoundGroup {
-  uint64_t at = 0;  // position in the file
+  uint64_t at = 0;     // position in the file
   GroupHeader header;
+  uint64_t bytes = 0;  // header and payload, without the zeros behind them
 };
 
 // Reads the file from `from`, a multiple of the block size, to `size`. Calls `found` for each group

@@ -2,10 +2,15 @@
 // without threads.
 #pragma once
 
+#include <algorithm>
+#include <atomic>
 #include <deque>
 #include <future>
 #include <list>
 
+#include "engine/flush.h"
+#include "engine/graph_job.h"
+#include "engine/merge.h"
 #include "engine/recovery.h"
 #include "engine_test_machine.h"
 
@@ -47,6 +52,37 @@ class Bench {
     commit_all();
     return answer.get();
   }
+  // --- One step of the background work each. ---
+  void seal() { REQUIRE_OK(committer().seal_memtable()); }
+  void flush() {
+    if (committer().oldest_sealed() == nullptr) seal();
+    FlushResult built = must(build_flush(shared, committer().oldest_sealed()));
+    REQUIRE_OK(committer().publish_flush(built));
+  }
+  Rewrite next_rewrite() {
+    auto work = committer().next_job();
+    REQUIRE(work.has_value());
+    REQUIRE(std::holds_alternative<Rewrite>(*work));
+    return std::get<Rewrite>(*std::move(work));
+  }
+  RewriteResult build_next_job() { return must(build_rewrite(shared, next_rewrite())); }
+  GraphResult build_next_graph() {
+    auto work = committer().next_job();
+    REQUIRE(work.has_value());
+    REQUIRE(std::holds_alternative<GraphBuild>(*work));
+    return must(build_graph(shared, std::get<GraphBuild>(*std::move(work)), std::atomic<bool>(false)));
+  }
+  bool in_folder(uint64_t segment) {
+    const std::vector<std::string> names = must(fs.list("db"));
+    return std::ranges::find(names, store::file_name(store::FileKind::kSegment, segment)) != names.end();
+  }
+  // The file numbers of the segments, as the manifest names them.
+  std::vector<uint64_t> segments() {
+    std::vector<uint64_t> out;
+    for (const auto& entry : must(store::read_manifest(fs, "db")).segments) out.push_back(entry.number);
+    return out;
+  }
+
   int number_of(const std::string& id) {
     const GetResult got = must(get_rows(view()->snapshot, "docs", {id}, kAll));
     return got.rows.empty() ? -1 : static_cast<int>(std::get<int64_t>(got.rows[0].metadata.at("n").data));

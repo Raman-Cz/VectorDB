@@ -305,6 +305,8 @@ Result<std::optional<std::string>> Memtable::text(uint32_t field, uint32_t row) 
 
 bool Memtable::has_text(uint32_t field, uint32_t row) const { return data_->text_of(field, row) != nullptr; }
 
+uint64_t Memtable::written_seq(uint32_t row) const { return data_->lives.at(row)->seq; }
+
 bool Memtable::visible(uint32_t row, uint64_t seq) const { return data_->visible(*data_->lives.at(row), seq); }
 
 Bitmap Memtable::visible_rows(uint64_t seq, uint32_t rows) const {
