@@ -167,6 +167,7 @@ TEST_CASE("groups after a failed write are never confirmed, because the next ope
 }
 
 TEST_CASE("random work with crashes, faults and unfinished opens never loses a confirmed group") {
+  hooks::reset_probes();
   const uint64_t base = seed_or(1);
   std::map<std::string, int> seen;
   for (uint64_t seed = base; seed < base + seeds(1500); ++seed) {
@@ -208,9 +209,11 @@ TEST_CASE("random work with crashes, faults and unfinished opens never loses a c
     CAPTURE(event);
     CHECK(seen[event] > 20);
   }
+  check_paths_ran({"wal.torn_end", "wal.wrong_header_ignored"});
 }
 
 TEST_CASE("a file number that a power cut set free is used again, and an old header under it does no harm") {
+  hooks::reset_probes();
   const uint64_t base = seed_or(1);
   std::map<std::string, int> seen;
   for (uint64_t seed = base; seed < base + seeds(3000); ++seed) {
@@ -255,4 +258,5 @@ TEST_CASE("a file number that a power cut set free is used again, and an old hea
     CHECK(seen[event] > 2);
     MESSAGE(event << ": " << seen[event]);
   }
+  check_paths_ran({"wal.old_header_with_the_same_number"});
 }

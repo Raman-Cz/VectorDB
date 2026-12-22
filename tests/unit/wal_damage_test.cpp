@@ -243,6 +243,7 @@ std::string damage(LogEngine& engine) {
 }  // namespace
 
 TEST_CASE("random damage gives a refusal exactly when something proves that a lost group was safe") {
+  hooks::reset_probes();
   const uint64_t base = seed_or(1);
   std::map<std::string, int> seen;
   for (uint64_t seed = base; seed < base + seeds(4000); ++seed) {
@@ -273,7 +274,7 @@ TEST_CASE("random damage gives a refusal exactly when something proves that a lo
     if (!expected.reasons.empty()) continue;
     ++seen[read.headers.size() == before.headers.size() ? "harmless" : "shorter"];
   }
-  for (const char* event :
+  for (const std::string event :
        {"damage: bit", "damage: zeros", "damage: garbage", "damage: missing file", "damage: cut", "harmless", "shorter",
         "refused: the header of the oldest live log", "refused: the oldest live log", "refused: It was complete once",
         "refused: the manifest says", "refused: says that every group before", "refused: was written when every group up to"}) {
@@ -281,6 +282,7 @@ TEST_CASE("random damage gives a refusal exactly when something proves that a lo
     CAPTURE(seen[event]);
     CHECK(seen[event] > 5);
   }
+  check_paths_ran({"wal.torn_end", "wal.wrong_header_ignored", "wal.refused_by_manifest", "wal.refused_by_header", "wal.refused_by_group"});
 }
 
 TEST_CASE("a block at a wrong place is damage there, and never counts as a group") {

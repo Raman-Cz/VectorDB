@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "base/checksum.h"
+#include "base/plant.h"
 #include "fs/sim_fs.h"
 #include "test_util.h"
 #include "wal/wal.h"
@@ -184,6 +185,14 @@ inline Read read_folder(Fs& fs, uint64_t oldest, uint64_t first_group, uint64_t 
   return read;
 }
 
+// Passes the result on if the log was read to its end.
+inline Read nothing_dropped(const Read& read) {
+  REQUIRE_OK(read.status);
+  CHECK(read.report.dropped_file.empty());
+  CHECK(read.report.dropped_bytes == 0);
+  return read;
+}
+
 // A simulated disk with the folder "db".
 class Disk {
  public:
@@ -211,5 +220,16 @@ inline Read read_images(const std::vector<Image>& images, uint64_t first_group =
 }
 
 using Numbers = std::vector<uint64_t>;
+
+// The rare paths in src/wal count how often they ran. A random test that never reached them proves
+// nothing about them. Call hooks::reset_probes() at the start of the test.
+inline void check_paths_ran([[maybe_unused]] const std::vector<std::string>& probes) {
+#if defined(VW_TEST_HOOKS)
+  for (const std::string& probe : probes) {
+    CAPTURE(probe);
+    CHECK(hooks::probe_count(probe) > 5);
+  }
+#endif
+}
 
 }  // namespace vw::test
