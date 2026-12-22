@@ -157,8 +157,8 @@ class PosixLock final : public FolderLock {
   ~PosixLock() override {
     LockTable& table = LockTable::instance();
     std::lock_guard guard(table.mutex);
-    // Close first. If the entry went first, another thread could take the lock, and this close
-    // would then drop it.
+    // Both steps stay under the mutex, so no other thread sees the state between them. A close after
+    // that would be a mistake: another thread may have taken the lock, and the close would drop it.
     fd_.reset();
     table.held.erase(key_);
   }

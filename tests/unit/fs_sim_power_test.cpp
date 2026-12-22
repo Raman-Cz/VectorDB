@@ -145,6 +145,31 @@ TEST_CASE("a write that the crash hits leaves none, a part or all of its bytes")
   CHECK(seen.at("all") > 50);
 }
 
+TEST_CASE("a sync that the crash hits promises nothing") {
+  const auto content = outcomes(300, [](SimFs& fs) {
+    auto file = new_file(fs, "db/a", block(1));
+    REQUIRE_OK(file->sync(SyncKind::kData));
+    REQUIRE_OK(fs.sync_folder("db"));
+    REQUIRE_OK(file->write_at(0, block(2)));
+    fs.crash_at(fs.operations() + 1);
+    CHECK_CODE(file->sync(SyncKind::kData), Code::kIoError);
+    fs.power_cut();
+    const Bytes after = *fs.content("db/a");
+    return after == block(1) ? "old" : after == block(2) ? "new" : "damaged";
+  });
+  CHECK_SEEN(content, 30, "old", "new", "damaged");
+  const auto names = outcomes(300, [](SimFs& fs) {
+    new_file(fs, "db/1");
+    new_file(fs, "db/2");
+    fs.crash_at(fs.operations() + 1);
+    CHECK_CODE(fs.sync_folder("db"), Code::kIoError);
+    fs.power_cut();
+    const size_t left = must(fs.list("db")).size();
+    return left == 0 ? "none" : left == 1 ? "one" : "both";
+  });
+  CHECK_SEEN(names, 40, "none", "one", "both");
+}
+
 TEST_CASE("a change of a name that the crash hits happened or not") {
   const std::map<std::string, std::function<Status(SimFs&)>> calls = {
       {"create", [](SimFs& fs) { return fs.create("db/new").status(); }},
