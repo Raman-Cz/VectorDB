@@ -284,10 +284,15 @@ Status ContainerWriter::finish() {
 
 Result<ContainerReader> ContainerReader::open(std::unique_ptr<File> file, const FileIdentity& expected) {
   ContainerReader reader;
-  VW_TRY(load(*file, expected, reader).with_context(file_name(expected.kind, expected.number)));
-  reader.file_ = std::move(file);
   reader.identity_ = expected;
+  VW_TRY(reader.with_name(load(*file, expected, reader)));
+  reader.file_ = std::move(file);
   return reader;
+}
+
+// Puts the name of the file in front of an error message.
+Status ContainerReader::with_name(const Status& status) const {
+  return status.ok() ? status : status.with_context(file_name(identity_.kind, identity_.number));
 }
 
 Status ContainerReader::load(File& file, const FileIdentity& expected, ContainerReader& into) {
@@ -358,9 +363,7 @@ Status ContainerReader::parse_footer(ByteSpan footer, uint64_t footer_at) {
 
 Result<const ContainerReader::Section*> ContainerReader::find(const std::string& name) const {
   const auto it = std::ranges::find(sections_, name, &Section::name);
-  if (it == sections_.end()) {
-    return damaged(file_name(identity_.kind, identity_.number) + ": the section " + name + " is missing");
-  }
+  if (it == sections_.end()) return with_name(damaged("the section " + name + " is missing"));
   return &*it;
 }
 
@@ -382,12 +385,11 @@ uint64_t ContainerReader::chunk_length(uint64_t index) const { return std::min(k
 // Reads one whole chunk. out.size() is its length.
 Status ContainerReader::read_chunk(uint64_t index, std::span<uint8_t> out) const {
   const uint64_t at = kHeaderSize + index * kChunkSize;
-  const std::string name = file_name(identity_.kind, identity_.number);
   const Status status = read_exact(*file_, at, out);
-  if (!status.ok()) return VW_PLANT("store.read_error_called_damage") ? damaged("cannot read") : status.with_context(name);
+  if (!status.ok()) return VW_PLANT("store.read_error_called_damage") ? damaged("cannot read") : with_name(status);
   if (crc32c(out) != chunk_checksums_[index] && !VW_PLANT("store.chunk_not_checked")) {
-    return damaged(name + ": the bytes " + std::to_string(at) + " to " + std::to_string(at + out.size() - 1) +
-                   " fail their checksum");
+    return with_name(damaged("the bytes " + std::to_string(at) + " to " + std::to_string(at + out.size() - 1) +
+                             " fail their checksum"));
   }
   return {};
 }
@@ -440,9 +442,9 @@ Result<Bytes> ContainerReader::read_part(const std::string& name, uint64_t offse
 
 Status ContainerReader::check_all() const {
   ContainerReader now;
-  VW_TRY(load(*file_, identity_, now).with_context(file_name(identity_.kind, identity_.number)));
+  VW_TRY(with_name(load(*file_, identity_, now)));
   if (now.sections_ != sections_ || now.chunk_checksums_ != chunk_checksums_ || now.body_size_ != body_size_) {
-    return damaged(file_name(identity_.kind, identity_.number) + ": the file changed after it was opened");
+    return with_name(damaged("the file changed after it was opened"));
   }
   Bytes chunk;
   for (uint64_t index = 0; index < chunk_checksums_.size(); ++index) {

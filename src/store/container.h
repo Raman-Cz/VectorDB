@@ -109,6 +109,7 @@ class ContainerReader {
   // Reads and checks header, tail and footer of `file` into `into`.
   static Status load(File& file, const FileIdentity& expected, ContainerReader& into);
   Status parse_footer(ByteSpan footer, uint64_t footer_at);
+  Status with_name(const Status& status) const;
   Result<const Section*> find(const std::string& name) const;
   Status read_checked(uint64_t offset, std::span<uint8_t> out) const;
   Status read_chunk(uint64_t index, std::span<uint8_t> out) const;
