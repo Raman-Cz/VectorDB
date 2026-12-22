@@ -61,27 +61,18 @@
 #include "base/check.h"
 #include "base/checksum.h"
 #include "base/plant.h"
+#include "store/container_format.h"
 
 namespace vw::store {
 namespace {
 
 constexpr std::string_view kHeaderMagic = "vecwellF";
-constexpr std::string_view kTailMagic = "vecwellE";
-constexpr uint64_t kHeaderSize = 4096;
 constexpr uint64_t kChecksumAt = kHeaderSize - 4;
 constexpr uint64_t kUsedHeader = 52;
-constexpr uint64_t kDatabaseIdAt = 24;
-constexpr uint64_t kTailSize = 28;
-constexpr uint64_t kAlignment = 64;
 constexpr uint64_t kSectionEntry = 4 + 8 + 8;  // and the name
-constexpr uint64_t kMaxSectionList = 4 + kMaxSections * (kSectionEntry + kMaxSectionName);
-
-uint64_t max_file_size(FileKind kind) { return kind == FileKind::kManifest ? kMaxManifestSize : kMaxFileSize; }
 
 // The next multiple of 64. Callers pass positions inside a file, far below the overflow.
 uint64_t aligned(uint64_t at) { return (at + kAlignment - 1) / kAlignment * kAlignment; }
-
-uint64_t chunk_count(uint64_t body_size) { return body_size / kChunkSize + (body_size % kChunkSize != 0 ? 1 : 0); }
 
 uint32_t header_checksum(ByteSpan header) {
   return crc32c(header.first(VW_PLANT("store.padding_not_covered") ? kUsedHeader : kChecksumAt));
@@ -118,6 +109,13 @@ Status check_identity(uint32_t kind, ByteSpan database_id, uint64_t number, cons
   return {};
 }
 
+}  // namespace
+
+bool header_is_whole(ByteSpan header) {
+  ByteReader end(header.last(sizeof(uint32_t)));
+  return as_text(header.first(kHeaderMagic.size())) == kHeaderMagic && header_checksum(header) == end.get<uint32_t>();
+}
+
 Status check_header(ByteSpan header, const FileIdentity& expected) {
   ByteReader in(header);
   if (as_text(in.get_bytes(kHeaderMagic.size())) != kHeaderMagic) {
@@ -146,8 +144,6 @@ Status check_header(ByteSpan header, const FileIdentity& expected) {
   }
   return check_identity(kind, database_id, number, expected);
 }
-
-}  // namespace
 
 std::string file_name(FileKind kind, uint64_t number) {
   if (kind == FileKind::kManifest) return "MANIFEST";
