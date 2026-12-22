@@ -118,13 +118,13 @@ TEST_CASE("a graph that was cut or extended is refused") {
   for (size_t size = 0; size < s.bytes.size(); ++size) {
     // A copy of exactly this size, so that the memory checker sees every read behind the end.
     const Bytes cut(s.bytes.begin(), s.bytes.begin() + static_cast<long>(size));
-    CHECK_CODE(Graph::read(cut, 120).status(), Code::kDamaged);
+    check_refused(Graph::read(cut, 120).status(), Code::kDamaged, size < s.ground_at ? "too short" : "wrong size");
   }
   Bytes longer = s.bytes;
   longer.push_back(0);
-  CHECK_CODE(Graph::read(longer, 120).status(), Code::kDamaged);
-  CHECK_CODE(Graph::read(s.bytes, 119).status(), Code::kDamaged);
-  CHECK_CODE(Graph::read(s.bytes, 121).status(), Code::kDamaged);
+  check_refused(Graph::read(longer, 120).status(), Code::kDamaged, "wrong size");
+  check_refused(Graph::read(s.bytes, 119).status(), Code::kDamaged, "row count does not match");
+  check_refused(Graph::read(s.bytes, 121).status(), Code::kDamaged, "row count does not match");
 }
 
 TEST_CASE("a graph with a neighbour that does not exist is refused") {
@@ -132,10 +132,10 @@ TEST_CASE("a graph with a neighbour that does not exist is refused") {
   for (const uint32_t node : {0U, 39U}) {
     const size_t block = s.ground_at + size_t{node} * 5 * 4;
     REQUIRE(s.number(block) >= 1);
-    CHECK_CODE(s.with(block + 4, 40), Code::kDamaged);
-    CHECK_CODE(s.with(block + 4, UINT32_MAX), Code::kDamaged);
-    CHECK_CODE(s.with(block, 5), Code::kDamaged);  // more neighbours than places
-    CHECK_CODE(s.with(block, UINT32_MAX), Code::kDamaged);
+    check_refused(s.with(block + 4, 40), Code::kDamaged, "a list of neighbours");
+    check_refused(s.with(block + 4, UINT32_MAX), Code::kDamaged, "a list of neighbours");
+    check_refused(s.with(block, 5), Code::kDamaged, "a list of neighbours");  // more neighbours than places
+    check_refused(s.with(block, UINT32_MAX), Code::kDamaged, "a list of neighbours");
   }
 }
 
@@ -145,11 +145,11 @@ TEST_CASE("a graph whose upper level leads to a node without that level is refus
   while (s.bytes[kLevelsAt + low] != 0) ++low;
   uint32_t checked = 0;
   for (size_t block = s.upper_at; block < s.rows_at; block += 3 * 4) {
-    CHECK_CODE(s.with(block, 3), Code::kDamaged);
+    check_refused(s.with(block, 3), Code::kDamaged, "a list of neighbours");
     if (s.number(block) == 0) continue;
     ++checked;
-    CHECK_CODE(s.with(block + 4, low), Code::kDamaged);
-    CHECK_CODE(s.with(block + 4, 40), Code::kDamaged);
+    check_refused(s.with(block + 4, low), Code::kDamaged, "a list of neighbours");
+    check_refused(s.with(block + 4, 40), Code::kDamaged, "a list of neighbours");
   }
   CHECK(checked > 0);
 }
@@ -158,27 +158,35 @@ TEST_CASE("a graph with a wrong header, wrong rows or wrong unreachable nodes is
   const Stored s = make_stored();
   const float nan = std::numeric_limits<float>::quiet_NaN();
   for (const float recall : {nan, -0.5F, 1.5F}) {
-    CHECK_CODE(s.with(kRecallAt, std::bit_cast<uint32_t>(recall)), Code::kDamaged);
+    check_refused(s.with(kRecallAt, std::bit_cast<uint32_t>(recall)), Code::kDamaged, "quality numbers");
   }
-  for (const uint32_t value : {0U, 41U, 121U, UINT32_MAX}) CHECK_CODE(s.with(kNodesAt, value), Code::kDamaged);
-  for (const uint32_t value : {0U, 1U, 3U, 129U, UINT32_MAX}) CHECK_CODE(s.with(kLinksAt, value), Code::kDamaged);
-  for (const uint32_t value : {40U, UINT32_MAX}) CHECK_CODE(s.with(kEntryAt, value), Code::kDamaged);
-  CHECK_CODE(s.with(kCountAt, 40), Code::kDamaged);
+  for (const uint32_t value : {0U, 121U, UINT32_MAX}) {
+    check_refused(s.with(kNodesAt, value), Code::kDamaged, "wrong header");
+  }
+  CHECK_CODE(s.with(kNodesAt, 41), Code::kDamaged);  // possible, but then the arrays do not fit
+  for (const uint32_t value : {0U, 1U, 129U, UINT32_MAX}) {
+    check_refused(s.with(kLinksAt, value), Code::kDamaged, "wrong header");
+  }
+  check_refused(s.with(kLinksAt, 3), Code::kDamaged, "wrong size");
+  for (const uint32_t value : {40U, UINT32_MAX}) check_refused(s.with(kEntryAt, value), Code::kDamaged, "wrong header");
+  check_refused(s.with(kCountAt, 40), Code::kDamaged, "row count does not match");
   for (const size_t place : {size_t{0}, size_t{1}}) {  // version, trusted
     Bytes changed = s.bytes;
     changed[place] = 7;
-    CHECK_CODE(Graph::read(changed, 120).status(), Code::kDamaged);
+    check_refused(Graph::read(changed, 120).status(), Code::kDamaged,
+                  place == 0 ? "unknown version" : "quality numbers");
   }
 
-  CHECK_CODE(s.with(s.rows_at, 1), Code::kDamaged);
-  CHECK_CODE(s.with(s.rows_at + 4, 0), Code::kDamaged);            // a node without rows
-  CHECK_CODE(s.with(s.rows_at + size_t{40} * 4, 119), Code::kDamaged);
-  CHECK_CODE(s.with(s.rows_at + size_t{41} * 4, 120), Code::kDamaged);
-  CHECK_CODE(s.with(s.rows_at + size_t{41} * 4, s.number(s.rows_at + size_t{42} * 4)), Code::kDamaged);  // twice
+  check_refused(s.with(s.rows_at, 1), Code::kDamaged, "lists of rows");
+  check_refused(s.with(s.rows_at + 4, 0), Code::kDamaged, "lists of rows");            // a node without rows
+  check_refused(s.with(s.rows_at + size_t{40} * 4, 119), Code::kDamaged, "lists of rows");
+  check_refused(s.with(s.rows_at + size_t{41} * 4, 120), Code::kDamaged, "lists of rows");
+  const uint32_t second_row = s.number(s.rows_at + size_t{42} * 4);
+  check_refused(s.with(s.rows_at + size_t{41} * 4, second_row), Code::kDamaged, "lists of rows");  // twice
 
-  CHECK_CODE(s.with(s.unreachable_at, 40), Code::kDamaged);
-  CHECK_CODE(s.with(s.unreachable_at + 4, s.number(s.unreachable_at)), Code::kDamaged);
-  CHECK_CODE(s.with(s.unreachable_at - 8, 1), Code::kDamaged);
+  check_refused(s.with(s.unreachable_at, 40), Code::kDamaged, "unreachable nodes");
+  check_refused(s.with(s.unreachable_at + 4, s.number(s.unreachable_at)), Code::kDamaged, "unreachable nodes");
+  check_refused(s.with(s.unreachable_at - 8, 1), Code::kDamaged, "wrong size");
 }
 
 TEST_CASE("no changed byte makes a search leave its arrays") {
@@ -203,8 +211,9 @@ TEST_CASE("no changed byte makes a search leave its arrays") {
   for (int round = 0; round < 3000; ++round) {
     Bytes changed = s.bytes;
     // Numbers that are often valid: small values at places that hold a number.
+    const auto places = static_cast<uint32_t>((s.bytes.size() - s.ground_at) / 4);
     for (int i = 0; i < 4; ++i) {
-      const size_t at = s.ground_at + size_t{numbers.below(static_cast<uint32_t>((s.bytes.size() - s.ground_at) / 4))} * 4;
+      const size_t at = s.ground_at + size_t{numbers.below(places)} * 4;
       const uint32_t value = numbers.below(45);
       std::memcpy(changed.data() + at, &value, sizeof(value));
     }

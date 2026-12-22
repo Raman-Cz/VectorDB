@@ -79,18 +79,20 @@ TEST_CASE("codes survive a round trip through bytes") {
 TEST_CASE("codes that were cut, extended or belong to other data are refused") {
   ThreadPool pool(0);
   const Data data = make_data(shapes::random, 20, 0, 5, Metric::kDot, seed_or(24));
-  const Bytes bytes = stored(CodeSet::build(data.set(), pool));
+  const CodeSet set = CodeSet::build(data.set(), pool);
+  const Bytes bytes = stored(set);
   for (size_t size = 0; size < bytes.size(); ++size) {
     // A copy of exactly this size, so that the memory checker sees every read behind the end.
     const Bytes cut(bytes.begin(), bytes.begin() + static_cast<long>(size));
-    CHECK_CODE(CodeSet::read(cut, 20, 5, Metric::kDot).status(), Code::kDamaged);
+    check_refused(CodeSet::read(cut, 20, 5, Metric::kDot).status(), Code::kDamaged,
+                  size < Layout(set).mean ? "too short" : "wrong size");
   }
   Bytes longer = bytes;
   longer.push_back(0);
-  CHECK_CODE(CodeSet::read(longer, 20, 5, Metric::kDot).status(), Code::kDamaged);
-  CHECK_CODE(CodeSet::read(bytes, 21, 5, Metric::kDot).status(), Code::kDamaged);
-  CHECK_CODE(CodeSet::read(bytes, 20, 6, Metric::kDot).status(), Code::kDamaged);
-  CHECK_CODE(CodeSet::read(bytes, 20, 5, Metric::kL2).status(), Code::kDamaged);
+  check_refused(CodeSet::read(longer, 20, 5, Metric::kDot).status(), Code::kDamaged, "wrong size");
+  check_refused(CodeSet::read(bytes, 21, 5, Metric::kDot).status(), Code::kDamaged, "does not match");
+  check_refused(CodeSet::read(bytes, 20, 6, Metric::kDot).status(), Code::kDamaged, "does not match");
+  check_refused(CodeSet::read(bytes, 20, 5, Metric::kL2).status(), Code::kDamaged, "does not match");
   CHECK_CODE(CodeSet::read(bytes, 20, 5, Metric::kDot).status(), Code::kOk);
 }
 
@@ -111,15 +113,19 @@ TEST_CASE("codes with a number outside its range are refused") {
     for (const size_t row : {size_t{0}, size_t{19}}) {
       for (const float value : {inf, -inf, nan, -1.0F, 1e19F}) {
         CAPTURE(value);
-        CHECK_CODE(with(part + 4 * row, value), Code::kDamaged);
+        check_refused(with(part + 4 * row, value), Code::kDamaged, "outside its range");
       }
     }
   }
-  for (const float value : {inf, -inf, nan}) CHECK_CODE(with(at.mean + 16, value), Code::kDamaged);
-  for (const float value : {inf, nan, -1.0F}) CHECK_CODE(with(at.mean - 4, value), Code::kDamaged);  // unit error
+  for (const float value : {inf, -inf, nan}) {
+    check_refused(with(at.mean + 16, value), Code::kDamaged, "outside its range");
+  }
+  for (const float value : {inf, nan, -1.0F}) {  // unit error
+    check_refused(with(at.mean - 4, value), Code::kDamaged, "outside its range");
+  }
   Bytes version = bytes;
   version[0] = 2;
-  CHECK_CODE(CodeSet::read(version, 20, 5, Metric::kDot).status(), Code::kDamaged);
+  check_refused(CodeSet::read(version, 20, 5, Metric::kDot).status(), Code::kDamaged, "unknown version");
 }
 
 TEST_CASE("changed codes never make a scan read outside its data") {

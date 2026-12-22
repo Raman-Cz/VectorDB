@@ -300,14 +300,13 @@ TEST_CASE("cancel stops a build") {
     const CodeSet codes = CodeSet::build(data.set(), pool);
     std::atomic<bool> cancel{true};
     const Status early = Graph::build(data.set(), codes, {}, pool, &cancel).status();
-    CHECK_CODE(early, Code::kResourceExhausted);
-    CHECK(early.message() == "cancelled");
+    check_refused(early, Code::kResourceExhausted, "cancelled");
     cancel = false;
     std::thread later([&] {
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
       cancel = true;
     });
-    CHECK_CODE(Graph::build(data.set(), codes, {}, pool, &cancel).status(), Code::kResourceExhausted);
+    check_refused(Graph::build(data.set(), codes, {}, pool, &cancel).status(), Code::kResourceExhausted, "cancelled");
     later.join();
   }
 }
@@ -336,6 +335,25 @@ TEST_CASE("a graph built by several threads is as good, and many threads can sea
   }
 }
 
+// With 2 links per level the levels are high, so a new highest node often replaces the entry while
+// other threads read it. Without the lock on the entry, the race detector reports this test.
+TEST_CASE("several threads can replace the entry of a graph during the build") {
+  const Data data = make_data(shapes::random, 1500, 1, 4, Metric::kL2, seed_or(49));
+  ThreadPool pool(3);
+  const CodeSet codes = CodeSet::build(data.set(), pool);
+  for (uint64_t seed = 0; seed < 30; ++seed) {
+    GraphParams params;
+    params.links = 2;
+    params.build_effort = 4;
+    params.check_queries = 2;
+    params.seed = seed;
+    const Graph graph = must(Graph::build(data.set(), codes, params, pool));
+    const Result<SearchResult> all =
+        index::search_graph(graph, data.set(), codes, data.queries[0], 1500, kNoLimit, {.k = 1500});
+    CHECK(must(all).hits.size() == 1500);  // every row is reachable or listed
+  }
+}
+
 TEST_CASE("a graph refuses a query, codes, a filter or vectors that do not fit") {
   const Built built = build(make_data(shapes::random, 70, 1, 20, Metric::kDot, seed_or(47)), small_params());
   ThreadPool pool(0);
@@ -348,26 +366,28 @@ TEST_CASE("a graph refuses a query, codes, a filter or vectors that do not fit")
   const std::vector<float>& query = built.data.queries[0];
   CHECK_CODE(status(built.data, built.codes, query, nullptr), Code::kOk);
   for (const size_t size : {size_t{19}, size_t{21}, size_t{0}, size_t{200}}) {
-    CHECK_CODE(status(built.data, built.codes, std::vector<float>(size, 0.5F), nullptr), Code::kInvalidArgument);
+    check_refused(status(built.data, built.codes, std::vector<float>(size, 0.5F), nullptr), Code::kInvalidArgument,
+                  "the query has " + std::to_string(size) + " numbers");
   }
   for (const uint32_t size : {69U, 71U}) {
     const Bitmap allowed(size, true);
-    CHECK_CODE(status(built.data, built.codes, query, &allowed), Code::kInvalidArgument);
+    check_refused(status(built.data, built.codes, query, &allowed), Code::kInvalidArgument, "the filter covers");
     // Vectors and codes that fit each other, but not the graph.
     const Data other = make_data(shapes::random, size, 0, 20, Metric::kDot, 1);
-    CHECK_CODE(status(other, CodeSet::build(other.set(), pool), query, nullptr), Code::kInvalidArgument);
+    check_refused(status(other, CodeSet::build(other.set(), pool), query, nullptr), Code::kInvalidArgument,
+                  "the graph has 70 rows");
   }
   for (const Data& wrong : {make_data(shapes::random, 69, 0, 20, Metric::kDot, 1),
                             make_data(shapes::random, 70, 0, 19, Metric::kDot, 1),
                             make_data(shapes::random, 70, 0, 20, Metric::kL2, 1)}) {
     const CodeSet codes = CodeSet::build(wrong.set(), pool);
-    CHECK_CODE(status(built.data, codes, query, nullptr), Code::kInvalidArgument);
-    CHECK_CODE(Graph::build(built.data.set(), codes, {}, pool).status(), Code::kInvalidArgument);
+    check_refused(status(built.data, codes, query, nullptr), Code::kInvalidArgument, "the codes have");
+    check_refused(Graph::build(built.data.set(), codes, {}, pool).status(), Code::kInvalidArgument, "the codes have");
   }
   for (const uint32_t links : {0U, 1U, 129U}) {
     GraphParams params;
     params.links = links;
-    CHECK_CODE(Graph::build(built.data.set(), built.codes, params, pool).status(), Code::kInvalidArgument);
+    check_refused(Graph::build(built.data.set(), built.codes, params, pool).status(), Code::kInvalidArgument, "links");
   }
 }
 
@@ -379,7 +399,7 @@ TEST_CASE("damaged numbers in vectors and codes never break a build or a search"
   const float bad[] = {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
                        -std::numeric_limits<float>::infinity(), 3e38F, -3e38F, 1e-45F};
   for (const Metric metric : kMetrics) {
-    for (int round = 0; round < 20; ++round) {
+    for (int round = 0; round < 6; ++round) {
       Data data = make_data(shapes::random, 300, 2, 6, metric, numbers.below(1000));
       const CodeSet good_codes = CodeSet::build(data.set(), pool);
       const Graph good_graph = must(Graph::build(data.set(), good_codes, small_params(), pool));

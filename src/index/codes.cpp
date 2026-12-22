@@ -1,8 +1,8 @@
 #include <algorithm>
-#include <cassert>
 #include <cmath>
 #include <string>
 
+#include "base/check.h"
 #include "index/byte_arrays.h"
 #include "index/code_math.h"
 #include "index/index.h"
@@ -54,7 +54,7 @@ bool all_lengths(const std::vector<float>& values) {
 }  // namespace
 
 CodeSet CodeSet::build(const VectorSet& vectors, ThreadPool& pool) {
-  assert(vectors.dim > 0 && (vectors.count == 0 || vectors.data != nullptr));
+  VW_CHECK(vectors.dim > 0 && (vectors.count == 0 || vectors.data != nullptr));
   CodeSet set;
   set.count = vectors.count;
   set.dim = vectors.dim;
@@ -122,7 +122,8 @@ Result<CodeSet> CodeSet::read(ByteSpan bytes, uint32_t count, uint32_t dim, Metr
   if (!in.at_end()) return damaged("codes: wrong size");
   const bool mean_ok =
       std::all_of(set.mean.begin(), set.mean.end(), [](float v) { return std::abs(v) <= kLargest; });
-  if (!mean_ok || !all_lengths({unit_error}) || !all_lengths(set.scales) || !all_lengths(set.errors) || !all_lengths(set.lengths)) {
+  const bool rows_ok = all_lengths(set.scales) && all_lengths(set.errors) && all_lengths(set.lengths);
+  if (!mean_ok || !rows_ok || !all_lengths({unit_error})) {
     return damaged("codes: a mean, scale, error or length is outside its range");
   }
   return set;

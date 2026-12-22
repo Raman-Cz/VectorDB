@@ -65,7 +65,7 @@ struct SearchResult {
 // 8-bit codes with one scale and one error length for each row, after subtracting the mean.
 class CodeSet {
  public:
-  // `vectors` comes from the engine itself, so its shape is asserted and not returned as an error.
+  // `vectors` comes from the engine itself, so a wrong shape stops the process (VW_CHECK).
   static CodeSet build(const VectorSet& vectors, ThreadPool& pool);
   void write(ByteWriter& out) const;
   // Checks every size, and that scales and errors are finite and not negative.

@@ -61,7 +61,8 @@ Result<double> check_one(const Graph& graph, const GraphData& data, const Vector
   VW_ASSIGN(const SearchResult found, search_graph(graph, vectors, codes, query, kCheckEffort, ~uint64_t{0}, options));
   if (exact.hits.empty()) return 1.0;
   const float bar = exact.hits.back().score;
-  const auto good = std::count_if(found.hits.begin(), found.hits.end(), [&](const Hit& hit) { return hit.score >= bar; });
+  const auto good =
+      std::count_if(found.hits.begin(), found.hits.end(), [&](const Hit& hit) { return hit.score >= bar; });
   return static_cast<double>(good) / static_cast<double>(exact.hits.size());
 }
 

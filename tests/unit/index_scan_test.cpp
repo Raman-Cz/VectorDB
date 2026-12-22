@@ -227,19 +227,22 @@ TEST_CASE("a scan refuses a query, codes or a filter that do not fit the vectors
     for (const CodeSet* used : {&codes, static_cast<const CodeSet*>(nullptr)}) {
       for (const size_t size : {size_t{19}, size_t{21}, size_t{0}, size_t{200}}) {
         CAPTURE(size);
-        CHECK_CODE(status(used, std::vector<float>(size, 0.5F), nullptr), Code::kInvalidArgument);
+        check_refused(status(used, std::vector<float>(size, 0.5F), nullptr), Code::kInvalidArgument,
+                      "the query has " + std::to_string(size) + " numbers");
       }
       for (const uint32_t size : {69U, 71U}) {
         const Bitmap allowed(size, true);
-        CHECK_CODE(status(used, data.queries[0], &allowed), Code::kInvalidArgument);
+        check_refused(status(used, data.queries[0], &allowed), Code::kInvalidArgument,
+                      "the filter covers " + std::to_string(size) + " rows");
       }
       CHECK_CODE(status(used, data.queries[0], nullptr), Code::kOk);
     }
     const Metric other = metric == Metric::kL2 ? Metric::kDot : Metric::kL2;
-    for (const Data& wrong : {make_data(shapes::random, 69, 0, 20, metric, 1), make_data(shapes::random, 70, 0, 19, metric, 1),
+    for (const Data& wrong : {make_data(shapes::random, 69, 0, 20, metric, 1),
+                              make_data(shapes::random, 70, 0, 19, metric, 1),
                               make_data(shapes::random, 70, 0, 20, other, 1)}) {
       const CodeSet wrong_codes = CodeSet::build(wrong.set(), pool);
-      CHECK_CODE(status(&wrong_codes, data.queries[0], nullptr), Code::kInvalidArgument);
+      check_refused(status(&wrong_codes, data.queries[0], nullptr), Code::kInvalidArgument, "the codes have");
     }
   }
 }
@@ -249,7 +252,9 @@ TEST_CASE("many threads can scan the same codes") {
   const Data data = make_data(shapes::random, 2000, 4, 16, Metric::kDot, seed_or(18));
   const CodeSet codes = CodeSet::build(data.set(), pool);
   std::vector<SearchResult> expected;
-  for (const std::vector<float>& query : data.queries) expected.push_back(must(index::scan(data.set(), &codes, query, {})));
+  for (const std::vector<float>& query : data.queries) {
+    expected.push_back(must(index::scan(data.set(), &codes, query, {})));
+  }
   std::atomic<int> wrong{0};
   std::vector<std::thread> readers;
   for (int t = 0; t < 6; ++t) {

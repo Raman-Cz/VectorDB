@@ -60,12 +60,17 @@ TEST_CASE("prepare_vector refuses vectors that would give infinite or undefined 
     const auto prepare = [&](std::vector<float> v) {
       return index::prepare_vector(v, static_cast<uint32_t>(v.size()), metric).status();
     };
-    CHECK_CODE(prepare({}), Code::kInvalidArgument);
-    CHECK_CODE(prepare({1, nan}), Code::kInvalidArgument);
-    CHECK_CODE(prepare({inf, 1}), Code::kInvalidArgument);
+    check_refused(prepare({}), Code::kInvalidArgument, "at least one number");
+    check_refused(prepare({1, nan}), Code::kInvalidArgument, "number 1 of the vector is not finite");
+    check_refused(prepare({inf, 1}), Code::kInvalidArgument, "number 0 of the vector is not finite");
     CHECK_CODE(prepare({1, 2}), Code::kOk);
-    CHECK_CODE(prepare({0, 0}), metric == Metric::kCosine ? Code::kInvalidArgument : Code::kOk);
-    CHECK_CODE(prepare({8e17F, 8e17F}), metric == Metric::kCosine ? Code::kOk : Code::kInvalidArgument);
+    if (metric == Metric::kCosine) {
+      check_refused(prepare({0, 0}), Code::kInvalidArgument, "length zero");
+      CHECK_CODE(prepare({8e17F, 8e17F}), Code::kOk);
+    } else {
+      CHECK_CODE(prepare({0, 0}), Code::kOk);
+      check_refused(prepare({8e17F, 8e17F}), Code::kInvalidArgument, "longer than 1e18");
+    }
     CHECK_CODE(prepare({1e18F * 0.99F}), Code::kOk);
   }
 }
@@ -83,8 +88,6 @@ TEST_CASE("cosine vectors get length one, also when a float length would be zero
 TEST_CASE("prepare_vector names both numbers when the dimension is wrong") {
   for (const size_t size : {size_t{0}, size_t{2}, size_t{4}, size_t{30}}) {
     const Status status = index::prepare_vector(std::vector<float>(size, 1.0F), 3, Metric::kDot).status();
-    CHECK_CODE(status, Code::kInvalidArgument);
-    CHECK(status.message().find("has " + std::to_string(size) + " numbers") != std::string::npos);
-    CHECK(status.message().find("needs 3") != std::string::npos);
+    check_refused(status, Code::kInvalidArgument, "has " + std::to_string(size) + " numbers, but the field needs 3");
   }
 }

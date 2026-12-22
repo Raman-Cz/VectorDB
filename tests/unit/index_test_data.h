@@ -16,6 +16,12 @@ namespace vw::test {
 
 using index::Metric;
 
+// An error alone does not show that the right check refused the input, so the message counts too.
+inline void check_refused(const Status& status, Code code, const std::string& reason) {
+  CHECK_CODE(status, code);
+  CHECK_MESSAGE(status.message().find(reason) != std::string::npos, status.to_string());
+}
+
 inline std::string name_of(Metric metric) {
   return metric == Metric::kCosine ? "cosine" : metric == Metric::kDot ? "dot" : "l2";
 }
