@@ -6,6 +6,8 @@ import ctypes
 import json
 import os
 import sys
+import threading
+import time
 from array import array
 from typing import Any, List, Optional
 
@@ -53,6 +55,23 @@ def _load() -> ctypes.CDLL:
 
 _c = _load()
 
+_program_ends = threading.Event()
+
+
+def tell_that_the_program_ends() -> None:
+    _program_ends.set()
+
+
+def hold_daemon_thread_at_the_end() -> None:
+    """Call this before an error is raised because the database is closed.
+
+    When a program ends, its databases are closed, and a daemon thread can still be inside of a call.
+    An error there is printed while Python stops, and this can crash Python. So the thread sleeps
+    until the process is gone. Python itself does the same with daemon threads a moment later.
+    """
+    while _program_ends.is_set() and threading.current_thread().daemon:
+        time.sleep(1)
+
 
 def _run(function: Any, *arguments: Any) -> Any:
     """Calls one C function. Returns its answer, or raises it if it is an error."""
@@ -67,6 +86,7 @@ def _run(function: Any, *arguments: Any) -> Any:
         _c.vecwell_free(address)
     answer = json.loads(text)
     if result != _OK:
+        hold_daemon_thread_at_the_end()
         raise error_from(answer["error"])
     return answer
 

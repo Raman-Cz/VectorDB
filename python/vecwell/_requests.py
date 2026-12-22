@@ -66,9 +66,8 @@ def _numbers_of_array(numpy: Any, vector: Any) -> "array[float]":
     if values.dtype.kind not in "fiu":
         raise InvalidArgument(f"a vector holds numbers, but this array has the type {values.dtype}")
     numbers = array("f")
-    # A slice with steps or another number type is copied here. A normal float32 array is not.
     with numpy.errstate(over="ignore"):  # the library reports the infinity, together with the row
-        numbers.frombytes(numpy.ascontiguousarray(values, dtype=numpy.float32))
+        numbers.frombytes(values.astype(numpy.float32).tobytes())  # also right for slices with steps
     return numbers
 
 

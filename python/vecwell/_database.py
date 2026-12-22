@@ -1,5 +1,7 @@
 """An open database: one folder with collections."""
+import atexit
 import os
+import sys
 import time
 import weakref
 from types import TracebackType
@@ -8,7 +10,7 @@ from typing import Any, Dict, List, Mapping, Optional, Set, Tuple, Type, Union
 from . import _library
 from ._answers import Schema, Stats, WriteResult
 from ._collection import Collection, names
-from ._errors import AlreadyExists, Damaged, InvalidArgument, Locked, ReadOnly, add_to_message
+from ._errors import AlreadyExists, Damaged, Error, InvalidArgument, Locked, ReadOnly, add_to_message
 from ._requests import to_json
 
 Folder = Union[str, "os.PathLike[str]"]
@@ -47,9 +49,11 @@ class Database:
             raise
         self._process = os.getpid()
         self._warned: Set[Tuple[str, str]] = set()  # (collection, unknown field): one warning for each
-        # It runs at close(), when nobody uses the object any more, or at the end of the program.
-        # It runs only once.
+        # It runs once: at close(), or when nobody uses the object any more. For the end of the program
+        # there is _close_all().
         self._close = weakref.finalize(self, _close_handle, self._handle, self._process)
+        self._close.atexit = False
+        _open_databases.add(self)
 
     # --- Collections ---
 
@@ -240,6 +244,7 @@ class Database:
                 "Only the process that opened a database can use it"
             )
         if self.closed:
+            _library.hold_daemon_thread_at_the_end()
             raise InvalidArgument("this database is closed. Open it again with vecwell.open()")
         return self._handle
 
@@ -251,6 +256,20 @@ class Database:
     def _change(self, name: str, body: Mapping[str, Any]) -> WriteResult:
         answer = self._call(name, body)
         return WriteResult(seq=answer["seq"], epoch=answer["epoch"])
+
+
+_open_databases: "weakref.WeakSet[Database]" = weakref.WeakSet()
+
+
+@atexit.register
+def _close_all() -> None:
+    """Without this, threads of the library would still work while the program is taken apart."""
+    _library.tell_that_the_program_ends()
+    for database in list(_open_databases):
+        try:
+            database.close()
+        except Error:  # show it, and close the others too
+            sys.excepthook(*sys.exc_info())
 
 
 def _close_handle(handle: int, process: int) -> None:
