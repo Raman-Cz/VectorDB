@@ -81,7 +81,7 @@ One thread, the **committer**, makes every change to the shared state. Workers d
 - A drop may use the space that is kept for deletes. Creating or changing a collection may not.
 
 **What does not make the engine read-only:** a failed read, list or question for free space (the call answers `io_error`), a failed remove (it is tried again), and any failure in the target folder of a backup.
-**In manual mode** nobody runs a flush for a waiting writer. If two sealed memtables wait, a write answers `resource_exhausted`.
+**In manual mode** nobody runs a flush for a waiting writer. Where a put or a set would have to wait, it answers `resource_exhausted`.
 
 ## 5. Log
 
@@ -221,7 +221,7 @@ The id table and the keyword lists have one lock. A search takes it at most once
 2. A worker writes one segment for each changed collection, with the rows visible at `L`. No graph is built here.
 3. The committer publishes with `flushed_seq = L`. It leaves out all segments of collections that did not exist at `L`, so a dropped collection leaves the folder at the next flush.
 
-One flush runs at a time, in order. At most 2 sealed memtables wait. After that, writers wait too.
+One flush runs at a time, in order. At most 2 sealed memtables wait. If the current memtable is full too, puts and sets wait. Deletes go on.
 
 **Merge.** A worker joins segments without the rows that were marked at its start.
 - Level = `floor(log8(bytes / 32 MiB))`, at least 0. Eight segments of one level are merged.

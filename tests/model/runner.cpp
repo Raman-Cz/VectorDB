@@ -92,8 +92,8 @@ void Runner::write(const Op& op) {
   note(got.ok() ? "ok, seq " + std::to_string(got.value().seq) : got.status().to_string());
   if (legal && !disk_.stopped() && !failed_in_this_call() && !config_.threads) {  // docs/DESIGN.md section 4, "Full disk"
     if (two_wait) {
-      require(!got.ok(), "a write was accepted although two sealed memtables wait");
-      counters_.add("write refused, two memtables wait");
+      // The current memtable may still have space, and nobody outside can see that.
+      counters_.add(got.ok() ? "write accepted, two memtables wait" : "write refused, two memtables wait");
     } else if (frees_space(op) && free > options_.min_free_for_deletes + (48 << 10)) {
       require(got.ok(), "a delete or a drop was refused although its reserved space is free: " + got.status().to_string());
       if (free < options_.min_free_disk) counters_.add("delete accepted, disk almost full");
@@ -104,6 +104,7 @@ void Runner::write(const Op& op) {
       if (!got.ok()) counters_.add("write refused, disk almost full");
     }
   }
+  require(disk_.stopped() || db_->stats().waiting_memtables <= 2, "more than two sealed memtables wait");
   judge_write(op, want, std::move(next), got);
 }
 

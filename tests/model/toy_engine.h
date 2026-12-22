@@ -29,7 +29,10 @@ class Database::Impl {
   // A wrong request gets its own code, also if the database is read-only.
   Status accepts(const model::Codes& codes) const;
   // How many sealed memtables a real engine would have. At two of them, writes must wait.
-  uint32_t waiting() const { return options.manual ? static_cast<uint32_t>(std::min<uint64_t>(2, (state.seq - flushed_seq) / 6)) : 0; }
+  uint32_t waiting() const {
+    const uint64_t most = VW_PLANT("model.accepts_with_two_waiting") ? 3 : 2;
+    return options.manual ? static_cast<uint32_t>(std::min(most, (state.seq - flushed_seq) / 6)) : 0;
+  }
   // Makes `next` safe at the given level. Any error but kOutcomeUnknown means that nothing changed.
   Status save(const toy::State& next, Durability level, const std::string& target);
   // Checks the free space, saves `next` with a new seq and makes it visible.
