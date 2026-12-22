@@ -145,6 +145,7 @@ Answer
 
 - Equal scores are ordered by id (by bytes).
 - A query text without any word is an error.
+- **Several text fields:** each field gets its own BM25 score, from the rows that have a text in this field. The scores are added.
 - **Hybrid:** each list gives its best `max(100, 4 × k)` rows. A row scores `1 / (60 + rank)` in each list, and the two are added.
 - **A filter is not access control.** For strict separation, use one collection or one folder for each tenant.
 

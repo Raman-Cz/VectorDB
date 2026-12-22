@@ -28,7 +28,7 @@ These rules hold for every person and every agent that writes code here. The bui
 ## Tests
 
 13. **Test first** for each rule in the design: write the test, see it fail, then write the code.
-14. **A test must be able to fail.** For each important rule there is a planted bug (`VW_PLANT("name")`), and a test that fails when it is on.
+14. **A test must be able to fail.** For each important rule there is a planted bug (`VW_PLANT("name")`), and a test that fails when it is on. `tools/planted_bugs.sh` switches on each one and checks this.
 15. **Test names say the behaviour:** `"a torn last group is dropped"`, not `"test_wal_3"`.
 16. **Random tests print their seed.** One seed gives one run.
 17. **Independence:** the author of the crash checker works from `DESIGN.md` and `API.md`, not from the engine code.
