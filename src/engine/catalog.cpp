@@ -140,9 +140,11 @@ Result<store::Schema> make_schema(const CollectionSpec& spec, uint64_t collectio
   empty.name = spec.name;
   empty.version = seq;
   Builder builder(std::move(empty));
-  for (const VectorFieldSpec& field : spec.vectors) VW_TRY(builder.add_vector(field));
-  for (const std::string& name : spec.texts) VW_TRY(builder.add_text(name));
-  for (const IndexedFieldSpec& field : spec.fields) VW_TRY(builder.add_field(field));
+  // In a new collection, only the request itself can have used the name of a field before.
+  const auto added = [](const Status& status) { return status.code() == Code::kAlreadyExists ? invalid(status.message()) : status; };
+  for (const VectorFieldSpec& field : spec.vectors) VW_TRY(added(builder.add_vector(field)));
+  for (const std::string& name : spec.texts) VW_TRY(added(builder.add_text(name)));
+  for (const IndexedFieldSpec& field : spec.fields) VW_TRY(added(builder.add_field(field)));
   if (!spec.default_vector.empty()) {
     const store::VectorField* field = find_vector(builder.schema(), spec.default_vector);
     if (field == nullptr) return invalid("the default vector field " + spec.default_vector + " is not in the list of vector fields");

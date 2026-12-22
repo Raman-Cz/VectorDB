@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 
 #include "base/plant.h"
 #include "engine/catalog.h"
@@ -31,6 +32,12 @@ void append_row(PreparedRow row, PutRows& request, std::vector<Words>& words, ui
   memory += Memtable::memory_needed(row);
   request.rows.push_back(std::move(row.stored));
   words.push_back(std::move(row.words));
+}
+
+bool changes_nothing(const Request& request) {
+  if (const auto* put = std::get_if<PutRows>(&request)) return put->rows.empty();
+  const auto* remove = std::get_if<DeleteRows>(&request);
+  return remove != nullptr && remove->ids.empty();
 }
 
 bool changes_schema(const Call& call) {
@@ -70,10 +77,13 @@ Result<PutCall> make_put(const store::Schema& schema, std::vector<Row> rows) {
 Result<SetCall> make_set(const store::Schema& schema, std::vector<RowChange> changes) {
   VW_TRY(check_count(changes.size()));
   SetCall call{schema.name, schema.collection, schema.version, {}};
-  for (RowChange& change : changes) {
-    VW_ASSIGN(PreparedChange prepared, prepare_change(schema, std::move(change)));
-    call.changes.push_back(std::move(prepared));
+  // If an id occurs twice, the last change wins, and the others have no effect.
+  std::set<std::string> later;
+  for (auto change = changes.rbegin(); change != changes.rend(); ++change) {
+    VW_ASSIGN(PreparedChange prepared, prepare_change(schema, std::move(*change)));
+    if (later.insert(prepared.id).second) call.changes.push_back(std::move(prepared));
   }
+  std::ranges::reverse(call.changes);
   return call;
 }
 
@@ -135,6 +145,10 @@ Result<bool> Group::offer(Call& call) {
   if (must_wait(call)) return false;
   auto evaluated = std::visit([&](auto& one) { return evaluate(one); }, call);
   if (!evaluated.ok()) return evaluated.status();
+  if (changes_nothing(evaluated->change.request)) {
+    entries_.push_back({std::move(evaluated->change), {}, std::move(evaluated->result), false});
+    return true;
+  }
   if (evaluated->stored.empty()) evaluated->stored = store_request(evaluated->change.request);
   const uint64_t bytes = evaluated->stored.size();
   if (bytes > kMaxRequestBytes && !VW_PLANT("engine.too_large_result_logged")) {
@@ -157,6 +171,10 @@ Result<bool> Group::offer(Call& call) {
   }
   closed_ = changes_schema(call);
   return true;
+}
+
+uint32_t Group::logged() const {
+  return static_cast<uint32_t>(std::ranges::count_if(entries_, [](const Entry& entry) { return entry.logged; }));
 }
 
 Result<const Collection*> Group::collection(const std::string& name) const {
@@ -206,22 +224,17 @@ Result<Group::Evaluated> Group::evaluate(SetCall& call) {
   }
   Evaluated out;
   PutRows request{call.number, {}};
-  std::map<std::string_view, std::vector<const PreparedChange*>> by_id;
-  for (const PreparedChange& change : call.changes) by_id[change.id].push_back(&change);
   for (const PreparedChange& change : call.changes) {
-    const auto changes = by_id.find(change.id);
-    if (changes == by_id.end()) continue;  // done with the first change of this id
     const auto place = State::locate(*found, change.id);
     if (!place.has_value()) {
       out.result.missing.push_back(change.id);
-    } else {
-      VW_ASSIGN(ChangedRow row, ChangedRow::load(schema, *place->source, place->row));
-      for (const PreparedChange* one : changes->second) row.apply(*one);
-      VW_ASSIGN(PreparedRow complete, std::move(row).finish(schema));
-      if (schema.version != call.version) VW_TRY(check_row(schema, complete.stored));
-      append_row(std::move(complete), request, out.change.words, out.memory);
+      continue;
     }
-    by_id.erase(changes);
+    VW_ASSIGN(ChangedRow row, ChangedRow::load(schema, *place->source, place->row));
+    row.apply(change);
+    VW_ASSIGN(PreparedRow complete, std::move(row).finish(schema));
+    if (schema.version != call.version) VW_TRY(check_row(schema, complete.stored));
+    append_row(std::move(complete), request, out.change.words, out.memory);
   }
   out.result.changed = request.rows.size();
   out.change.request = std::move(request);

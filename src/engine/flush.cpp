@@ -37,7 +37,7 @@ Result<LiveSegment> write_new_segment(Shared& shared, const store::Schema& schem
     return status;
   };
   auto content = build_content(schema, picks, shared.key, shared.pool);
-  if (!content.ok()) return stop(content.status().with_context("build a segment"));
+  if (!content.ok()) return content.status().with_context("build a segment");
   LiveSegment out;
   out.entry.number = shared.take_file_number();
   out.entry.collection = schema.collection;
@@ -52,7 +52,10 @@ Result<LiveSegment> write_new_segment(Shared& shared, const store::Schema& schem
   if (!written.ok()) return stop(written.status());
   out.entry.bytes = written.value();
   auto file = Segment::open(shared.env.fs, shared.folder, shared.database_id, out.entry, schema, shared.key);
-  if (!file.ok()) return stop(file.status().with_context("read a new segment again"));
+  if (!file.ok()) {  // only a read has failed, so the file can go
+    give_up(shared, out.entry.number);
+    return VW_PLANT("engine.failed_read_ends_writing") ? stop(file.status()) : file.status().with_context("read a new segment again");
+  }
   out.file = std::move(file).value();
   out.memory = std::make_shared<const Share>(Share{shared.budget, shared.budget->force(out.file->memory_bytes())});
   return out;

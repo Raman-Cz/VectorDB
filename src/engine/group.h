@@ -32,7 +32,7 @@ struct SetCall {
   std::string collection;
   uint64_t number = 0;
   uint64_t version = 0;
-  std::vector<PreparedChange> changes;  // applied in this order, also if an id occurs twice
+  std::vector<PreparedChange> changes;  // each id once
 };
 struct RemoveCall {
   std::string collection;
@@ -68,6 +68,7 @@ struct Entry {
   Change change;
   Reservation memory;
   WriteResult result;  // `missing` is complete; apply() gives the counts
+  bool logged = true;  // false: it changes nothing, so it gets no seq and no place in the log
 };
 
 class Group {
@@ -85,6 +86,7 @@ class Group {
   const std::vector<Entry>& entries() const { return entries_; }
   std::vector<Entry>& entries() { return entries_; }
   ByteSpan payload() const { return payload_; }
+  uint32_t logged() const;  // the number of requests in the payload
 
  private:
   struct Evaluated {

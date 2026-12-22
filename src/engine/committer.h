@@ -100,9 +100,10 @@ class Committer {
   void add_sealed(std::shared_ptr<const SealedSet> sealed);
   // kResourceExhausted: nothing changed, and the same result can be published later.
   Status publish_flush(FlushResult& flush);
-  // The last flush met a full disk. Puts and sets are refused until a flush works again. The files
-  // that it leaves are deleted.
-  Status note_full_disk();
+  // The last flush failed, and the engine goes on. After a full disk, puts and sets are refused
+  // until a flush works again; after another error, only when they would have to wait for it. The
+  // files that it leaves are deleted.
+  Status note_failed_flush(const Status& error);
 
   const View& view() const { return view_; }
   uint64_t epoch() const { return manifest_.epoch; }
@@ -128,9 +129,12 @@ class Committer {
   uint64_t unsynced_since_ms_ = 0;   // steady clock
   uint64_t last_write_ms_ = 0;       // steady clock
   uint64_t delete_again_ms_ = 0;     // steady clock
-  uint64_t first_removal_ms_ = 0;    // wall clock; the oldest delete, replace or drop in the current log
+  // Steady clock; the oldest delete, replace or drop in the current log. Somebody can set the wall
+  // clock back, and then the age would never be reached.
+  std::optional<uint64_t> first_removal_ms_;
   uint64_t memtable_bytes_ = 0;
   bool disk_full_ = false;
+  Status flush_error_;               // of the last flush
   View view_;
 };
 

@@ -43,7 +43,7 @@ TEST_CASE("a flush that meets a full disk changes nothing and works later") {
       if (full) {
         CHECK_CODE(m.db->put("docs", {numbered_row("c", 1)}).status(), Code::kResourceExhausted);
         CHECK_CODE(m.db->set("docs", {{"a", {}, {}, {{"n", value(9)}}}}).status(), Code::kResourceExhausted);
-        CHECK(m.remove("zz").deleted == 0);  // deletes go on
+        CHECK(m.remove("b").deleted == 1);  // deletes go on
         must(m.db->flush());
       }
       if (m.db->stats().read_only) {
@@ -96,7 +96,7 @@ TEST_CASE("a file that a full disk does not delete is deleted later") {
     uint64_t used = 0;
     for (const std::string& name : must(b.fs.list("db"))) used += b.fs.content("db/" + name).value_or(Bytes()).size();
     b.fs.set_capacity(used);
-    REQUIRE_OK(b.committer().note_full_disk());
+    REQUIRE_OK(b.committer().note_failed_flush(Status(Code::kResourceExhausted, "test")));
     const bool is_there = b.fs.content("db/00000900.seg").has_value();
     CHECK(is_there != b.shared.unused.empty());
     if (!is_there) continue;
@@ -143,6 +143,8 @@ TEST_CASE("an open that meets a full disk changes nothing and works later") {
 TEST_CASE("A12: a write without enough free disk is refused before the log") {
   DocsMachine m;
   m.put("a", 1);
+  m.put("a2", 1);
+  must(m.db->create_collection(docs_spec("other")));
   REQUIRE_OK(m.db->close());
   m.options.min_free_disk = 1 << 20;
   m.options.min_free_for_deletes = 1 << 16;
@@ -155,8 +157,10 @@ TEST_CASE("A12: a write without enough free disk is refused before the log") {
   CHECK_CODE(m.db->create_collection(docs_spec("more")).status(), Code::kResourceExhausted);
   CHECK(m.fs.operations() == operations);
   CHECK(m.remove("a").deleted == 1);
+  must(m.db->drop_collection("other"));  // a drop frees space, as a delete does
   m.fs.set_capacity(used + (1 << 16));
-  CHECK_CODE(m.db->remove("docs", {"a"}).status(), Code::kResourceExhausted);
+  CHECK_CODE(m.db->remove("docs", {"a2"}).status(), Code::kResourceExhausted);
+  CHECK(m.number_of("a2") == 1);
   CHECK_FALSE(m.db->stats().read_only);
   m.fs.set_capacity(kWholeDisk);
   m.put("b", 1);

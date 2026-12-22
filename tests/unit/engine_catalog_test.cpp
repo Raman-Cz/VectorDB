@@ -97,9 +97,9 @@ TEST_CASE("each rule for a new collection is checked") {
   CHECK(code_of([](CollectionSpec& s) { s.fields[0].type = filter::FieldType{5}; }) == bad);
   CHECK(code_of([](CollectionSpec& s) { s.default_vector = "v2"; }) == bad);
   CHECK(code_of([](CollectionSpec& s) { s.vectors.push_back({"v2", 1, Metric::kDot, ""}); }) == bad);  // no default named
-  CHECK(code_of([](CollectionSpec& s) { s.vectors.push_back(s.vectors[0]); }) == Code::kAlreadyExists);
-  CHECK(code_of([](CollectionSpec& s) { s.texts.push_back("body"); }) == Code::kAlreadyExists);
-  CHECK(code_of([](CollectionSpec& s) { s.fields.push_back(s.fields[0]); }) == Code::kAlreadyExists);
+  CHECK(code_of([](CollectionSpec& s) { s.vectors.push_back(s.vectors[0]); }) == Code::kInvalidArgument);
+  CHECK(code_of([](CollectionSpec& s) { s.texts.push_back("body"); }) == Code::kInvalidArgument);
+  CHECK(code_of([](CollectionSpec& s) { s.fields.push_back(s.fields[0]); }) == Code::kInvalidArgument);
   CHECK(code_of([](CollectionSpec& s) { s.vectors[0].dim = store::kMaxDim + 1; }) == Code::kTooLarge);
   CHECK(code_of([](CollectionSpec& s) { s.vectors[0].model = std::string(513, 'm'); }) == Code::kTooLarge);
   CHECK(code_of(many_vectors(17)) == Code::kTooLarge);

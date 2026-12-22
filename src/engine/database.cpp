@@ -158,9 +158,19 @@ Status Database::close() {
 
 // --- Changes ---
 
-Result<uint64_t> Database::create_collection(const CollectionSpec& spec) { return impl_->seq_of(CreateCall{spec}); }
+// A wrong request is refused here, before anybody looks at the state of the database. The committer
+// checks it again.
+Result<uint64_t> Database::create_collection(const CollectionSpec& spec) {
+  VW_TRY(impl_->usable());
+  VW_TRY(make_schema(spec, 1, 1).status());
+  return impl_->seq_of(CreateCall{spec});
+}
 Result<uint64_t> Database::drop_collection(const std::string& name) { return impl_->seq_of(DropCall{name}); }
 Result<uint64_t> Database::change_schema(const std::string& collection, const SchemaChange& change) {
+  VW_TRY(impl_->usable());
+  const auto view = impl_->view();
+  VW_ASSIGN(const CollectionView* found, view->snapshot.collection(collection));
+  VW_TRY(vw::change_schema(*found->schema, change, found->totals, view->snapshot.seq + 1).status());
   return impl_->seq_of(ChangeCall{collection, change});
 }
 
@@ -186,6 +196,7 @@ Result<WriteResult> Database::remove(const std::string& collection, const std::v
 
 Result<WriteResult> Database::remove_where(const std::string& collection, const filter::Filter& filter, Durability durability) {
   VW_TRY(impl_->usable());
+  VW_TRY(filter::check_filter(filter));
   return impl_->jobs->write(RemoveWhereCall{collection, filter}, durability);
 }
 

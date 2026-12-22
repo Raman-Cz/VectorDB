@@ -152,6 +152,43 @@ TEST_CASE("A2-3: after a failed sync or write of the log, nothing is written, pu
   CHECK(ended > 60);
 }
 
+TEST_CASE("a failed read changes nothing, and the next try works") {
+  // Decisions 11 and 40 of docs/reviews/open-questions-checker.md.
+  const std::vector<Action> actions = crossing_actions();
+  uint64_t reads = 0;
+  std::string expected;
+  {
+    Machine m(History::kSeed, tiny_memtable());
+    REQUIRE_OK(m.open());
+    for (const Action& action : actions) REQUIRE_OK(action.run(m));
+    reads = m.fs.reads();
+    expected = contents(*m.db);
+  }
+  int failed = 0;
+  for (uint64_t n = 1; n <= reads; ++n) {
+    CAPTURE(n);
+    Machine m(History::kSeed, tiny_memtable());
+    m.fs.fail_read_at(n);
+    const auto check = [&](const Status& status) {
+      if (status.ok()) return true;
+      ++failed;
+      CHECK_CODE(status, Code::kIoError);
+      if (m.db != nullptr) CHECK_FALSE(m.db->stats().read_only);
+      return false;
+    };
+    if (!check(m.open())) REQUIRE_OK(m.open());
+    for (const Action& action : actions) {
+      CAPTURE(action.name);
+      // "close and open" closes the old database first. Its second run opens the folder only.
+      if (!check(action.run(m))) REQUIRE_OK(m.db == nullptr ? m.open() : action.run(m));
+    }
+    CHECK(contents(*m.db) == expected);
+    REQUIRE_OK(m.db->flush().status());
+    History::check_files(m);
+  }
+  CHECK(failed > 20);
+}
+
 TEST_CASE("random workloads: a crash at a random operation, and another one during the open") {
   for (uint64_t seed = seed_or(1), end = seed + 150; seed < end; ++seed) {
     CAPTURE(seed);

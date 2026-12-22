@@ -14,7 +14,8 @@ namespace vw {
 // Writes one segment with these rows, syncs it and opens it. `schema` is the one of the seq at
 // which the rows were picked.
 // kResourceExhausted: the disk is full. The file is in Shared::unused, and the engine goes on.
-// After any other error the engine has stopped writing.
+// After a failed write or sync, the engine has stopped writing (Health). After any other error, for
+// example a failed read, it goes on, and the call can be tried again.
 Result<LiveSegment> write_new_segment(Shared& shared, const store::Schema& schema, const std::vector<Pick>& picks);
 
 // Writes the rows that are visible at the seq of the seal, one collection after the other. The

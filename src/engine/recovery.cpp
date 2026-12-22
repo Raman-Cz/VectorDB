@@ -65,7 +65,7 @@ class Opening {
       return damaged("the folder " + shared_.folder + " has data files, but no MANIFEST. Nothing was changed");
     }
     // The name of the folder itself is not safe yet, whoever created it.
-    if (!VW_PLANT("engine.parent_folder_not_synced")) VW_TRY(fs_.sync_folder(parent_folder(shared_.folder)));
+    if (!VW_PLANT("engine.parent_folder_not_synced")) VW_TRY(make_folder_name_safe());
     store::Manifest empty;
     shared_.env.random.fill(empty.database_id);
     shared_.env.random.fill(empty.secret);
@@ -73,6 +73,16 @@ class Opening {
     // Without this file, a crash after the first log would look like a lost manifest.
     if (!VW_PLANT("engine.no_empty_manifest_first")) VW_TRY(store::publish_manifest(fs_, shared_.folder, empty));
     return empty;
+  }
+
+  // After a failed sync, a second one would report success, although the name is not safe. So the
+  // folder goes away, and the next open creates it again. The lock is held until the end.
+  Status make_folder_name_safe() {
+    const Status synced = fs_.sync_folder(parent_folder(shared_.folder));
+    if (synced.ok() || VW_PLANT("engine.unsafe_folder_stays")) return synced;
+    static_cast<void>(fs_.remove(join_path(shared_.folder, "LOCK")));
+    static_cast<void>(fs_.remove_folder(shared_.folder));  // fails if somebody has other files there
+    return synced;
   }
 
   Status open_segments() {
@@ -212,6 +222,7 @@ class Opening {
     auto log = wal::LogWriter::create(fs_, shared_.folder, {manifest_.database_id, manifest_.secret}, number,
                                       manifest_.epoch, next_group_);                              // step 7
     if (!log.ok()) {
+      if (log.status().code() != Code::kResourceExhausted) shared_.health.stop_writing(log.status());
       discard(shared_, flush.value());
       return give_up(log.status());
     }
@@ -226,10 +237,10 @@ class Opening {
     return delete_unused(shared_);
   }
 
-  // A full disk ends the open. The files that it has written so far take space for nothing. After
-  // any other error nothing may be deleted.
+  // The files that this open has written so far take space for nothing. After a failed write or
+  // sync, delete_unused() does nothing.
   Status give_up(const Status& error) {
-    if (error.code() == Code::kResourceExhausted) static_cast<void>(delete_unused(shared_));
+    static_cast<void>(delete_unused(shared_));
     return error;
   }
 

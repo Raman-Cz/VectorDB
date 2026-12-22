@@ -225,6 +225,7 @@ Status Jobs::build_ready() {
     std::lock_guard lock(mutex_);
     built_ = std::move(built);
     stage_ = Stage::kBuilt;
+    if (status.ok()) retry_at_ms_ = 0;
   }
   wake_committer_.notify_one();
   if (shared_.health.read_only()) wake_flush_callers();
@@ -242,11 +243,12 @@ Status Jobs::publish_built() {
   }
   const bool was_built = built->ok();
   const Status status = was_built ? committer_->publish_flush(built->value()) : built->status();
-  const bool full = status.code() == Code::kResourceExhausted;
-  if (full) static_cast<void>(committer_->note_full_disk());  // an error of it ends the writing
+  // A full disk or a failed read. The engine goes on, and the same step runs again later.
+  const bool again = !status.ok() && !shared_.health.read_only();
+  if (again) static_cast<void>(committer_->note_failed_flush(status));  // an error of it ends the writing
   {
     std::lock_guard lock(mutex_);
-    if (status.ok() || !full) {
+    if (!again) {
       stage_ = Stage::kNone;
       flushing_ = nullptr;
     } else if (was_built) {
@@ -262,7 +264,7 @@ Status Jobs::publish_built() {
   }
   flushed_.notify_all();
   // The worker sleeps without a limit while nothing is ready. It waits for the time of the retry itself.
-  if (full && !VW_PLANT("engine.failed_flush_not_tried_again")) wake_flusher_.notify_one();
+  if (again && !VW_PLANT("engine.failed_flush_not_tried_again")) wake_flusher_.notify_one();
   if (status.ok()) offer_flush();
   return status;
 }

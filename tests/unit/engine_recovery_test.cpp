@@ -112,6 +112,27 @@ TEST_CASE("A13: data files without a manifest are never a new database") {
   check_refused(m, Code::kDamaged);
 }
 
+TEST_CASE("a new folder whose name could not be made safe goes away again") {
+  // Question 39: a second sync of the parent folder reports success, but the name is not safe.
+  for (uint64_t seed = 1; seed <= 20; ++seed) {
+    CAPTURE(seed);
+    Machine m(seed);
+    REQUIRE_OK(m.open());
+    const std::vector<std::string> trace = m.fs.trace();
+    const auto line = std::ranges::find_if(trace, [](const std::string& l) { return l.ends_with("sync folder ."); });
+    REQUIRE(line != trace.end());
+    Machine again(seed);
+    again.fs.fail_sync_at(std::stoull(*line));
+    CHECK_CODE(again.open(), Code::kIoError);
+    CHECK_CODE(again.fs.list("db").status(), Code::kNotFound);
+    REQUIRE_OK(again.open());
+    must(again.db->create_collection(docs_spec()));
+    again.power_cut();
+    REQUIRE_OK(again.open());
+    CHECK(again.db->stats().collections.size() == 1);
+  }
+}
+
 TEST_CASE("files with other names are neither data nor garbage") {
   Machine m;
   REQUIRE_OK(m.fs.create_folder("db"));

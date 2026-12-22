@@ -1,4 +1,6 @@
 // Requests of one caller, in manual mode.
+#include <algorithm>
+
 #include "engine_test_machine.h"
 
 using namespace vw;
@@ -56,14 +58,13 @@ TEST_CASE("set changes the named parts, reports missing rows and creates none") 
   CHECK(m.db->stats().collections.at("docs").rows == 1);
 }
 
-TEST_CASE("two changes of one row in one set both count, in their order") {
+TEST_CASE("the last of two changes of one row in one set wins, and the other has no effect") {
   DocsMachine m;
   m.put("a", 1);
   RowChange first{"a", {}, {}, {{"x", value(1)}, {"y", value(1)}}};
   RowChange second{"a", {}, {{"body", std::nullopt}}, {{"y", value(2)}}};
   CHECK(must(m.db->set("docs", {first, second})).changed == 1);
   Row expected = numbered_row("a", 1);
-  expected.metadata["x"] = value(1);
   expected.metadata["y"] = value(2);
   expected.texts.clear();
   CHECK(describe(must(m.db->get("docs", {"a"}, kAll)).rows.at(0)) == describe(expected));
@@ -76,9 +77,59 @@ TEST_CASE("remove counts the rows that existed, each once") {
   CHECK(must(m.db->remove("docs", {"a", "zz", "a"})).deleted == 1);
   CHECK(m.number_of("a") == -1);
   CHECK(m.number_of("b") == 2);
-  const WriteResult nothing = must(m.db->remove("docs", {"a"}));  // it is a request too, with its own seq
-  CHECK(nothing.deleted == 0);
-  CHECK(nothing.seq == 5);
+}
+
+TEST_CASE("a write that changes nothing is not logged, and answers with the current seq") {
+  DocsMachine m;
+  m.put("a", 1);
+  const uint64_t operations = m.fs.operations();
+  CHECK(must(m.db->put("docs", {})).seq == 2);
+  CHECK(must(m.db->set("docs", {})).seq == 2);
+  const WriteResult set = must(m.db->set("docs", {{"zz", {}, {}, {{"n", value(1)}}}}));
+  CHECK(set.seq == 2);
+  CHECK(set.missing == std::vector<std::string>{"zz"});
+  CHECK(must(m.db->remove("docs", {"zz"})).seq == 2);
+  const WriteResult removed = must(m.db->remove_where("docs", equals("n", value(9))));
+  CHECK(removed.seq == 2);
+  CHECK(removed.deleted == 0);
+  CHECK(removed.durability == Durability::kDisk);
+  CHECK(m.fs.operations() == operations);
+}
+
+TEST_CASE("a `disk` write that changes nothing makes safe what it has seen") {
+  for (uint64_t seed = 1; seed <= 10; ++seed) {
+    DocsMachine m(seed);
+    m.put("a", 1);
+    m.remove("a", Durability::kOs);
+    CHECK(must(m.db->remove("docs", {"a"}, Durability::kOs)).durability == Durability::kOs);
+    const WriteResult again = must(m.db->remove("docs", {"a"}));  // "the row is gone, and it stays gone"
+    CHECK(again.deleted == 0);
+    CHECK(again.durability == Durability::kDisk);
+    m.power_cut();
+    REQUIRE_OK(m.open());
+    CHECK(m.number_of("a") == -1);
+  }
+}
+
+TEST_CASE("a purge age is reached although somebody sets the wall clock back") {
+  struct TwoClocks : Clock {
+    uint64_t wall_ms() override { return wall; }
+    uint64_t steady_ms() override { return steady; }
+    uint64_t wall = 1'800'000'000'000;
+    uint64_t steady = 1000;
+  } clock;
+  SimFs fs(1);
+  SimRandom random(1);
+  Env env{fs, clock, random};
+  const auto db = must(Database::open(env, "db", manual_options()));
+  must(db->create_collection(docs_spec()));
+  must(db->put("docs", {numbered_row("a", 1)}));
+  must(db->remove("docs", {"a"}));
+  clock.wall -= uint64_t{10} * 365 * 24 * 3600 * 1000;
+  clock.steady += manual_options().purge_age_ms;
+  must(db->put("docs", {numbered_row("b", 1)}));
+  const std::vector<Step> steps = db->possible_steps();
+  CHECK(std::ranges::find(steps, Step::kFlushBuild) != steps.end());
 }
 
 TEST_CASE("remove_where deletes what count_where counts, by declared fields only") {
