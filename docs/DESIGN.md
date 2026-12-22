@@ -76,6 +76,7 @@ One thread, the **committer**, makes every change to the shared state. Workers d
 - Before each group, the committer checks the free space. Below 256 MiB plus the group, it refuses the request before the log. Deletes need only 32 MiB plus the group. A full disk then rarely reaches the log.
 - A worker's new file: the worker deletes the file, and the engine continues. While the last flush failed this way, writes get `resource_exhausted`, and the engine tries the flush again at most once per second.
 - A new log or `MANIFEST.tmp`: the committer deletes the file and changes nothing in memory. The old snapshot, `flushed_seq` and marks stay. If no new log can be created, the memtable is not sealed.
+- A full disk can also refuse to delete a file. A left-over `MANIFEST.tmp` or data file does no harm: the committer keeps a list and tries again later. A left-over new log could later hide confirmed groups, so then the engine becomes read-only.
 - A sync that reports "disk full" is a failed sync, not a full disk.
 
 ## 5. Log
@@ -115,6 +116,8 @@ File name: `<number>.wal`. Integers are little-endian.
 **Reading at open.** The manifest names the oldest live log and its first group number.
 1. Ignore logs with a lower number. Refuse to open if the oldest live log is missing.
 2. A file with a bad header and no valid group in any block is ignored. If it holds a valid group, refuse.
+   A complete header with another file number or another database id counts as bad if the file has at most 4096 bytes. Otherwise refuse.
+   *After a power cut, a new file can show old bytes of a removed log. Groups enter a file only after its header was synced, so such a file never held one. A longer file is a log that somebody renamed or copied.*
 3. Read groups in order. Check magic, length, CRC, epoch and group number. The epoch of a group must equal the epoch in the header **of its own file**. The epoch in the manifest is not used here.
 4. If a read returns an error, refuse to open.
 5. At the first bad group `B`, look at all later blocks of this file and at all later files.
@@ -240,7 +243,9 @@ The ranges include a small margin for rounding. Memtable rows are scanned with f
 **Graph (HNSW).** Built for a segment and field with 100,000 rows or more, in a separate step after the segment is published.
 - Equal vectors share one node with a list of rows. Copies then cannot fill the candidate list.
 - The build uses codes for distances. For `dot`, one number is added to each vector so that the product becomes a distance. That number is kept outside the codes, and rows are inserted longest first.
-- After the build we walk the graph and list the nodes that we cannot reach. They are always ranked in full.
+- **Every row is found by its own vector.** After the build we search each node once with its own vector, at effort 100. A node that is not found becomes an **extra start**: every later search also begins there. From one start inside a lost group, the walk reaches the rest of the group.
+- If more than one node in 20 is an extra start, the graph is not used.
+- The graph file holds the metric, the dimension and a checksum of the codes. A graph of other vectors is refused.
 - **A graph must earn its place.** We search it with 200 stored rows and compare with the scan. If recall@10 at effort 100 is below 0.95, the graph is not used, and the stats say so.
 
 **Planner,** for each segment:
@@ -303,7 +308,7 @@ A backup needs no flush. It costs up to 256 MiB of log for each live log.
 
 ## 14. Quality report
 
-- **On request:** compare graph and scan on stored rows or on given queries.
+- **On request:** compare graph and scan on stored rows, or better on queries that the user gives. In the review, stored rows gave recall 0.96 and queries of another kind gave 0.58 on the same graph.
 - **Live:** copy graph searches with their snapshot until there are 100 in 24 hours, then about 1%. Exact searches are counted, not sampled. The copy never blocks a search.
 - A returned row is correct if its score reaches the k-th true score. The report gives the mean, a Wilson 95% range, the value that 5% of the queries are at or below, and the sample size, for filtered and unfiltered searches apart. Below 100 samples it says "not enough data".
 - A flush, merge or purge drops waiting samples and counts them. Queries are never written to disk.

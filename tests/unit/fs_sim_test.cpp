@@ -1,16 +1,10 @@
 // The simulated disk must be at least as harsh as a real one. These tests check the disk itself.
-#include <set>
-
-#include "fs/sim_fs.h"
-#include "test_util.h"
+#include "fs_test_disk.h"
 
 using namespace vw;
-using vw::test::bytes_of;
-using vw::test::must;
+using namespace vw::test;
 
 namespace {
-
-Bytes block(uint8_t value, size_t size = kBlockSize) { return Bytes(size, value); }
 
 // Runs `body` on a fresh disk for many seeds.
 template <class Body>
@@ -179,20 +173,6 @@ TEST_CASE("the disk stops at the chosen operation and stays stopped") {
   CHECK_CODE(fs.list("db").status(), Code::kIoError);
   fs.power_cut();
   CHECK_FALSE(fs.stopped());
-}
-
-TEST_CASE("a full disk refuses growth but still allows a file to be removed") {
-  SimFs fs(1);
-  REQUIRE_OK(fs.create_folder("db"));
-  fs.set_capacity(3 * kBlockSize);
-  auto file = must(fs.create("db/a"));
-  REQUIRE_OK(file->write_at(0, block(1, 2 * kBlockSize)));
-  CHECK(must(fs.free_space("db")) == kBlockSize);
-  CHECK_CODE(file->write_at(2 * kBlockSize, block(2, 2 * kBlockSize)), Code::kResourceExhausted);
-  CHECK(must(file->size()) == 2 * kBlockSize);
-  REQUIRE_OK(file->write_at(0, block(3)));
-  REQUIRE_OK(fs.remove("db/a"));
-  CHECK(must(fs.free_space("db")) == 3 * kBlockSize);
 }
 
 TEST_CASE("one seed gives one run") {
