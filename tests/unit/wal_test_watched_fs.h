@@ -30,6 +30,7 @@ class WatchedFs final : public Fs {
   Status rename(const std::string&, const std::string&) override { return unexpected(); }
   Status remove(const std::string&) override { return unexpected(); }
   Status create_folder(const std::string&) override { return unexpected(); }
+  Status remove_folder(const std::string&) override { return unexpected(); }
   Result<uint64_t> free_space(const std::string&) override { return unexpected(); }
   Result<std::unique_ptr<FolderLock>> lock(const std::string&, const std::string&) override { return unexpected(); }
 

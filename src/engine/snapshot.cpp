@@ -46,6 +46,7 @@ Result<GetResult> get_rows(const Snapshot& snapshot, const std::string& collecti
                            const std::vector<std::string>& ids, Include include) {
   VW_ASSIGN(const CollectionView* view, snapshot.collection(collection));
   if (ids.size() > kMaxRowsPerRequest) return Status(Code::kTooLarge, "one request can ask for at most 10,000 ids");
+  for (const std::string& id : ids) VW_TRY(check_id(id));
   GetResult result;
   result.seq = snapshot.seq;
   for (const std::string& id : ids) {
@@ -62,7 +63,8 @@ Result<GetResult> get_rows(const Snapshot& snapshot, const std::string& collecti
 
 Result<ListResult> list_rows(const Snapshot& snapshot, const std::string& collection, const ListRequest& request) {
   VW_ASSIGN(const CollectionView* view, snapshot.collection(collection));
-  if (request.limit == 0 || request.limit > kMaxRowsPerRequest) return invalid("limit must be 1 to 10,000");
+  if (request.limit == 0) return invalid("limit must be at least 1");
+  if (request.limit > kMaxRowsPerRequest) return Status(Code::kTooLarge, "limit can be at most 10,000");
   uint32_t missing_vector = 0;
   if (!request.missing_vector.empty()) {
     VW_ASSIGN(const store::VectorField* field, vector_field_named(*view->schema, request.missing_vector));
@@ -114,7 +116,7 @@ Result<std::vector<RowPlace>> rows_that_match(const CollectionView& view, uint64
   VW_TRY(filter::check_filter(filter));
   for (const std::string& field : filter::fields_of(filter)) {
     if (field_named(view.schema->fields, field) != nullptr || VW_PLANT("engine.delete_by_undeclared_field")) continue;
-    return invalid("a delete by filter can use declared fields only, and " + field + " is not declared");
+    return Status(Code::kNotFound, "a delete by filter can use declared fields only, and " + field + " is not declared");
   }
   VW_ASSIGN(const Matching rows, match_rows(view, seq, filter, {}));
   std::vector<RowPlace> places;

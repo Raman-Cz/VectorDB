@@ -26,9 +26,12 @@ SmallWorld::SmallWorld() : World(test_schema()) {
 TEST_CASE("get gives one answer for each id, in the order of the request, also for a repeated id") {
   const SmallWorld world;
   const auto get = [&](const std::vector<std::string>& ids) { return get_rows(*world.snapshot(), "docs", ids, {}); };
-  const GetResult got = must(get({"b", "none", "B", "b", "", "none", std::string(600, 'x'), "\xFF"}));
+  const GetResult got = must(get({"b", "none", "B", "b", "none"}));
   CHECK(ids_of(got.rows) == std::vector<std::string>{"b", "B", "b"});
-  CHECK(got.missing == std::vector<std::string>{"none", "", "none", std::string(600, 'x'), "\xFF"});
+  CHECK(got.missing == std::vector<std::string>{"none", "none"});
+  CHECK_CODE(get({"b", ""}).status(), Code::kInvalidArgument);
+  CHECK_CODE(get({"b", "\xFF"}).status(), Code::kInvalidArgument);
+  CHECK_CODE(get({"b", std::string(513, 'x')}).status(), Code::kTooLarge);
   CHECK(got.seq == 2);
   CHECK(must(get({})).rows.empty());
   CHECK(must(get(std::vector<std::string>(10'000, "a"))).rows.size() == 10'000);
@@ -60,7 +63,7 @@ TEST_CASE("list goes through all pages in the order of the id bytes, and the las
   };
   REQUIRE_OK(code([](ListRequest& r) { r.limit = 10'000; }));
   CHECK_CODE(code([](ListRequest& r) { r.limit = 0; }), Code::kInvalidArgument);
-  CHECK_FALSE(code([](ListRequest& r) { r.limit = 10'001; }).ok());
+  CHECK_CODE(code([](ListRequest& r) { r.limit = 10'001; }), Code::kTooLarge);
   CHECK_CODE(code([](ListRequest& r) { r.missing_vector = "v9"; }), Code::kNotFound);
   CHECK_CODE(code([](ListRequest& r) { r.filter = filter::Filter{filter::Op::kNot, "", {}, {}}; }), Code::kInvalidArgument);
 }
@@ -71,7 +74,7 @@ TEST_CASE("a delete by filter may use declared fields only, on every level of th
   const filter::Filter declared{filter::Op::kEq, "tenant", {value("t")}, {}};
   const filter::Filter undeclared{filter::Op::kEq, "lang", {value("en")}, {}};
   CHECK(must(rows(declared)).size() == 1);
-  CHECK_CODE(rows(undeclared).status(), Code::kInvalidArgument);
-  CHECK_CODE(rows({filter::Op::kOr, "", {}, {declared, {filter::Op::kNot, "", {}, {undeclared}}}}).status(), Code::kInvalidArgument);
+  CHECK_CODE(rows(undeclared).status(), Code::kNotFound);
+  CHECK_CODE(rows({filter::Op::kOr, "", {}, {declared, {filter::Op::kNot, "", {}, {undeclared}}}}).status(), Code::kNotFound);
   CHECK_CODE(rows({filter::Op::kNot, "", {}, {}}).status(), Code::kInvalidArgument);
 }

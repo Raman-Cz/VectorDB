@@ -1,0 +1,72 @@
+// The committer without a Database around it. Only here can several calls wait at the same moment
+// without threads.
+#pragma once
+
+#include <deque>
+#include <future>
+#include <list>
+
+#include "engine/recovery.h"
+#include "engine_test_machine.h"
+
+namespace vw::test {
+
+class Bench {
+ public:
+  explicit Bench(const Options& options = manual_options(), uint64_t seed = 1)
+      : fs(seed), shared(env, "db", options), opened(must(open_folder(shared))) {
+    must(commit(CreateCall{docs_spec()}));
+  }
+
+  Committer& committer() { return *opened.committer; }
+  std::shared_ptr<const Published> view() { return committer().view().get(); }
+  std::shared_ptr<const store::Schema> schema(const std::string& name = "docs") { return view()->snapshot.collections.at(name)->schema; }
+
+  // --- Calls that are ready to wait. ---
+  Call put(const std::vector<Row>& rows) { return must(make_put(*schema(), rows)); }
+  Call put(const std::string& id, int n) { return put({numbered_row(id, n)}); }
+  Call set(const std::string& id, const std::string& key, int n) {
+    return must(make_set(*schema(), {RowChange{id, {}, {}, {{key, value(n)}}}}));
+  }
+  Call remove(std::vector<std::string> ids) { return must(make_remove("docs", std::move(ids))); }
+
+  // Puts a call at the end of the queue. Its answer comes with a later commit().
+  std::future<Result<WriteResult>> wait(Call call, Durability level = Durability::kDisk) {
+    Waiting& waiting = calls_.emplace_back(std::move(call), level);
+    queue_.push_back(&waiting);
+    return waiting.answer.get_future();
+  }
+  // Commits everything that waits. Returns the number of groups.
+  int commit_all() {
+    int groups = 0;
+    for (; !queue_.empty(); ++groups) committer().commit(queue_);
+    return groups;
+  }
+  Result<WriteResult> commit(Call call, Durability level = Durability::kDisk) {
+    auto answer = wait(std::move(call), level);
+    commit_all();
+    return answer.get();
+  }
+  int number_of(const std::string& id) {
+    const GetResult got = must(get_rows(view()->snapshot, "docs", {id}, kAll));
+    return got.rows.empty() ? -1 : static_cast<int>(std::get<int64_t>(got.rows[0].metadata.at("n").data));
+  }
+  uint64_t syncs() const {
+    uint64_t count = 0;
+    for (const std::string& line : fs.trace()) count += line.find(" sync ") != std::string::npos ? 1 : 0;
+    return count;
+  }
+
+  SimFs fs;
+  SimClock clock;
+  SimRandom random{1};
+  Env env{fs, clock, random};
+  Shared shared;
+  Opened opened;
+
+ private:
+  std::list<Waiting> calls_;
+  std::deque<Waiting*> queue_;
+};
+
+}  // namespace vw::test

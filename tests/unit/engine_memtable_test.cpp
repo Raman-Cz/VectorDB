@@ -242,10 +242,11 @@ TEST_CASE("an id has 1 to 512 bytes, valid UTF-8 and no control characters") {
   REQUIRE_OK(check_id("a"));
   REQUIRE_OK(check_id(std::string(512, 'x')));
   REQUIRE_OK(check_id("\xE2\x82\xAC \xF0\x9F\x98\x80"));
-  for (const std::string& bad : {std::string(), std::string(513, 'x'), std::string("a\0b", 3), std::string("a\nb"),
+  for (const std::string& bad : {std::string(), std::string("a\0b", 3), std::string("a\nb"),
                                  std::string("\x7F"), std::string("\xC2\x85"), std::string("\xFF"), std::string("a\xE2\x82")}) {
     CHECK_CODE(check_id(bad), Code::kInvalidArgument);
   }
+  CHECK_CODE(check_id(std::string(513, 'x')), Code::kTooLarge);
 }
 
 TEST_CASE("a schema with an unknown metric or type is damaged") {
