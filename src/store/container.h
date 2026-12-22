@@ -1,7 +1,7 @@
 // The common form of every file except the log: a header, named sections, a footer, a tail.
 // Promise: no byte reaches the caller before its checksum was checked, and a file with a wrong
 // identity, version or unknown reader flag is refused.
-// Design: docs/DESIGN.md section 6.
+// Design: docs/DESIGN.md section 6. The byte layout is the table at the top of container.cpp.
 #pragma once
 
 #include <array>
@@ -18,6 +18,9 @@ namespace vw::store {
 
 inline constexpr uint32_t kFormatVersion = 1;
 inline constexpr uint64_t kChunkSize = 64 * 1024;  // one checksum for each chunk
+inline constexpr uint64_t kMaxSectionName = 128;
+// Keeps the footer of a hostile file small, whatever size the file claims.
+inline constexpr uint64_t kMaxSections = 4096;
 
 using Id16 = std::array<uint8_t, 16>;
 
@@ -29,7 +32,8 @@ struct FileIdentity {
   uint64_t number;  // 0 for the manifest
 };
 
-// "<number>.seg" and "<number>.graph", and back. A name that is not ours gives number 0.
+// "<number>.seg" and "<number>.graph" with at least 8 digits, and back. Each number has exactly
+// one accepted spelling. A name that is not ours gives number 0. The manifest has a fixed name.
 std::string file_name(FileKind kind, uint64_t number);
 struct ParsedName {
   FileKind kind;
@@ -38,6 +42,8 @@ struct ParsedName {
 ParsedName parse_name(const std::string& name);
 
 // Writes sections one after the other, so a large file never has to be in memory as a whole.
+// After the first error every later call returns that error, and the file stays incomplete.
+// The writer never deletes the file: after a failed sync the engine must not delete anything.
 class ContainerWriter {
  public:
   ContainerWriter(std::unique_ptr<File> file, const FileIdentity& identity);
@@ -45,7 +51,9 @@ class ContainerWriter {
   Status begin_section(const std::string& name);
   Status append(ByteSpan bytes);
   Status add_section(const std::string& name, ByteSpan bytes);
-  // Footer, tail, sync. The file is complete only after this returns ok.
+  // Header, sync, footer and tail, sync. The file is complete only after this returns ok.
+  // The first sync makes the body safe before a tail exists. A file with a valid tail is
+  // therefore complete, also after a power cut in the middle of this call.
   Status finish();
   uint64_t size() const { return offset_; }
 
@@ -55,12 +63,20 @@ class ContainerWriter {
     uint64_t offset;
     uint64_t length;
   };
-  Status flush_buffer();
+  Status keep(Status status);  // remembers the first error
+  Status ready() const;
+  Status add_to_body(ByteSpan bytes);
+  Status pad_body();
+  Status write_chunks(ByteSpan bytes);
+  Status write_end();
   std::unique_ptr<File> file_;
+  FileIdentity identity_;
+  Status first_error_;
+  bool finished_ = false;
   std::vector<Section> sections_;
   std::vector<uint32_t> chunk_checksums_;
-  Bytes buffer_;         // bytes that wait for a full chunk
-  uint64_t offset_ = 0;  // logical end of the file, buffer included
+  Bytes buffer_;     // bytes that wait for a full chunk
+  uint64_t offset_;  // logical end of the file, buffer included
 };
 
 class ContainerReader {
@@ -73,11 +89,12 @@ class ContainerReader {
   Result<uint64_t> length(const std::string& name) const;
   // The whole section, checked. A missing section is kDamaged.
   Result<Bytes> read(const std::string& name) const;
-  // Reads into memory that the caller owns; out.size() must equal the length.
+  // Reads into memory that the caller owns; out.size() must equal the length. After an error,
+  // `out` holds zeros.
   Status read_into(const std::string& name, std::span<uint8_t> out) const;
   // A part of a section. Checks every chunk that it touches. Safe for many threads at once.
   Result<Bytes> read_part(const std::string& name, uint64_t offset, uint64_t length) const;
-  // Reads every byte of the file once and checks it.
+  // Reads every byte of the file once and checks it, header, footer and tail included.
   Status check_all() const;
   uint64_t file_size() const { return file_size_; }
 
@@ -86,11 +103,18 @@ class ContainerReader {
     std::string name;
     uint64_t offset;
     uint64_t length;
+    friend bool operator==(const Section&, const Section&) = default;
   };
   ContainerReader() = default;
+  // Reads and checks header, tail and footer of `file` into `into`.
+  static Status load(File& file, const FileIdentity& expected, ContainerReader& into);
+  Status parse_footer(ByteSpan footer, uint64_t footer_at);
   Result<const Section*> find(const std::string& name) const;
   Status read_checked(uint64_t offset, std::span<uint8_t> out) const;
+  Status read_chunk(uint64_t index, std::span<uint8_t> out) const;
+  uint64_t chunk_length(uint64_t index) const;
   std::unique_ptr<File> file_;
+  FileIdentity identity_{};
   std::vector<Section> sections_;
   std::vector<uint32_t> chunk_checksums_;
   uint64_t body_size_ = 0;
