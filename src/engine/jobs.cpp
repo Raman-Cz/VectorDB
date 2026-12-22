@@ -1,0 +1,302 @@
+#include "engine/jobs.h"
+
+#include <algorithm>
+#include <utility>
+
+#include "base/check.h"
+#include "base/plant.h"
+
+namespace vw {
+namespace {
+
+constexpr uint64_t kIdleMs = 60'000;  // a sleeping committer looks at the wall clock this often
+
+Status closed() { return invalid("the database is closed"); }
+
+}  // namespace
+
+Jobs::Jobs(Shared& shared, std::unique_ptr<Committer> committer) : shared_(shared), committer_(std::move(committer)) {
+  if (shared_.options.manual) return;
+  committer_thread_ = std::thread([this] { run_committer(); });
+  flusher_thread_ = std::thread([this] { run_flusher(); });
+}
+
+Jobs::~Jobs() { static_cast<void>(stop()); }
+
+Status Jobs::stop() {
+  if (std::exchange(stopped_, true)) return {};
+  {
+    std::lock_guard lock(mutex_);
+    stopping_ = true;
+  }
+  wake_committer_.notify_all();
+  wake_flusher_.notify_all();
+  room_.notify_all();
+  flushed_.notify_all();
+  if (committer_thread_.joinable()) committer_thread_.join();
+  if (flusher_thread_.joinable()) flusher_thread_.join();
+  std::lock_guard turn(turn_);
+  // A flush that was built and not published leaves orphans. The next open deletes them.
+  if (shared_.health.read_only()) return {};
+  return committer_->seal_log();
+}
+
+// --- Callers ---
+
+Result<WriteResult> Jobs::write(Call call, Durability level) {
+  Waiting waiting(std::move(call), level);
+  auto answer = waiting.answer.get_future();
+  if (shared_.options.manual) {
+    std::deque<Waiting*> taken{&waiting};
+    take_turn(taken);
+    return answer.get();
+  }
+  {
+    std::unique_lock lock(mutex_);
+    room_.wait(lock, [&] { return stopping_ || queued_bytes_ == 0 || queued_bytes_ + waiting.bytes <= kQueueBytes; });
+    if (stopping_) return closed();
+    queued_bytes_ += waiting.bytes;
+    queue_.push_back(&waiting);
+  }
+  wake_committer_.notify_one();
+  return answer.get();
+}
+
+Result<uint64_t> Jobs::flush() {
+  const uint64_t target = view().get()->snapshot.seq;
+  const auto done = [&] { return view().flushed_seq.load() >= target; };
+  if (shared_.options.manual) {
+    while (!done()) VW_TRY(flush_in_steps());
+    return target;
+  }
+  std::unique_lock lock(mutex_);
+  const uint64_t failures = flush_failures_;
+  flush_target_ = std::max(flush_target_, target);
+  wake_committer_.notify_one();
+  flushed_.wait(lock, [&] { return done() || stopping_ || shared_.health.read_only() || flush_failures_ != failures; });
+  if (done()) return target;
+  if (shared_.health.read_only()) return shared_.health.error();
+  return stopping_ ? closed() : last_failure_;
+}
+
+Status Jobs::flush_in_steps() {
+  if (shared_.health.read_only()) return shared_.health.error();
+  Stage stage = Stage::kNone;
+  {
+    std::lock_guard lock(mutex_);
+    stage = stage_;
+  }
+  if (stage == Stage::kReady) return build_ready();
+  std::lock_guard turn(turn_);
+  return stage == Stage::kNone ? seal_memtable() : publish_built();
+}
+
+// --- The committer ---
+
+void Jobs::refuse_all(std::deque<Waiting*>& taken, const Status& status) {
+  for (Waiting* waiting : taken) waiting->finish(status);
+  taken.clear();
+}
+
+void Jobs::take_turn(std::deque<Waiting*>& taken) {
+  std::lock_guard turn(turn_);
+  if (!shared_.health.read_only()) work(taken);
+  if (!shared_.health.read_only()) return;
+  // Everybody who still waits gets an answer now. These calls are surely not in the log.
+  refuse_all(taken, shared_.health.error());
+  flushed_.notify_all();
+}
+
+void Jobs::work(std::deque<Waiting*>& taken) {
+  if (!shared_.options.manual) {
+    bool built = false;
+    {
+      std::lock_guard lock(mutex_);
+      built = stage_ == Stage::kBuilt && retry_is_due();
+    }
+    if (built) static_cast<void>(publish_built());  // an error is kept for flush() and the next try
+  }
+  if (shared_.health.read_only()) return;
+  if (!taken.empty()) committer_->commit(taken);
+  if (!shared_.options.manual) static_cast<void>(committer_->run_timers());  // an error ends the writing
+  bool asked = false;
+  bool may_try = false;
+  {
+    std::lock_guard lock(mutex_);
+    asked = flush_is_asked();
+    may_try = retry_is_due();
+  }
+  if ((asked || committer_->wants_flush()) && may_try) static_cast<void>(seal_memtable());
+}
+
+bool Jobs::flush_is_asked() const {
+  return flush_target_ > view().flushed_seq.load() && committer_->has_unsealed() && committer_->sealed_count() < kMaxSealed &&
+         !shared_.health.read_only();
+}
+
+bool Jobs::retry_is_due() const { return shared_.env.clock.steady_ms() >= retry_at_ms_; }
+
+bool Jobs::must_wake(const std::deque<Waiting*>& taken) const {
+  if (stopping_ || !queue_.empty()) return true;
+  if (stage_ == Stage::kBuilt && retry_is_due()) return true;
+  if (!taken.empty() && !(committer_->puts_must_wait() && !is_delete(taken.front()->call))) return true;
+  return flush_is_asked() && retry_is_due();
+}
+
+std::chrono::milliseconds Jobs::wait_time() const {
+  uint64_t ms = committer_->ms_until_timer().value_or(kIdleMs);
+  const uint64_t now = shared_.env.clock.steady_ms();
+  if (retry_at_ms_ > now) ms = std::min(ms, retry_at_ms_ - now);
+  return std::chrono::milliseconds(std::clamp<uint64_t>(ms, 1, kIdleMs));
+}
+
+void Jobs::run_committer() {
+  std::deque<Waiting*> taken;
+  std::deque<uint64_t> sizes;  // of the calls in `taken`
+  while (true) {
+    {
+      std::unique_lock lock(mutex_);
+      wake_committer_.wait_for(lock, wait_time(), [&] { return must_wake(taken); });
+      for (Waiting* waiting : queue_) {
+        taken.push_back(waiting);
+        sizes.push_back(waiting->bytes);
+      }
+      queue_.clear();
+      if (stopping_) return refuse_all(taken, closed());
+    }
+    take_turn(taken);
+    uint64_t answered = 0;
+    for (; sizes.size() > taken.size(); sizes.pop_front()) answered += sizes.front();
+    if (answered == 0) continue;
+    {
+      std::lock_guard lock(mutex_);
+      queued_bytes_ -= answered;
+    }
+    room_.notify_all();
+  }
+}
+
+// --- Flush ---
+
+Status Jobs::seal_memtable() {
+  const Status sealed = committer_->seal_memtable();
+  {
+    std::lock_guard lock(mutex_);
+    if (!sealed.ok()) {
+      retry_at_ms_ = shared_.env.clock.steady_ms() + kRetryAfterMs;
+      last_failure_ = sealed;
+      ++flush_failures_;
+    }
+  }
+  if (!sealed.ok()) flushed_.notify_all();
+  offer_flush();
+  return sealed;
+}
+
+void Jobs::offer_flush() {
+  {
+    std::lock_guard lock(mutex_);
+    if (stage_ != Stage::kNone) return;
+    flushing_ = committer_->oldest_sealed();
+    if (flushing_ == nullptr) return;
+    stage_ = Stage::kReady;
+  }
+  wake_flusher_.notify_one();
+}
+
+Status Jobs::build_ready() {
+  std::shared_ptr<const SealedSet> sealed;
+  {
+    std::lock_guard lock(mutex_);
+    VW_CHECK(stage_ == Stage::kReady);
+    stage_ = Stage::kBuilding;
+    sealed = flushing_;
+  }
+  auto built = build_flush(shared_, std::move(sealed));
+  const Status status = built.status();
+  {
+    std::lock_guard lock(mutex_);
+    built_ = std::move(built);
+    stage_ = Stage::kBuilt;
+  }
+  wake_committer_.notify_one();
+  if (status.ok() || !shared_.options.manual) return status;
+  std::lock_guard turn(turn_);
+  return publish_built();
+}
+
+Status Jobs::publish_built() {
+  std::optional<Result<FlushResult>> built;
+  {
+    std::lock_guard lock(mutex_);
+    VW_CHECK(stage_ == Stage::kBuilt);
+    built = std::exchange(built_, std::nullopt);
+  }
+  const bool was_built = built->ok();
+  const Status status = was_built ? committer_->publish_flush(built->value()) : built->status();
+  const bool full = status.code() == Code::kResourceExhausted;
+  committer_->set_disk_full(full);
+  {
+    std::lock_guard lock(mutex_);
+    if (status.ok() || !full) {
+      stage_ = Stage::kNone;
+      flushing_ = nullptr;
+    } else if (was_built) {
+      built_ = std::move(built);  // the files are good, so only the publish runs again
+    } else {
+      stage_ = Stage::kReady;
+    }
+    if (!status.ok()) {
+      retry_at_ms_ = shared_.env.clock.steady_ms() + kRetryAfterMs;
+      last_failure_ = status;
+      ++flush_failures_;
+    }
+  }
+  flushed_.notify_all();
+  if (status.ok()) offer_flush();
+  return status;
+}
+
+void Jobs::run_flusher() {
+  while (true) {
+    {
+      std::unique_lock lock(mutex_);
+      const auto ready = [&] { return stopping_ || (stage_ == Stage::kReady && retry_is_due()); };
+      while (!ready()) {
+        if (stage_ == Stage::kReady) {
+          wake_flusher_.wait_for(lock, std::chrono::milliseconds(kRetryAfterMs / 4));
+        } else {
+          wake_flusher_.wait(lock);
+        }
+      }
+      if (stopping_) return;
+    }
+    static_cast<void>(build_ready());  // the committer gets the result, with its error
+  }
+}
+
+// --- Manual mode ---
+
+std::vector<Step> Jobs::possible_steps() const {
+  std::vector<Step> steps;
+  if (!shared_.options.manual || stopped_ || shared_.health.read_only()) return steps;
+  std::lock_guard turn(turn_);
+  std::lock_guard lock(mutex_);
+  if (stage_ == Stage::kReady) steps.push_back(Step::kFlushBuild);
+  if (stage_ == Stage::kBuilt) steps.push_back(Step::kFlushPublish);
+  if (committer_->has_unsynced()) steps.push_back(Step::kLogSync);
+  if (committer_->can_seal_log()) steps.push_back(Step::kSeal);
+  return steps;
+}
+
+Status Jobs::run_step(Step step) {
+  const std::vector<Step> possible = possible_steps();
+  if (std::ranges::find(possible, step) == possible.end()) return invalid("this step is not possible now");
+  if (step == Step::kFlushBuild) return build_ready();
+  std::lock_guard turn(turn_);
+  if (step == Step::kFlushPublish) return publish_built();
+  if (step == Step::kLogSync) return committer_->sync_log();
+  return committer_->seal_log();
+}
+
+}  // namespace vw

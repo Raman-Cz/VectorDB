@@ -1,0 +1,94 @@
+// Who does what, and when: the queue of the callers, the committer's thread and the flush worker.
+// Promise: manual mode runs the same steps as the threads do, but only when the test asks. Every
+// call ends, also when the disk has failed.
+// Design: docs/DESIGN.md sections 4, 8 and 16 (manual mode).
+#pragma once
+
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <thread>
+#include <vector>
+
+#include "engine/committer.h"
+#include "engine/flush.h"
+#include "engine/types.h"
+
+namespace vw {
+
+inline constexpr uint64_t kQueueBytes = uint64_t{128} << 20;  // of calls that wait; then callers wait to enter
+
+class Jobs {
+ public:
+  Jobs(Shared& shared, std::unique_ptr<Committer> committer);
+  ~Jobs();
+  Jobs(const Jobs&) = delete;
+  Jobs& operator=(const Jobs&) = delete;
+
+  // Returns when the level is reached, or with the error.
+  Result<WriteResult> write(Call call, Durability level);
+  Result<uint64_t> flush();
+  // Ends the threads and seals the log. The second call does nothing.
+  Status stop();
+
+  const View& view() const { return committer_->view(); }
+  uint64_t epoch() const { return committer_->epoch(); }
+
+  // --- Manual mode. ---
+  std::vector<Step> possible_steps() const;
+  Status run_step(Step step);
+
+ private:
+  // The oldest sealed memtable on its way through the flush worker. One flush runs at a time.
+  enum class Stage { kNone, kReady, kBuilding, kBuilt };
+
+  void run_committer();
+  void run_flusher();
+  // One turn of the committer. It takes calls from the front of `taken`. After a disk error it
+  // answers all of them.
+  void take_turn(std::deque<Waiting*>& taken);
+  void work(std::deque<Waiting*>& taken);  // publish, commit, timers, seal
+  static void refuse_all(std::deque<Waiting*>& taken, const Status& status);
+  bool must_wake(const std::deque<Waiting*>& taken) const;
+  std::chrono::milliseconds wait_time() const;
+  bool retry_is_due() const;
+  bool flush_is_asked() const;
+
+  // These run on the committer's thread, or on the caller's in manual mode. They need turn_.
+  Status seal_memtable();
+  Status publish_built();
+  void offer_flush();
+  // Manual mode: the next step towards a flush of everything.
+  Status flush_in_steps();
+  // This runs on the flush worker, or on the caller's thread in manual mode.
+  Status build_ready();
+
+  Shared& shared_;
+  const std::unique_ptr<Committer> committer_;
+  mutable std::mutex turn_;   // whoever holds it is the committer; taken before mutex_
+
+  mutable std::mutex mutex_;  // protects every member below, except the threads
+  std::condition_variable wake_committer_;
+  std::condition_variable wake_flusher_;
+  std::condition_variable room_;     // the queue has space again
+  std::condition_variable flushed_;  // a flush was published or failed
+  std::deque<Waiting*> queue_;
+  uint64_t queued_bytes_ = 0;        // of calls without an answer
+  Stage stage_ = Stage::kNone;
+  std::shared_ptr<const SealedSet> flushing_;
+  std::optional<Result<FlushResult>> built_;
+  uint64_t retry_at_ms_ = 0;         // steady clock; no new try of a flush before it
+  uint64_t flush_target_ = 0;        // the highest seq that a flush() waits for
+  uint64_t flush_failures_ = 0;
+  Status last_failure_;
+  bool stopping_ = false;
+
+  bool stopped_ = false;  // only stop() uses it
+  std::thread committer_thread_;
+  std::thread flusher_thread_;
+};
+
+}  // namespace vw

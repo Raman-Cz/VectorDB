@@ -1,0 +1,239 @@
+// The steps have the numbers of DESIGN.md section 7. Steps 1 to 4 write nothing, except for a new
+// folder. Step 6 is a normal flush of everything, and steps 7 and 8 are its publish.
+#include "engine/recovery.h"
+
+#include <unistd.h>
+
+#include <algorithm>
+#include <set>
+
+#include "base/plant.h"
+#include "engine/flush.h"
+#include "engine/state.h"
+
+namespace vw {
+namespace {
+
+struct Files {
+  bool has_manifest = false;
+  std::vector<uint64_t> logs;
+  std::vector<std::pair<std::string, uint64_t>> data;  // segments and graphs
+  uint64_t highest = 0;
+};
+
+Result<Files> list_files(Shared& shared) {
+  VW_ASSIGN(const std::vector<std::string> names, shared.env.fs.list(shared.folder));
+  Files out;
+  const std::string manifest = store::file_name(store::FileKind::kManifest, 0);
+  for (const std::string& name : names) {
+    if (name == manifest) out.has_manifest = true;
+    const uint64_t log = wal::log_number(name);
+    const uint64_t data = store::parse_name(name).number;
+    if (log != 0) out.logs.push_back(log);
+    if (data != 0) out.data.emplace_back(name, data);
+    out.highest = std::max({out.highest, log, data});
+  }
+  return out;
+}
+
+class Opening {
+ public:
+  explicit Opening(Shared& shared) : shared_(shared), fs_(shared.env.fs), state_(shared) {}
+
+  Result<Opened> run() {
+    VW_TRY(fs_.create_folder(shared_.folder));
+    const std::string note = "process " + std::to_string(::getpid()) + (shared_.options.lock_note.empty() ? "" : ", ") + shared_.options.lock_note;
+    VW_ASSIGN(opened_.lock, fs_.lock(shared_.folder, note));                                     // step 1
+    VW_ASSIGN(files_, list_files(shared_));
+    VW_ASSIGN(manifest_, files_.has_manifest ? store::read_manifest(fs_, shared_.folder) : start_new_database());  // step 2
+    shared_.database_id = manifest_.database_id;
+    shared_.env.random.fill(shared_.key);
+    VW_TRY(open_segments());                                                                      // step 3
+    VW_TRY(read_log());                                                                           // step 4
+    VW_TRY(write_manifest_again());                                                               // step 5
+    VW_TRY(delete_orphans());
+    VW_TRY(write_state());                                                                        // steps 6 to 8
+    return std::move(opened_);
+  }
+
+ private:
+  // A folder with data files is never a new database, whatever has happened to its manifest.
+  Result<store::Manifest> start_new_database() {
+    if ((!files_.data.empty() || !files_.logs.empty()) && !VW_PLANT("engine.missing_manifest_is_new")) {
+      return damaged("the folder " + shared_.folder + " has data files, but no MANIFEST. Nothing was changed");
+    }
+    // The name of the folder itself is not safe yet, whoever created it.
+    if (!VW_PLANT("engine.parent_folder_not_synced")) VW_TRY(fs_.sync_folder(parent_folder(shared_.folder)));
+    store::Manifest empty;
+    shared_.env.random.fill(empty.database_id);
+    shared_.env.random.fill(empty.secret);
+    empty.generation = 1;
+    // Without this file, a crash after the first log would look like a lost manifest.
+    if (!VW_PLANT("engine.no_empty_manifest_first")) VW_TRY(store::publish_manifest(fs_, shared_.folder, empty));
+    return empty;
+  }
+
+  Status open_segments() {
+    state_.start(manifest_);
+    for (const store::Schema& schema : manifest_.schemas) VW_TRY(check_kinds(schema));
+    for (const store::SegmentEntry& entry : manifest_.segments) {
+      const auto schema = std::ranges::find(manifest_.schemas, entry.collection, &store::Schema::collection);
+      auto file = Segment::open(fs_, shared_.folder, shared_.database_id, entry, *schema, shared_.key);
+      if (file.status().code() == Code::kNotFound) {
+        return damaged("segment " + std::to_string(entry.number) + " is in the manifest, but its file is missing");
+      }
+      if (!file.ok()) return file.status();
+      LiveSegment segment;
+      segment.entry = entry;
+      segment.entry.marks.clear();
+      segment.file = std::move(file).value();
+      open_graphs(segment);
+      segment.memory = std::make_shared<const Share>(Share{shared_.budget, shared_.budget->force(segment.file->memory_bytes())});
+      state_.add_segment(entry.collection, std::move(segment));
+    }
+    state_.count_totals();
+    return {};
+  }
+
+  // A graph can be built again, so a damaged one is only reported. Its file goes away with the
+  // next publish.
+  void open_graphs(LiveSegment& segment) {
+    const std::map<uint32_t, uint64_t> graphs = segment.entry.graphs;
+    for (const auto& [field, number] : graphs) {
+      auto with_graph = segment.file->with_graph(fs_, shared_.folder, field, number);
+      if (with_graph.ok()) {
+        segment.file = std::move(with_graph).value();
+        continue;
+      }
+      ++opened_.report.damaged_graphs;
+      segment.entry.graphs.erase(field);
+      unused_.push_back(store::file_name(store::FileKind::kGraph, number));
+    }
+  }
+
+  Status read_log() {
+    next_group_ = manifest_.first_group;
+    epoch_ = manifest_.epoch;
+    if (manifest_.oldest_log == 0) return check_no_requests();
+    const auto apply = [&](const wal::GroupHeader& header, ByteSpan payload) { return apply_group(header, payload); };
+    const auto report = wal::read_logs(fs_, shared_.folder, {manifest_.database_id, manifest_.secret}, manifest_.oldest_log,
+                                       manifest_.first_group, manifest_.durable_group, apply);
+    if (!report.ok()) return report.status().with_context("read the log");
+    next_group_ = report->next_group;
+    epoch_ = std::max(epoch_, report->last_epoch);
+    opened_.report.dropped_file = report->dropped_file;
+    opened_.report.dropped_at = report->dropped_at;
+    opened_.report.dropped_bytes = report->dropped_bytes;
+    return {};
+  }
+
+  // The first log is named by a manifest before a group goes into it. So a log with a group and a
+  // manifest without a log do not belong together.
+  Status check_no_requests() {
+    for (const uint64_t number : files_.logs) {
+      VW_ASSIGN(const auto file, fs_.open_read(join_path(shared_.folder, wal::log_name(number))));
+      VW_ASSIGN(const uint64_t size, file->size());
+      if (size > kBlockSize) return damaged(wal::log_name(number) + " holds requests, but the manifest says that there is no log yet");
+    }
+    return {};
+  }
+
+  Status apply_group(const wal::GroupHeader& header, ByteSpan payload) {
+    if (header.first_seq != state_.seq() + 1) {
+      return damaged("group " + std::to_string(header.group) + " starts with request " + std::to_string(header.first_seq) +
+                     ", expected " + std::to_string(state_.seq() + 1));
+    }
+    VW_ASSIGN(std::vector<Request> requests, read_requests(payload, header.count));
+    for (Request& request : requests) {
+      auto change = state_.check_logged(std::move(request));
+      if (!change.ok()) return change.status().with_context("request " + std::to_string(state_.seq() + 1));
+      Reservation memory;
+      if (const auto* put = std::get_if<PutRows>(&change->request)) {
+        // The rows were accepted once, so they are never refused now. The budget may be passed.
+        uint64_t bytes = 0;
+        for (size_t i = 0; i < put->rows.size(); ++i) bytes += stored_bytes(put->rows[i]);
+        memory = shared_.budget->force(bytes);
+      }
+      state_.apply(std::move(change).value(), header.time_ms, std::move(memory));
+      ++opened_.report.replayed_requests;
+    }
+    return {};
+  }
+
+  static uint64_t stored_bytes(const StoredRow& row) {
+    uint64_t bytes = row.id.size() + row.metadata.size();
+    for (const StoredVector& vector : row.vectors) bytes += vector.values.size() * sizeof(float);
+    for (const StoredText& text : row.texts) bytes += text.text.size();
+    return bytes;
+  }
+
+  // The manifest that was read may exist only in the cache of the OS. Before anything is deleted,
+  // it must be safe. It stays what it was: its marks and schemas belong to its flushed_seq.
+  Status write_manifest_again() {
+    shared_.next_file = std::max(manifest_.next_file_number, VW_PLANT("engine.file_number_from_manifest") ? 1 : files_.highest + 1);
+    manifest_.epoch = epoch_ + 1;
+    ++manifest_.generation;
+    manifest_.next_file_number = shared_.next_file.load();
+    if (VW_PLANT("engine.no_empty_manifest_first")) return {};  // planted together, see DESIGN.md section 16
+    return store::publish_manifest(fs_, shared_.folder, manifest_);
+  }
+
+  Status delete_orphans() {
+    std::set<uint64_t> listed;
+    for (const store::SegmentEntry& entry : manifest_.segments) {
+      listed.insert(entry.number);
+      for (const auto& [field, number] : entry.graphs) listed.insert(number);
+    }
+    for (const auto& [name, number] : files_.data) {
+      if (listed.contains(number)) continue;
+      const Status removed = fs_.remove(join_path(shared_.folder, name));
+      if (removed.ok()) {
+        ++opened_.report.removed_orphans;
+      } else {
+        unused_.push_back(name);  // try it again after the publish
+      }
+    }
+    return {};
+  }
+
+  Status write_state() {
+    const uint64_t number = shared_.take_file_number();
+    const auto sealed = state_.seal(number, next_group_);
+    auto flush = build_flush(shared_, sealed);                                                    // step 6
+    if (!flush.ok()) return flush.status();
+    auto log = wal::LogWriter::create(fs_, shared_.folder, {manifest_.database_id, manifest_.secret}, number,
+                                      manifest_.epoch, next_group_);                              // step 7
+    if (!log.ok()) {
+      if (log.status().code() == Code::kResourceExhausted) delete_segments(flush.value());
+      return log.status();
+    }
+    opened_.committer = std::make_unique<Committer>(shared_, std::move(state_), manifest_, std::move(log).value(),
+                                                    files_.logs, std::move(unused_));
+    opened_.committer->add_sealed(sealed);
+    const Status published = opened_.committer->publish_flush(flush.value());                     // steps 7 and 8
+    if (published.code() == Code::kResourceExhausted) delete_segments(flush.value());
+    return published;
+  }
+
+  void delete_segments(const FlushResult& flush) {
+    std::vector<uint64_t> numbers;
+    for (const FlushPart& part : flush.parts) numbers.push_back(part.segment.entry.number);
+    delete_new_files(shared_, numbers);
+  }
+
+  Shared& shared_;
+  Fs& fs_;
+  State state_;
+  Opened opened_;
+  Files files_;
+  store::Manifest manifest_;
+  std::vector<std::string> unused_;
+  uint64_t next_group_ = 1;
+  uint64_t epoch_ = 0;
+};
+
+}  // namespace
+
+Result<Opened> open_folder(Shared& shared) { return Opening(shared).run(); }
+
+}  // namespace vw
