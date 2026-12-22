@@ -1,0 +1,84 @@
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "fs/fs.h"
+#include "test_util.h"
+
+using namespace vw;
+using vw::test::bytes_of;
+using vw::test::must;
+
+TEST_CASE("the real disk writes, reads, renames and lists") {
+  const test::TempFolder folder;
+  Fs& fs = real_env().fs;
+  const std::string path = join_path(folder.path(), "a");
+  auto file = must(fs.create(path));
+  REQUIRE_OK(file->write_at(5, bytes_of("hello")));
+  REQUIRE_OK(file->sync(SyncKind::kData));
+  REQUIRE_OK(fs.sync_folder(folder.path()));
+  CHECK(must(file->size()) == 10);
+  Bytes out(20);
+  CHECK(must(file->read_at(0, out)) == 10);
+  CHECK(out[4] == 0);
+  CHECK(as_text(ByteSpan(out).subspan(5, 5)) == "hello");
+  CHECK_CODE(read_exact(*file, 5, out), Code::kDamaged);
+  REQUIRE_OK(fs.rename(path, join_path(folder.path(), "b")));
+  CHECK(must(fs.list(folder.path())) == std::vector<std::string>{"b"});
+  CHECK(must(fs.free_space(folder.path())) > 0);
+}
+
+TEST_CASE("files are private, and an existing name or a link is refused") {
+  const test::TempFolder folder;
+  Fs& fs = real_env().fs;
+  const std::string path = join_path(folder.path(), "a");
+  static_cast<void>(must(fs.create(path)));
+  struct stat info {};
+  REQUIRE(::stat(path.c_str(), &info) == 0);
+  CHECK((info.st_mode & 0777) == 0600);
+  CHECK_CODE(fs.create(path).status(), Code::kAlreadyExists);
+  CHECK_CODE(fs.open_read(join_path(folder.path(), "zz")).status(), Code::kNotFound);
+  const std::string link = join_path(folder.path(), "MANIFEST.tmp");
+  REQUIRE(::symlink(path.c_str(), link.c_str()) == 0);
+  CHECK_FALSE(fs.create_or_replace(link).ok());
+  const std::string sub = join_path(folder.path(), "sub");
+  REQUIRE_OK(fs.create_folder(sub));
+  REQUIRE_OK(fs.create_folder(sub));
+  REQUIRE(::stat(sub.c_str(), &info) == 0);
+  CHECK((info.st_mode & 0777) == 0700);
+  CHECK_CODE(fs.create_folder(path), Code::kInvalidArgument);
+}
+
+TEST_CASE("a folder has one owner, inside a process and between processes") {
+  const test::TempFolder folder;
+  Fs& fs = real_env().fs;
+  auto lock = must(fs.lock(folder.path(), "process 1"));
+  CHECK_CODE(fs.lock(folder.path(), "again").status(), Code::kLocked);
+
+  const auto child_can_lock = [&] {
+    const pid_t child = ::fork();
+    REQUIRE(child >= 0);
+    if (child == 0) {
+      const auto result = fs.lock(folder.path(), "child");
+      const bool names_owner = result.status().message().find("process 1") != std::string::npos;
+      ::_exit(result.ok() ? 0 : names_owner ? 1 : 2);
+    }
+    int state = 0;
+    REQUIRE(::waitpid(child, &state, 0) == child);
+    return WEXITSTATUS(state);
+  };
+  CHECK(child_can_lock() == 1);  // refused, and the message names the owner
+  lock.reset();
+  CHECK(child_can_lock() == 0);
+  auto again = must(fs.lock(folder.path(), "process 1"));
+  CHECK(child_can_lock() == 1);
+}
+
+TEST_CASE("paths are joined and split") {
+  CHECK(join_path("a", "b") == "a/b");
+  CHECK(join_path("a/", "b") == "a/b");
+  CHECK(parent_folder("a/b") == "a");
+  CHECK(parent_folder("a/b/") == "a");
+  CHECK(parent_folder("a") == ".");
+  CHECK(parent_folder("/a") == "/");
+}
