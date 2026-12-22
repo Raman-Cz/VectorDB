@@ -83,6 +83,26 @@ TEST_CASE("health and stats answer while slow requests take all places") {
   CHECK(answers_soon(world, "/v1/admin/flush", 200));  // the places are free again
 }
 
+TEST_CASE("a request that must have no body is refused before one arrives") {
+  const ServerWorld world(with_places(4));
+  const auto start = std::chrono::steady_clock::now();
+  // Without this rule, 12 clients could hold all threads for as long as they send one byte every 4 s.
+  for (const char* line : {"GET /v1/health", "GET /v1/stats", "GET /v1/collections/docs", "GET /v1/nothing", "HEAD /v1/health", "PUT /v1/nothing",
+                           "OPTIONS /v1/stats", "BREW /v1/stats"}) {
+    CAPTURE(line);
+    RawClient client(world.port);
+    client.send(std::string(line) + " HTTP/1.1\r\nHost: " + world.host + "\r\nContent-Length: 500\r\n\r\n{");
+    CHECK(client.read().status == 400);
+    CHECK(client.closed());
+  }
+  // The body of an unknown path stays unread too.
+  RawClient client(world.port);
+  client.send("POST /v1/nothing HTTP/1.1\r\nHost: " + world.host + "\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n{");
+  CHECK(client.read().status == 404);
+  CHECK(client.closed());
+  CHECK(seconds_since(start) < 4.0);
+}
+
 TEST_CASE("a client that does not read its answer keeps its place, but not for long") {
   ServerWorld world(with_places(3));
   world.create_docs();

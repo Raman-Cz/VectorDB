@@ -168,9 +168,10 @@ class HttpServer::Impl {
   void add_handlers() {
     // This handler sees every request before its body is read, also one without a route.
     http_.set_pre_routing_handler([this](const httplib::Request& request, httplib::Response& response) {
-      const std::optional<Refusal> refusal = access_->check(
+      std::optional<Refusal> refusal = access_->check(
           {values_of(request, "Host"), values_of(request, "Origin"), values_of(request, "Sec-Fetch-Site"), values_of(request, "Authorization")},
           request.path != kHealthPath);
+      if (!refusal) refusal = check_shape(request);
       if (!refusal) return httplib::Server::HandlerResponse::Unhandled;
       refuse(response, *refusal);
       return httplib::Server::HandlerResponse::Handled;
@@ -196,8 +197,7 @@ class HttpServer::Impl {
   }
 
   void answer(const Route& route, const httplib::Request& request, httplib::Response& response, const httplib::ContentReader* reader) {
-    const std::optional<Refusal> refusal = check_body_headers(request, route.method == std::string_view("POST"));
-    if (refusal) return refuse(response, *refusal);
+    if (const std::optional<Refusal> refusal = check_body_headers(request)) return refuse(response, *refusal);
     std::shared_ptr<Place> place;
     if (!route.always_answers) {
       place = Place::take(in_work_, options_.max_in_work);
@@ -233,16 +233,25 @@ class HttpServer::Impl {
     });
   }
 
-  // Everything that we can refuse before the body arrives.
-  static std::optional<Refusal> check_body_headers(const httplib::Request& request, bool is_post) {
+  static bool has_body(const httplib::Request& request) { return request.get_header_value_u64("Content-Length") > 0; }
+
+  // Rules for every request. The library reads the body of a GET before it calls our handler, so
+  // without our time limit and without a place. This check runs before that.
+  static std::optional<Refusal> check_shape(const httplib::Request& request) {
     if (request.target.find('?') != std::string::npos) return Refusal{400, "invalid_argument", "the address must not have a part behind '?'"};
-    // The library would read the sizes of the chunks without us, and so without our time limit.
+    // The library would also read the sizes of the chunks without us.
     if (request.has_header("Transfer-Encoding") && !VW_PLANT("server.chunked_body_accepted")) {
       return Refusal{400, "invalid_argument", "the request must say the size of its body in 'Content-Length', without 'Transfer-Encoding'"};
     }
-    const bool has_body = request.get_header_value_u64("Content-Length") > 0;
-    if (has_body && request.method == "GET") return Refusal{400, "invalid_argument", "a GET request must not have a body"};
-    if (is_post || has_body) {
+    const bool may_have_body = request.method == "POST" || request.method == "DELETE";
+    if (has_body(request) && !may_have_body && !VW_PLANT("server.get_with_body_accepted")) {
+      return Refusal{400, "invalid_argument", "a " + request.method.substr(0, 20) + " request must not have a body"};
+    }
+    return std::nullopt;
+  }
+
+  static std::optional<Refusal> check_body_headers(const httplib::Request& request) {
+    if (request.method == "POST" || has_body(request)) {
       // A web form can only send other types, so the browser asks us first, and we never allow it.
       const std::vector<std::string> types = values_of(request, "Content-Type");
       if ((types.size() != 1 || !is_json_type(types.front())) && !VW_PLANT("server.content_type_not_checked")) {
