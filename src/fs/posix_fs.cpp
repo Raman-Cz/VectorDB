@@ -270,6 +270,11 @@ class PosixFs final : public Fs {
     }
     Descriptor fd(calls_, retry([&] { return calls_.open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600); }));
     if (fd.get() < 0) return os_error("open " + path, errno);
+    struct stat info {};
+    if (::fstat(fd.get(), &info) != 0) return os_error("open " + path, errno);
+    // The note is written into it. Another name for the same file (a hard link) is allowed: only the
+    // owner can write to this folder, and a copy made of hard links must not stop the database.
+    if (!S_ISREG(info.st_mode)) return Status(Code::kIoError, path + " is not a normal file");
     struct flock range {};
     range.l_type = F_WRLCK;
     range.l_whence = SEEK_SET;
@@ -283,8 +288,6 @@ class PosixFs final : public Fs {
     if (retry([&] { return ::pwrite(fd.get(), note.data(), note.size(), 0); }) == -1) {
       return os_error("write " + path, errno);
     }
-    struct stat info {};
-    if (::fstat(fd.get(), &info) != 0) return os_error("open " + path, errno);
     const std::pair key{info.st_dev, info.st_ino};
     table.held[key] = ::getpid();
     return std::unique_ptr<FolderLock>(std::make_unique<PosixLock>(std::move(fd), key));

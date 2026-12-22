@@ -25,6 +25,9 @@
 //
 // 4. Tiny numbers. A float product below 2^-149 can vanish (underflow_error in kernels.h).
 //
+// 5. The final cosine is cut to -1..1 (ranking.h). Cutting never changes the order of two numbers,
+//    it can only make them equal. So both ends of the range are cut in the same way.
+//
 // A row is dropped only if the upper end of its range is below the k-th best lower end. Then k
 // rows have a strictly higher float score, so no rule for equal scores can bring it back.
 #include <array>
@@ -43,8 +46,7 @@
 namespace vw::index {
 namespace {
 
-constexpr size_t kBlock = 64;                // rows compared between two looks at the bar
-constexpr uint64_t kRowsPerQuestion = 4096;  // rows compared between two calls of should_stop
+constexpr size_t kBlock = 64;  // rows compared between two questions whether to stop
 using Block = std::array<uint32_t, kBlock>;
 
 // `lengths` is rounded up by less than 1.5 units of 2^-23, so its square is less than 4e-7 too
@@ -89,13 +91,10 @@ struct Range {
 class RangeFinder {
  public:
   RangeFinder(const CodeSet& set, std::span<const float> query) : set_(set), query_(set, query) {
-    double mean_square = 0;
-    for (const float m : set.mean) mean_square += static_cast<double>(m) * static_cast<double>(m);
-    mean_length_ = std::sqrt(mean_square);
-    double query_square = 0;
-    for (const float x : query) query_square += static_cast<double>(x) * static_cast<double>(x);
+    mean_length_ = std::sqrt(sum_of_squares(set.mean.data(), set.mean.size()));
+    const double query_square = sum_of_squares(query.data(), query.size());
     if (!VW_PLANT("index.no_rounding_margin")) {
-      rounding_ = rounding_factor(set.dim);
+      rounding_ = rounding_factor(VW_PLANT("index.dimension_left_out_of_rounding") ? 0 : set.dim);
       tiny_ = underflow_error(set.dim);
       tiny_root_ = std::sqrt(tiny_);
     }
@@ -137,14 +136,16 @@ class RangeFinder {
       // The root of the underflow error is the most that lost products can move a distance.
       return {-(farthest * (1 + rounding_) + tiny_root_), -(nearest * (1 - rounding_) - tiny_root_)};
     }
-    return {(cosine_squares_ - farthest * farthest) / 2 - cosine_slack_,
-            (cosine_squares_ - nearest * nearest) / 2 + cosine_slack_};
+    return {std::clamp((cosine_squares_ - farthest * farthest) / 2 - cosine_slack_, -1.0, 1.0),
+            std::clamp((cosine_squares_ - nearest * nearest) / 2 + cosine_slack_, -1.0, 1.0)};
   }
 
   // Two square roots for each row would cost a third of the scan. So most rows are refused by their
   // squares. reach(bar) is the `nearest` at which the upper end of a range equals the bar, plus a
   // little: 1e-9 is far more than the rounding of these few steps.
   double reach(double bar) const {
+    // No cosine is below -1, so with this bar every row can still tie.
+    if (set_.metric == Metric::kCosine && bar <= -1) return std::numeric_limits<double>::infinity();
     const double limit = set_.metric == Metric::kL2
                              ? (tiny_root_ - bar) / (1 - rounding_)
                              : std::sqrt(std::max(cosine_squares_ + 2 * (cosine_slack_ - bar), 0.0));
@@ -154,7 +155,8 @@ class RangeFinder {
   bool out_of_reach(const Row& row, double reach) const {
     if (set_.metric == Metric::kDot) return false;  // range() needs no root
     const Square square = square_of(row);
-    const double limit = reach + row.error + query_.facts.error;
+    const double query_error = VW_PLANT("index.l2_query_error_left_out") ? 0 : query_.facts.error;
+    const double limit = reach + row.error + query_error;
     return square.value - square.slack > limit * limit;
   }
 
@@ -205,13 +207,11 @@ class Candidates {
     return lows_.size() == k_;
   }
   double bar() const { return bar_; }
-  // Ordered as a heap: the row with the highest upper end is in front.
+  // From the lowest slot to the highest.
   std::vector<Candidate> take() {
     clean_up();
-    std::make_heap(rows_.begin(), rows_.end(), lower_end_first);
     return std::move(rows_);
   }
-  static bool lower_end_first(const Candidate& a, const Candidate& b) { return a.high < b.high; }
 
  private:
   void clean_up() {
@@ -226,28 +226,70 @@ class Candidates {
   size_t next_cleanup_ = 4096;
 };
 
-bool asked_to_stop(const SearchOptions& options) { return options.should_stop && options.should_stop(); }
-
 SearchResult scan_full(const VectorSet& vectors, std::span<const float> query, const SearchOptions& options) {
   SearchResult result;
   TopK top(options);
+  StopQuestion question(options);
   SlotBlocks blocks(vectors.count, options.allowed);
   Block block;
   while (const size_t n = blocks.next(block)) {
     for (size_t i = 0; i < n; ++i) top.add({block[i], full_score(vectors, query.data(), block[i])});
     result.full_checks += n;
-    if (result.full_checks % kRowsPerQuestion == 0 && asked_to_stop(options)) {
-      result.stopped = true;
-      break;
-    }
+    if (question.stop(n)) break;
   }
+  result.stopped = question.stopped();
   result.hits = top.take();
   return result;
 }
 
+// The second half of a scan with codes: compares the candidates with full vectors.
+class FullComparison {
+ public:
+  FullComparison(const VectorSet& vectors, std::span<const float> query, const SearchOptions& options,
+                 StopQuestion& question)
+      : vectors_(vectors), query_(query), k_(options.k), top_(options), question_(question) {}
+
+  // The best upper end comes first. When it is below the k-th full score, no later row can enter.
+  // After a stop, the k most promising rows are enough.
+  void best_first(std::vector<Candidate> rows) {
+    const auto lower_end = [](const Candidate& a, const Candidate& b) { return a.high < b.high; };
+    std::make_heap(rows.begin(), rows.end(), lower_end);
+    while (!rows.empty() && can_enter(rows.front()) && !(question_.stopped() && compared_ >= k_)) {
+      std::pop_heap(rows.begin(), rows.end(), lower_end);
+      compare(rows.back());
+      rows.pop_back();
+    }
+  }
+  // With many candidates the heap jumps through memory, which costs more than it saves.
+  void in_slot_order(const std::vector<Candidate>& rows) {
+    for (const Candidate& row : rows) {
+      if (question_.stopped()) return;
+      if (can_enter(row)) compare(row);
+    }
+  }
+  uint64_t compared() const { return compared_; }
+  std::vector<Hit> take() { return top_.take(); }
+
+ private:
+  bool can_enter(const Candidate& row) const { return row.high >= static_cast<double>(top_.entry_score()); }
+  void compare(const Candidate& row) {
+    top_.add({row.slot, full_score(vectors_, query_.data(), row.slot)});
+    ++compared_;
+    question_.stop(1);
+  }
+
+  const VectorSet& vectors_;
+  const std::span<const float> query_;
+  const uint64_t k_;
+  TopK top_;
+  StopQuestion& question_;
+  uint64_t compared_ = 0;
+};
+
 SearchResult scan_codes(const VectorSet& vectors, const CodeSet& codes, std::span<const float> query,
                         const SearchOptions& options) {
   SearchResult result;
+  StopQuestion question(options);
   const RangeFinder finder(codes, query);
   Candidates candidates(options.k);
   double reach = std::numeric_limits<double>::infinity();
@@ -260,24 +302,19 @@ SearchResult scan_codes(const VectorSet& vectors, const CodeSet& codes, std::spa
       if (candidates.add(block[i], finder.range(row))) reach = finder.reach(candidates.bar());
     }
     result.visited += n;
-    if (result.visited % kRowsPerQuestion == 0 && asked_to_stop(options)) {
-      result.stopped = true;
-      break;
-    }
+    if (question.stop(n)) break;
   }
-  TopK top(options);
+  FullComparison full(vectors, query, options, question);
   std::vector<Candidate> rows = candidates.take();
-  // The best upper end comes first. When it is below the k-th full score, no later row can enter.
-  while (!rows.empty() && rows.front().high >= static_cast<double>(top.entry_score())) {
-    std::pop_heap(rows.begin(), rows.end(), Candidates::lower_end_first);
-    const uint32_t slot = rows.back().slot;
-    rows.pop_back();
-    top.add({slot, full_score(vectors, query.data(), slot)});
-    ++result.full_checks;
-    if (result.stopped && result.full_checks >= options.k) break;
-    if (!result.stopped && result.full_checks % kRowsPerQuestion == 0) result.stopped = asked_to_stop(options);
+  if (rows.size() * uint64_t{5} > result.visited && !question.stopped()) {
+    VW_PROBE("index.scan_in_slot_order");
+    full.in_slot_order(rows);
+  } else {
+    full.best_first(std::move(rows));
   }
-  result.hits = top.take();
+  result.full_checks = full.compared();
+  result.stopped = question.stopped();
+  result.hits = full.take();
   return result;
 }
 
