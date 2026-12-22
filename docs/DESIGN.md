@@ -1,8 +1,10 @@
 # vecwell: design
 
-Status: **draft 1, before the review**. Written on 2026-12-22. Reasons are in `DECISIONS.md`.
+Status: **draft 2**. Written on 2026-12-22, after three reviews (`docs/reviews/`). Reasons are in `DECISIONS.md`. The calls are in `API.md`.
 
 **In one sentence:** one log holds the truth, sealed files hold the data, one manifest says which files count, and every index can be rebuilt.
+
+**Goal:** v0.1 is a learning and testing project. We have not yet asked users. It must be correct first, easy to try second, and fast third.
 
 ## 1. Words
 
@@ -11,280 +13,311 @@ Status: **draft 1, before the review**. Written on 2026-12-22. Reasons are in `D
 | **Row** | One stored item: an id, vectors, text and metadata |
 | **Request** | One call that changes data. It is applied completely or not at all |
 | **seq** | The number of a request. It only goes up, and it orders everything |
-| **Log** | The file that receives each request first |
+| **Log** | The files that receive each request first |
 | **Group** | One or more requests written and synced together |
 | **Memtable** | New rows in memory. The log is their safe copy |
-| **Segment** | A sealed file set with rows. It never changes |
-| **Tombstone** | A mark: "this row was deleted at seq N" |
-| **Manifest** | The one small file that lists the live files |
+| **Segment** | A sealed file with rows. It never changes |
+| **Mark** | "This row was deleted at seq N" |
+| **Manifest** | The one small file that lists the live files and all marks |
+| **`flushed_seq`** | Every request up to this seq is completely in the sealed files |
 | **Snapshot** | A fixed view for one search: a seq, a memtable list and a segment list |
+| **Sync** | macOS: `F_FULLFSYNC`. Linux: `fdatasync` for logs, `fsync` for other files and folders. No fallback after an error |
+| **Orphan** | A file with our name pattern that the manifest does not list |
 
 ## 2. Parts
 
-```
- app (C++, Python)        other processes
-        |                        |
-        |                  HTTP server ---- dashboard
-        |                        |
-        +------ service (JSON commands) ----+
-                       |
-                    engine
-      snapshot · planner · search · committer
-        |          |          |          |
-      store      index       text      filter
-   (segments,   (kernels,   (BM25)   (values,
-    manifest)    codes,               bitmaps)
-        |        HNSW)
-       wal
-        |
-       fs  <- the only code that touches disk, clock or random numbers
-```
-
 | Folder | Contents | May use |
 |---|---|---|
-| `src/base` | errors, bytes, CRC32C, memory budget, threads | nothing |
-| `src/fs` | disk interface, real disk | base |
-| `src/wal` | log writer and reader | fs |
-| `src/store` | file container, segment files, manifest, tombstones | fs |
-| `src/index` | distance kernels, 8-bit codes, HNSW | base |
-| `src/text` | tokenizer, BM25 | base |
+| `src/base` | errors, bytes, CRC32C, hashing, memory budget, thread pool, planted bugs | nothing |
+| `src/fs` | disk, clock and random number interface, real disk, simulated disk | base |
+| `src/wal` | log writer and reader | base, fs |
+| `src/store` | file container, segment files, manifest | base, fs |
+| `src/index` | distance kernels, 8-bit codes, scan, graph | base |
 | `src/filter` | values, filter rules, field index, bitmaps | base |
-| `src/engine` | database, collection, committer, memtable, planner, merge, recovery | all above |
-| `src/service` | JSON commands shared by HTTP and C | engine |
-| `src/server`, `src/cli`, `src/capi` | HTTP, command line, C interface | service |
+| `src/text` | tokenizer, keyword index | base |
+| `src/engine` | database, committer, memtable, planner, flush, merge, purge, recovery | all above |
+| `src/service` | JSON commands shared by HTTP, C and the command line | engine |
+| `src/server`, `src/cli`, `src/capi` | edges | service |
 
 `index`, `text` and `filter` never touch the disk. They turn data into bytes and back. `store` writes the bytes.
+The public interfaces are HTTP, C, Python and the command line. C++ headers are private in v0.1.
 
 ## 3. Data model
 
-- A **database** is one folder. It holds many collections.
-- A **collection** has a schema: named vector fields, text fields and indexed metadata fields.
-- A **vector field** has a dimension (1 to 8192), a metric (`cosine`, `dot`, `l2`), a model name and graph settings.
-- A row may lack a value for any field. This allows "add a field, then fill it".
-- One vector field is the **default**. Switching the default is one atomic request.
-- **Id:** a string of 1 to 512 bytes of valid UTF-8.
-- **Metadata:** null, true or false, 64-bit integer, 64-bit float, string, list or object. At most 1 MiB per row.
-- NaN and infinity are refused. For `cosine`, a zero vector is refused.
+- A **database** is one folder. It holds many collections. A **collection** has a schema (see `API.md` section 2) and a number that is never reused.
+- A **vector field** has a dimension, a metric, a model name and its own graph. A row may lack a value for any field.
+- Numbers must be finite. For `cosine`, lengths are computed in 64-bit, and a vector with length zero is refused.
+  For `dot` and `l2`, a vector with a length above `1e18` is refused. The same rules hold for queries.
+- For `cosine`, the engine stores the unit vector.
 
 ## 4. Writing
 
-One thread, the **committer**, makes every change to the shared state. Heavy work runs on other threads and hands its result to the committer.
-So a merge can never race with a delete.
+One thread, the **committer**, makes every change to the shared state. Workers do heavy work and hand the result to the committer. Merges and deletes are therefore applied one after the other.
 
-1. The caller's thread checks the request: schema, sizes, numbers, duplicate ids (the last one wins). A bad request never reaches the log.
-2. The request joins a queue.
-3. The committer takes all waiting requests, up to 16 MiB, as one group.
-4. A request that reads old data first (change metadata, delete by filter) starts a new group. It then sees every earlier write. It is logged as its result, never as its question.
-5. The committer writes the group and syncs the log.
-6. It applies the group to the memtable, in order, and publishes a new snapshot.
-7. It answers the callers with `seq`, the durability level and the true counts.
+1. The caller's thread checks the request and splits text into words. A bad request never reaches the log.
+2. The request joins a queue. The queue has a size limit in bytes.
+3. The committer takes waiting requests, up to 16 MiB, as one group. A single larger request (up to 64 MiB) is its own group.
+4. For each request, it checks again against the schema **after all earlier requests of the group**. A schema version number makes this cheap.
+5. A request that reads old data (`set`, delete by filter) is evaluated by the committer itself, with no other change between the read and the log write.
+   If it could touch a row that the current group changes, it starts a new group. A delete by filter always starts a new group.
+6. It is logged as its result: complete new rows, or a list of ids. If the result is above 64 MiB, the request is refused before the log.
+7. The committer reserves memory. If the budget is full, the request is refused before the log.
+8. It writes the group and syncs the log, if any request in the group asks for `disk`.
+9. It applies the group to the memtable in order. Then it publishes one new snapshot in one atomic step: seq, memtable list and segment list together.
+10. It answers the callers with `seq`, the level that was reached and the true counts.
 
-**Levels.** `disk`: answered after the sync. `os`: answered after the write; the log is synced within 1 second. `os` survives a killed process, not a power cut.
+**Levels.** `disk`: answered after the sync. `os`: answered after the write; the committer syncs within 1 second. `os` survives a killed process, not a power cut.
 
-**Failure.** If a write or sync of the log fails, the callers get `unknown`: the write may or may not appear after a reopen.
-The database then refuses all changes until it is reopened. Reads continue.
+**Failure.** If a write or sync of the log fails, the callers get `outcome_unknown`. **After any failed sync, the engine publishes nothing, deletes nothing and calls no further sync until it is reopened.** This includes flush, merge and purge. Reads continue.
+If a worker's own new file fails with "disk full", the worker deletes that file, and the engine continues.
 
-## 5. Log format
+## 5. Log
 
-File name: `<number>.wal`. Numbers are never reused. All integers are little-endian.
+File name: `<number>.wal`. Integers are little-endian.
 
-**File header (4096 bytes):** magic, format version, reader flags, writer flags, database id, file number, epoch, CRC32C.
+**File header, 4096 bytes:** magic, format version, reader flags, writer flags, database id, file number, epoch, **first group number**, CRC32C.
 
 **Group**, always starting on a 4096-byte boundary and padded with zeros:
 
-| Field | Size | Meaning |
+| Field | Bytes | Meaning |
 |---|---|---|
 | magic | 4 | marks a group |
-| crc | 4 | CRC32C of everything after this field, without padding |
-| length | 4 | payload bytes, at most 64 MiB |
+| crc | 4 | CRC32C of the database's 16 secret bytes, then everything after this field, without padding |
+| length | 4 | payload bytes, at most 64 MiB plus the request headers |
 | count | 4 | requests in the group. 0 means a seal |
-| epoch | 8 | goes up by one at each open |
-| group | 8 | group number in this database |
+| epoch | 8 | goes up at each open |
+| group | 8 | group number. It goes up by one, across files |
 | first_seq | 8 | seq of the first request |
-| durable_group | 8 | highest group whose sync had returned before this write |
+| durable_group | 8 | the highest group `G` for which every group up to `G` was fully written before a successful sync **started** |
+| time | 8 | wall clock, for the age of deletes |
+| zero | 8 | reserved |
 | payload | length | the requests |
 
-- A group never shares a 4096-byte block with an earlier group. A torn write cannot damage confirmed data.
-- **Seal:** after 200 ms without writes, the committer writes one empty group. It records that the last real group is safe.
+- A group never shares a block with an earlier group. A torn write then cannot damage confirmed data, if the drive leaves other 4096-byte blocks alone.
+- The secret bytes are in the manifest. No client ever sees them. Without them, stored data could look like a group.
+- **Seal:** after 200 ms without writes, and at close: sync the log, write one empty group with the new `durable_group`, sync again.
 
-**Reading the log at open**
+**Rotation** (start of a new file)
+1. If the old file has groups that are not synced, sync it.
+2. Create the new file. An existing name is an error. Write the header. Sync the file. Sync the folder.
+3. Only now may a group go into the new file.
 
-1. Read groups in order. Check magic, length, CRC, epoch and group number.
-2. If a read returns an error, refuse to open.
-3. At the first bad group `B`, search the later 4096-byte blocks and later files for valid groups of the same epoch.
-4. If one has `durable_group >= B`, confirmed data is damaged. Refuse to open and change nothing.
-5. Otherwise it is a torn tail. Drop everything from `B` and report the position and size.
-6. Never write to an old log file again.
+**Reading at open.** The manifest names the oldest live log and its first group number.
+1. Ignore logs with a lower number. Refuse to open if the oldest live log is missing.
+2. A file with a bad header and no valid group in any block is ignored. If it holds a valid group, refuse.
+3. Read groups in order. Check magic, length, CRC, epoch and group number.
+4. If a read returns an error, refuse to open.
+5. At the first bad group `B`, look at all later blocks of this file and at all later files.
+   A valid group with `durable_group >= B`, or a valid file header with first group number `> B`, proves that `B` was safe. Then confirmed data is damaged: refuse to open and change nothing.
+6. Otherwise it is a torn end. Drop `B` and everything after it. Report the file, the position and the size.
+7. Never write to an old log file again.
+
+**Limit:** damage in groups that no later group, seal or header proves is dropped like a torn end. With `disk` writes, this is the last group of a busy log.
 
 ## 6. Files
 
-All files sit in one flat folder, so one folder sync covers them.
+All files sit in one flat folder, so one folder sync covers them. The folder has mode 0700 and the files 0600.
 
 ```
-LOCK                 held by the one process that owns the folder
-MANIFEST             the list of live files
+LOCK                 never deleted
+MANIFEST             the list of live files and marks
 00000012.wal         log
 00000034.seg         rows of one segment
 00000035.graph       graph of one vector field in one segment
-00000036.dead        tombstones of one segment
 ```
 
-**Container** for all files except the log:
-- a 4096-byte header with magic, kind, format version, reader and writer flags, database id, file number, key id (0 now, for encryption later) and CRC32C;
+- Files are created with "must be new" and "do not follow links". `MANIFEST.tmp` is the only name that is overwritten.
+- **File numbers are never reused.** The next number is one above the highest number in the manifest **and** in the folder.
+
+**Container** for segments, graphs and the manifest:
+- a 4096-byte header: magic, kind, format version, reader and writer flags, database id, file number, key id (0 now) and CRC32C;
 - sections that start on 64-byte boundaries;
-- a footer that lists each section: type, offset, length, and one CRC32C for each 64 KiB;
-- a tail with the footer's position, length and CRC32C.
+- a footer that lists each section (type, name, offset, length) and one CRC32C for each 64 KiB of the file body;
+- a tail of fixed size: footer position, footer length, footer CRC32C, magic.
 
-Every byte that we read is checked. An unknown reader flag means "refuse to open".
+Every byte is checked before use. **After the checksum passes, every offset, length, count and row number is still checked against its limit.** An unknown reader flag means "refuse to open".
 
-**Segment sections:** ids, metadata, text, one vector section and one presence bitmap for each vector field, the keyword index, the metadata field index.
+**Segment:** row count, ids, id table, metadata, text, one vector section and one presence bitmap for each vector field, 8-bit codes, the keyword index, the field index.
+A segment holds at most one version of an id.
 
-**Manifest:** database id, generation, epoch, next file number, last seq in the files, all schemas, all segments with their files, and the purge history.
+**Manifest**
+- database id, secret bytes, format version, generation, epoch, next file number;
+- `flushed_seq`, and all schemas **as they were at `flushed_seq`**;
+- the oldest live log and its first group number;
+- for each segment: collection, file, row count, graph files, **the row numbers of all marks**, and the time of the oldest mark;
+- purge state: started up to seq, complete up to seq.
 
-**Publishing a manifest**
-1. Write and sync every new file. Sync the folder.
-2. Make sure the log is synced up to the highest seq whose effect is in the new files. *Without this, a merge could drop an old row because of a newer write that a power cut then removes.*
-3. Write `MANIFEST.tmp`. Sync it. Rename it to `MANIFEST`. Sync the folder.
-4. Only now delete the files that the manifest no longer lists.
-5. Sync the folder. Only now report them as gone.
+Marks have no files of their own. They cost at most one bit for each row. A merge and a flush can then never publish different sets of marks.
 
-If a step fails, delete nothing and stop writing.
+**Publishing.** Only the committer publishes.
+1. The worker has written and synced every new file.
+2. The committer copies each mark that arrived meanwhile to the new segment: from the sealed memtable at a flush, from the old segments at a merge.
+3. It syncs the folder.
+4. It builds the manifest with **every mark known now**. It makes sure that the log is synced up to the highest seq in those marks and files. *Without this, a merge could drop an old row because of a newer write that a power cut then removes.*
+5. It writes `MANIFEST.tmp`, syncs it, renames it to `MANIFEST` and syncs the folder.
+6. It installs the new snapshot. Only now does it delete files that the manifest no longer lists.
+7. It syncs the folder. Only now may it report them as gone.
+
+Only a flush or a recovery changes `flushed_seq`.
 
 ## 7. Opening
 
-1. Take the lock. If another process holds it, fail at once and name the server option.
-2. Read the manifest and check it. If it is damaged, refuse to open and delete nothing.
-3. Check that every listed file exists, belongs to this database and has a valid header and footer.
-4. Read the log after the manifest's last seq (section 5) and apply it.
-5. Write the recovered rows to new files. Start a new log file with a new epoch. Publish a new manifest.
-6. Delete files with our own name patterns that the manifest does not list.
-7. Serve requests.
+**New folder:** create the folder, sync its parent, take the lock, publish an empty manifest before any other file, then continue as below.
+**No manifest, but data files exist:** refuse and delete nothing.
 
-Step 5 also covers a log that was visible only in the OS cache after a failed sync: what we read is written again and synced.
+1. Take the lock (section 13).
+2. Read the manifest and check it. If it is damaged, refuse and delete nothing.
+3. Check that every listed file exists, belongs to this database, and has a valid header and footer.
+4. Read the log (section 5) and apply it in memory. Nothing has been written so far.
+5. Publish the manifest that was just read again, with a new epoch and generation. *It may exist only in the OS cache.* Then delete orphans, except logs.
+6. Write the complete recovered state to new files: rows and schemas, with all marks in the manifest.
+7. Start a new log file. Publish a manifest with the new `flushed_seq` and the new oldest live log.
+8. Delete the old logs. Sync the folder.
+9. Serve requests.
 
-## 8. Memtable, flush and merge
+Files with our patterns are digits plus `.wal`, `.seg` or `.graph`. Other files are never touched.
+A graph file that is damaged or missing is not a reason to refuse. The segment is scanned, the graph is rebuilt, and the stats say so.
 
-- **Memtable:** rows, an id table, and a keyword index. A read-write lock protects it. Searches share the lock.
-- **Visibility:** a row is visible to a snapshot at seq `S` when `row.seq <= S < row.deleted_seq`.
-- **Replacing a row** is a delete and an insert with the same seq.
-- **Finding a row by id:** look in the memtables, then in each segment's own id table. There is no global id table, so a merge has nothing to update.
-- **Flush:** at 64 MiB or on request. The committer seals the memtable and starts a new log file. A worker writes one segment per changed collection and new tombstone files with `deleted_seq <= last seq`. The committer publishes them.
-- **Merge:** a worker joins segments of similar size, without the rows that were deleted at its start. The committer then copies the deletes that arrived in the meantime to the new segment, and publishes it.
-- **Merge rules:** 8 segments of a similar size, or 20% deleted rows, or a tombstone older than the purge age (24 hours by default).
-- **Graphs:** built for segments with 20,000 rows or more. Smaller ones are scanned.
+## 8. Memtable, flush, merge
 
-## 9. Searching
+**Memtable.** Rows live in fixed blocks that never move. The committer adds rows and then raises an atomic count. `deleted_seq` is atomic. A vector scan needs no lock.
+The id table and the keyword lists have one lock. A search takes it at most once, and never while it scans vectors.
 
-1. Take a snapshot.
-2. For each segment and memtable, turn the filter into a bitmap. The number of matches is then exact.
-3. Choose the cheaper method for each segment: scan the matches, scan everything and skip, or walk the graph.
-4. A graph search walks with 8-bit codes, collects candidates, and ranks them again with full vectors. Unreachable rows (D17) are always added.
-5. If a graph search finds fewer than `min(k, matches)` rows, scan that segment exactly.
-6. Join the results of all segments.
+- **Visible** to a snapshot at seq `S`: `row.seq <= S < row.deleted_seq`.
+- **Replacing a row** is a delete and an insert with the same seq. The new row stores the position of the older version, so a read at an older snapshot finds it.
+- **Finding a row by id:** the memtables, newest first, then each segment's own id table. There is no global table, so a merge has nothing to update.
 
-**Filtered graph search** keeps two lists: one to walk through all rows, one for the rows that match.
+**Flush**, when the memtable reaches 64 MiB, or the log reaches 256 MiB, or the log holds a delete older than the purge age, or on request:
+1. The committer seals the memtable at seq `L`, keeps a copy of the schemas, and rotates the log.
+2. A worker writes one segment for each changed collection, with the rows visible at `L`. No graph is built here.
+3. The committer publishes with `flushed_seq = L`.
 
-**Response**
+One flush runs at a time, in order. At most 2 sealed memtables wait. After that, writers wait too.
 
-| Field | Meaning |
-|---|---|
-| `results` | id, score and the fields that the caller asked for. A higher score is always better |
-| `returned`, `expected` | `expected` is `min(k, matching rows)` |
-| `complete` | false if fewer rows came back or a time limit stopped the search |
-| `method` | `exact`, `graph` or `mixed` |
-| `seq` | the snapshot number |
+**Merge.** A worker joins segments without the rows that were marked at its start.
+- Level = `floor(log8(bytes / 32 MiB))`, at least 0. Eight segments of one level are merged.
+- A segment is also rewritten at 20% marked rows, when its oldest mark reaches the purge age (**7 days** by default), or when it holds a dropped field.
+- Largest segment: 1 GiB, 1,000,000 rows, or one fifth of the memory budget, whichever is smallest. Larger merges do not happen.
+- Merges, graph builds and purges share one queue, one job at a time. Flushes have their own worker.
 
-`complete: true` means "enough rows". It does not mean that a graph search found the true best rows. The quality check covers that.
+**Memory budget.** One budget covers memtables, segments, graphs and merges. It keeps space for one merge of the largest size, and for deletes, before it accepts other writes.
+In memory: ids, metadata, keyword index, full vectors, codes and graphs. Text is read from the file when needed.
 
-**Keyword search:** BM25 with `k1 = 1.2`, `b = 0.75`. Words are split at non-letters and lowered. Chinese, Japanese and Korean text is split into pairs of characters.
-Word statistics come from all segments and the memtable, so a row's score does not depend on its segment.
+## 9. Vector search
 
-**Hybrid search:** run both, then join the two rankings with reciprocal rank fusion (each row scores `1 / (60 + rank)` in each list).
+**Codes.** For each vector field in a segment, subtract the segment's mean vector. Store each number as a signed 8-bit code with one scale per row, and the length of the remaining error.
 
-## 10. Filters
+**Scan.** For a query `q` and a row with code `c`, scale `s` and error `e`, the true product lies within `|q|·e + |q − q'|·|s·c|` of the product of the codes (`q'` is the query as codes).
+1. Compute the range of each row from its codes.
+2. Keep every row whose best case reaches the k-th best worst case.
+3. Rank those rows with full vectors.
 
-| Rule | Behaviour |
-|---|---|
-| Operators | `eq`, `ne`, `in`, `lt`, `lte`, `gt`, `gte`, `exists`, `contains`, `and`, `or`, `not` |
-| Missing field | matches only `not exists` and `ne` |
-| Different types | never equal, never ordered |
-| Integer and float | compared by exact value. `2^53 + 1` is not equal to `2^53` |
-| Lists | `contains` checks the items. `eq` compares the whole list |
+**A scan is therefore exact.** If the codes are poor, more rows are ranked in full, and the scan is slower, not wrong. Tested on nine data sets on 2026-12-22: recall 1.000, usually about 20 full checks for 100,000 rows.
+The ranges include a small margin for rounding. Memtable rows are scanned with full vectors.
 
-Indexed fields use the field index. Other fields are read row by row. Both must give the same answer, and a test compares them.
+**Graph (HNSW).** Built for a segment and field with 100,000 rows or more, in a separate step after the segment is published.
+- Equal vectors share one node with a list of rows. Copies then cannot fill the candidate list.
+- The build uses codes for distances. For `dot`, one number is added to each vector so that the product becomes a distance. That number is kept outside the codes, and rows are inserted longest first.
+- After the build we walk the graph and list the nodes that we cannot reach. They are always ranked in full.
+- **A graph must earn its place.** We search it with 200 stored rows and compare with the scan. If recall@10 at effort 100 is below 0.95, the graph is not used, and the stats say so.
 
-## 11. Purge
+**Planner,** for each segment:
+1. Turn the filter into a bitmap. The number of matches is then exact.
+2. Estimate the scan cost: matches × cost for each row, or a scan of all rows if more than one row in five matches.
+3. Estimate the graph cost: `10 × effort / share of matching rows`, at most the number of rows.
+4. Take the cheaper one. `exact: true` always scans.
 
+**Filtered graph search** keeps two lists: all nodes to walk through, and the matching nodes. **The list of matching nodes decides when to stop.**
+**Work limit:** when the visited nodes have cost as much as the scan, stop and scan. The worst case is then about 2 times the scan.
+If a graph finds fewer than `min(k, matches)` rows, scan that segment.
+
+**Joining.** Sort by score, then by id bytes. Cut at `k` after this sort.
+
+## 10. Keyword and hybrid search
+
+- **Words:** runs of letters, marks and digits, in lower case. `E1234` and `404` are words. Chinese, Japanese and Korean text is split into pairs of characters. The Unicode tables are generated from Unicode data and stored in the code.
+- **Not done in v0.1:** Unicode normalization and word stems. `é` as one character and `é` as two characters are different words.
+- **Score:** BM25 with `k1 = 1.2`, `b = 0.75`. Row count, average length and word counts use **only rows visible in the snapshot**, over all segments, without the filter. A merge then never changes a score.
+- A text query without any word is an error.
+- **Hybrid:** each side gives its best `max(100, 4 × k)` rows, after all segments are joined. Ranks start at 1. A row scores `1 / (60 + rank)` on each side.
+
+## 11. Filters
+
+The rules are in `API.md` section 6. Each rule gives true or false for a row, and `not` flips it.
+Declared fields use the field index. Other fields are read row by row. Both must give the same answer, and a test compares them.
+
+## 12. Purge, backup, check, salvage
+
+**Purge** is a job in the merge queue, so no merge runs at the same time.
 1. Flush.
-2. Rewrite every segment that holds a deleted row.
-3. Publish the manifest, delete the old files and old logs, sync the folder.
-4. Wait until no running search uses the old files.
-5. Report: the seq covered, the files removed and the time.
+2. Rewrite every segment that holds a marked row or a dropped field. Remove the files of dropped collections.
+3. Publish with `purge started` up to the seq. Delete the old files and logs. Sync the folder.
+4. Wait until no search, backup or waiting sample uses the old files.
+5. Check that every data file in the folder is listed in the manifest.
+6. Publish `purge complete` up to the seq. The stats show it as `purged_seq`.
 
-The report says "no file in this folder holds these rows". It says nothing about backups, OS snapshots, swap or SSD cells.
+This means "no file in this folder holds these rows". It says nothing about backups, OS snapshots, synced folders, swap or SSD cells. The purge age counts only while the database is open.
 
-## 12. Live quality check
+**Backup:** flush, and hold that manifest and its files. Copy the files to a new folder and sync them. Write an empty log and then the manifest. Sync the folder and its parent. Open the copy once and check it.
+**Check** reads every live file and never writes. **Salvage** reads whatever is valid, writes a new folder, and lists what it could not read.
 
-- About 1% of searches are copied with their snapshot. The copy never blocks a search; if the queue is full, it is dropped and counted.
-- A background thread runs the exact search on the same snapshot, within a fixed budget of CPU time per minute.
-- The report gives mean recall, a 95% range, the lowest 5% and the sample size, for filtered and unfiltered searches apart.
-- Below 100 samples it says "not enough data".
-- Queries stay in memory. They are never written to disk. A purge drops the waiting samples.
+## 13. One owner
 
-## 13. Interfaces
+- An `fcntl` lock on `LOCK`, plus a table of open folders inside the process. Every file has the "close on exec" flag.
+- Opening the same folder twice in one process gives the same database.
+- The process number is stored at open. A call from another process number (after a fork) fails at once.
+- `LOCK` holds the process number and the server address. The error message prints both and names the server option.
 
-**HTTP** (JSON, version prefix `/v1`)
+## 14. Quality report
 
-| Call | Path |
-|---|---|
-| Create, list, show, drop a collection | `POST/GET/DELETE /v1/collections[/{name}]` |
-| Add or replace rows | `POST /v1/collections/{name}/rows` |
-| Read, change metadata, delete rows | `POST .../rows/get`, `.../rows/update`, `.../rows/delete` |
-| Search (vector, text or both) | `POST .../search` |
-| Quality and stats | `GET .../quality`, `GET /v1/stats` |
-| Flush, merge, purge, backup, check | `POST /v1/admin/{action}` |
+- **On request:** compare graph and scan on stored rows or on given queries.
+- **Live:** copy graph searches with their snapshot until there are 100 in 24 hours, then about 1%. Exact searches are counted, not sampled. The copy never blocks a search.
+- A returned row is correct if its score reaches the k-th true score. The report gives the mean, a Wilson 95% range, the value that 5% of the queries are at or below, and the sample size, for filtered and unfiltered searches apart. Below 100 samples it says "not enough data".
+- A flush, merge or purge drops waiting samples and counts them. Queries are never written to disk.
 
-**C interface:** open, close, one `call(method, json)`, and two direct calls that take float arrays for insert and search.
-**Python:** one package with the same calls for a folder (`vecwell.open("./data")`) and for a server (`vecwell.connect("http://...")`).
-**Command line:** `serve`, `check`, `salvage`, `backup`, `export`, `import`, `purge`.
+## 15. Limits of v0.1
 
-## 14. Limits of v0.1
-
-- One machine, one owning process. No replication, no users or roles, no encryption.
-- Vectors and graphs are in memory. The full vectors can stay on disk as an option, if time allows.
-- One memory budget covers memtables, segments and merges. Above it, writes get a clear error.
-- macOS ARM64 is tested tonight. Linux x86-64 and ARM64 build files exist, but nothing has run on them. Windows is not supported.
+- One machine, one owning process. No replication, no user accounts, no encryption, no Node package. Node and Bun users need the server.
+- Full vectors stay in memory. The codes make scans faster; they do not save memory in v0.1.
+- After a bulk load, a search visits several segments. The review measured 2.0 times the time of one graph at equal recall.
+- macOS ARM64 is tested. Linux has build files, but nothing has run there yet. Windows is not supported.
 - We cannot test a real power cut. We test a simulated one.
+- Do not place the folder in a synced or network folder.
 
-## 15. Tests
+## 16. Tests
 
 | Level | What it does |
 |---|---|
 | Unit | Each part alone, with edge cases and known test values |
 | Model | Random requests against the engine and a simple in-memory copy. Every answer must agree |
-| Simulated disk | Crash before, during and after each disk operation, and again during recovery. Torn writes, lost names, sync errors, full disk, bit flips |
+| Simulated disk | Crash before, during and after each disk operation, and again during recovery. Torn writes, lost names, failed syncs, full disk, bit flips |
 | Real process | Hundreds of `kill -9` runs with several writers |
 | Concurrency | Many threads change the same few rows. Each row must then be found by its own vector. Runs under a race detector |
-| Quality | Recall against an exact scan for each metric and size, and against hnswlib |
-| Purge | Insert marked bytes, purge, then search every file for them |
-| Fuzz | Random bytes into the log reader, file reader, JSON commands and filters |
+| Quality | Recall against an exact scan for each metric, for copies, uneven lengths and outliers, and against hnswlib |
+| Purge | Insert marked rows, purge, then search every file for the raw, scaled and coded vectors, the text and its words |
+| Fuzz | Change valid files and **write correct checksums again**. Random JSON commands and filters |
 | Planted bugs | Each known bug is switched on alone. At least one test must fail |
 | Counters | Each fault type and recovery branch must have run at least once |
 
 **After every crash, the checker requires:** all confirmed writes are present; the state equals the first `k` requests for one `k`; no deleted row returns; a second recovery changes nothing; every listed file is valid; every live row is found by an exact search; the database accepts new writes.
 
-**A pure crash must never cause a refusal to open.** Bit flips may cause one, but never a wrong answer.
+**A pure crash must never cause a refusal to open.** A bit flip may cause one, but never a wrong answer, except for damage in the last log group (section 5).
 
-## 16. Build order
+**Planted bugs:** all 17 findings of review A, findings S1, S2, S5, S6, S8, S10 and S13 of review B, and the list in report 07.
+
+## 17. Build order
 
 | Stage | Work | Done when |
 |---|---|---|
-| 0 | Build files, `base`, `fs`, simulated disk, shared types | tests pass under the memory checker |
-| 1 | In parallel: log; files and manifest; index; text and filters | each part passes its own tests and a separate review |
-| 2 | Engine: committer, memtable, flush, recovery, merge, search | model tests and crash tests pass |
-| 3 | In parallel: service, server and command line; C and Python; dashboard and docs; planted bugs and fuzzing | the end-to-end tests pass |
-| 4 | Independent reviews, fixes, race detector, long random runs | no open serious finding |
-| 5 | Benchmarks, and the same crash tests on Qdrant and Chroma | raw results are saved |
-| 6 | Research the next direction, morning report | the owner can read it in 10 minutes |
+| 0 | Build files, `base`, `fs`, simulated disk, shared types, rule checks | tests pass under the memory checker |
+| 1 | In parallel: log · files and manifest · codes, scan and graph · filters and text | each part passes its tests and a separate review |
+| 2 | Engine: committer, memtable, flush, recovery, scan and hybrid search. **At the same time, another author writes the model and crash checker from the documents only** | model and crash tests pass, planted bugs are caught |
+| 3 | Merge, purge, backup, graphs in the engine | the same tests pass with these running |
+| 4 | In parallel: service, server, command line · C and Python · fuzzing · dashboard and docs | the quick start works from an empty folder |
+| 5 | Independent reviews, fixes, race detector, long random runs | no open serious finding |
+| 6 | Benchmarks against hnswlib and Qdrant. `kill -9` runs on Qdrant and Chroma | raw results are saved |
+| 7 | Reading guide, research on the next direction, morning report | the owner can read the report in 10 minutes |
 
-If time runs out, stage 3 items are cut first. Stages 1, 2 and 4 are not cut.
+**If time runs out, cut in this order:** live quality samples, dashboard, `kill -9` runs on other products, graph for `dot`.
+**Never cut:** the simulated disk, the model tests, the planted bugs, `salvage`, the Python package.
+A graph ships only if its quality tests pass. Without it, every answer is exact and slower.
