@@ -4,6 +4,7 @@
 # It uses the optimized build with test hooks. The exit code is 0 only if every bug was noticed.
 #
 # The name of a bug starts with its module, and the test program of that module must notice it.
+# Names with model. are mistakes of the toy engine, so test_model_toy must notice them.
 # A bug counts as noticed if a test fails or the program crashes. It also counts if the program
 # does not end within 120 seconds, because the correct program ends much earlier.
 set -eu
@@ -16,7 +17,10 @@ missed=0
 count=0
 for name in $names; do
   count=$((count + 1))
-  program="build/fast/tests/test_${name%%.*}"
+  case "$name" in
+    model.*) program="build/fast/tests/test_model_toy" ;;
+    *) program="build/fast/tests/test_${name%%.*}" ;;
+  esac
   if [ ! -x "$program" ]; then
     echo "NO TEST PROGRAM  $name"
     missed=$((missed + 1))
