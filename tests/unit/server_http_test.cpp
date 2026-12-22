@@ -95,6 +95,17 @@ TEST_CASE("broken requests get an answer and close the connection") {
   refused("GET /v1/stats HTTP/1.1\r\n" + host + "Content-Length: 5\r\n\r\nhello", 400);
 }
 
+TEST_CASE("an upgrade to a WebSocket passes the same rules and never happens") {
+  const ServerWorld world;
+  const std::string upgrade = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+  CHECK(world.get("/v1/stats", upgrade + "Origin: https://evil.com\r\n").status == 403);
+  for (const char* path : {"/v1/stats", "/nothing"}) {
+    const Reply reply = world.get(path, upgrade);
+    CHECK(reply.status != 101);
+    CHECK(reply.status > 0);
+  }
+}
+
 TEST_CASE("many requests on one connection, and a chunked body") {
   const ServerWorld world;
   RawClient client(world.port);
