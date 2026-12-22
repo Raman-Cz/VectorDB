@@ -15,7 +15,7 @@ function(vw_test_program name)
   set_tests_properties(${name} PROPERTIES LABELS "${ARG_LABELS}" TIMEOUT 600)
 endfunction()
 
-foreach(module base fs wal store index filter text engine service)
+foreach(module base fs wal store index filter text engine service server)
   if(TARGET vw_${module})
     file(GLOB files CONFIGURE_DEPENDS unit/${module}_*_test.cpp)
     vw_test_program(test_${module} SOURCES ${files} LINK vw_${module} LABELS unit)

@@ -70,6 +70,8 @@ vw_module(text base)
 vw_module(engine base fs wal store index filter text)
 vw_module(service base engine)
 target_link_libraries(vw_service PRIVATE vw_extern)  # nlohmann/json
+vw_module(server base engine service)
+target_link_libraries(vw_server PRIVATE vw_extern)  # cpp-httplib
 
 if(BUILD_TESTING)
   add_subdirectory(tests)
