@@ -84,6 +84,15 @@ class Chooser {
     }
     return out;
   }
+  // For a declared field: mostly a value that it accepts.
+  filter::Value value_of(filter::FieldType type) {
+    if (one_in(8)) return {nullptr};
+    if (one_in(32)) return value();
+    if (type == filter::FieldType::kString) return {text()};
+    if (type == filter::FieldType::kBool) return {one_in(2)};
+    if (type == filter::FieldType::kInt || one_in(3)) return {integer()};
+    return {floating()};
+  }
   // Can break every rule of check_filter().
   filter::Filter filter(uint32_t depth = 0) {
     filter::Filter out;

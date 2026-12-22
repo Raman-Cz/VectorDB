@@ -25,6 +25,8 @@ vw_fuzz_target(graph index section_mutator.cpp)
 vw_fuzz_target(text_index text section_mutator.cpp)
 vw_fuzz_target(field_index filter section_mutator.cpp)
 vw_fuzz_target(fields engine section_mutator.cpp)
+vw_fuzz_target(filter filter)
+vw_fuzz_target(tokenizer text)
 
 # Writes the first inputs of all targets. It has its own main(), so it is no fuzz target.
 add_executable(make_seeds make_seeds.cpp)

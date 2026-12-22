@@ -172,9 +172,22 @@ void segment_seeds() {
   }
 }
 
+void word_seeds() {
+  for (const char* text : {"Red blue, RED! x2 1.5", "\xC3\x89t\xC3\xA9 \xC5\x81\xC3\x93" "D\xC5\xB9 stra\xC3\x9F" "e",
+                           "\xE4\xB8\xAD\xE6\x96\x87\xE5\xAD\x97 \xE3\x81\x8B\xE3\x81\xAA \xED\x95\x9C",
+                           "e\xCC\x81" " \xE0\xA4\xA8\xE0\xA4\xAE \xE2\x80\x8D\xF0\x9F\x98\x80"}) {
+    Bytes bytes = {0, 7};
+    bytes.insert(bytes.end(), as_bytes(text).begin(), as_bytes(text).end());
+    add("tokenizer", bytes);
+    for (int i = 0; i < 4; ++i) bytes.insert(bytes.end(), bytes.begin() + 2, bytes.end());  // long words are cut
+    bytes.erase(std::remove(bytes.begin() + 2, bytes.end(), uint8_t{' '}), bytes.end());
+    add("tokenizer", bytes);
+  }
+}
+
 // For the targets that make their own case from the bytes. Any bytes are a legal input.
 void choice_seeds() {
-  for (const char* target : {"log"}) {
+  for (const char* target : {"log", "filter"}) {
     add(target, Bytes(200, 0));
     for (uint32_t seed = 1; seed <= 20; ++seed) add(target, random_bytes(seed, 30 * seed));
   }
@@ -193,6 +206,7 @@ int main(int argc, char** argv) {
   text_seeds();
   field_seeds();
   segment_seeds();
+  word_seeds();
   choice_seeds();
   for (const auto& [target, inputs] : seeds) {
     const std::filesystem::path folder = std::filesystem::path(argv[1]) / target;
