@@ -188,3 +188,23 @@ TEST_CASE("S4 of review C: a full memory refuses puts and takes deletes") {
   CHECK(m.db->stats().memory_used < options.memory_budget / 4);
   REQUIRE_OK(m.db->put("docs", {{"r", {}, {{"body", text}}, {}}}).status());
 }
+
+TEST_CASE("a put that finds no memory starts a flush, because a memtable reserves more than it needs") {
+  Options options = manual_options();
+  options.memory_budget = 4 << 20;
+  DocsMachine m(1, options);
+  int accepted = 0;
+  Status last;
+  for (; accepted < 100'000; ++accepted) {
+    last = m.db->put("docs", {numbered_row("r" + std::to_string(accepted), accepted)}, Durability::kOs).status();
+    if (!last.ok()) break;
+  }
+  CHECK_CODE(last, Code::kResourceExhausted);
+  CHECK(m.db->stats().waiting_memtables == 1);
+  // The memtable is empty now, so the next refusals start nothing.
+  for (int i = 0; i < 3; ++i) static_cast<void>(m.db->put("docs", {numbered_row("x", 1)}).status());
+  REQUIRE_OK(m.db->run_step(Step::kFlushBuild));
+  REQUIRE_OK(m.db->run_step(Step::kFlushPublish));
+  m.put("more", 1);
+  CHECK(m.db->stats().collections.at("docs").rows >= static_cast<uint64_t>(accepted));
+}

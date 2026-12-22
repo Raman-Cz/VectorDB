@@ -133,6 +133,7 @@ class Committer {
   // clock back, and then the age would never be reached.
   std::optional<uint64_t> first_removal_ms_;
   uint64_t memtable_bytes_ = 0;
+  bool memory_is_short_ = false;     // the last group has refused a request for this reason
   bool disk_full_ = false;
   Status flush_error_;               // of the last flush
   View view_;

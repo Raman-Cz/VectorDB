@@ -67,6 +67,8 @@ void Committer::commit(std::deque<Waiting*>& waiting) {
     members.push_back(&next);
     sync = sync || next.level == Durability::kDisk;
   }
+  // The rows of a memtable reserve up to five times their size. A flush gives the rest back.
+  memory_is_short_ = group.memory_is_short() && !VW_PLANT("engine.full_memory_starts_no_flush");
   if (!members.empty()) write_group(group, members, sync);
 }
 
@@ -172,7 +174,7 @@ bool Committer::wants_flush() const {
   if (!has_unsealed() || sealed_.size() >= kMaxSealed) return false;
   const bool old_removal = first_removal_ms_.has_value() &&
                            shared_.env.clock.steady_ms() >= *first_removal_ms_ + shared_.options.purge_age_ms;
-  return memtable_is_full() || old_removal;
+  return memtable_is_full() || old_removal || (memory_is_short_ && memtable_bytes_ > 0);
 }
 
 Status Committer::seal_memtable() {

@@ -87,6 +87,7 @@ class Group {
   std::vector<Entry>& entries() { return entries_; }
   ByteSpan payload() const { return payload_; }
   uint32_t logged() const;  // the number of requests in the payload
+  bool memory_is_short() const { return memory_is_short_; }  // a request was refused for this reason
 
  private:
   struct Evaluated {
@@ -114,6 +115,7 @@ class Group {
   const uint64_t free_disk_;
   std::vector<Entry> entries_;
   Bytes payload_;
+  bool memory_is_short_ = false;
   bool closed_ = false;  // after a change of a schema nothing else fits into the group
   // Rows of the first `noted_` entries: true if the row exists after them. Most groups never ask,
   // so the map is filled only at the first question.

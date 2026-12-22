@@ -159,7 +159,9 @@ Result<bool> Group::offer(Call& call) {
   VW_TRY(check_disk(call, bytes));
   Entry entry;
   if (evaluated->memory > 0) {
-    VW_ASSIGN(entry.memory, shared_.budget->reserve(evaluated->memory, shared_.kept_free()));
+    auto memory = shared_.budget->reserve(evaluated->memory, shared_.kept_free());
+    memory_is_short_ = memory_is_short_ || !memory.ok();
+    VW_ASSIGN(entry.memory, std::move(memory));
   }
   entry.change = std::move(evaluated->change);
   entry.result = std::move(evaluated->result);
