@@ -38,6 +38,11 @@ struct VectorSet {
 // DESIGN.md section 3, and unit length for kCosine (computed in 64-bit).
 Result<std::vector<float>> prepare_vector(std::span<const float> input, uint32_t dim, Metric metric);
 
+// Checks stored vectors, which a damaged file can change: finite numbers, the length rules, and unit
+// length for kCosine. Every vector from prepare_vector passes. kDamaged names the first wrong row.
+// One damaged row spoils the codes of its whole segment, so call this when a segment is opened.
+Status check_vectors(const VectorSet& vectors);
+
 // Higher is better: cosine, dot product, or minus the distance (not squared).
 struct Hit {
   uint32_t slot;

@@ -32,6 +32,20 @@ inline double rounding_factor(size_t n) { return 1.01 * static_cast<double>(n + 
 // Products below the smallest float lose at most 2^-150 each. Additions of tiny floats are exact.
 inline double underflow_error(size_t n) { return static_cast<double>(n + 16) * 0x1p-149; }
 
+// The sum of the squares in 64-bit. It is finite exactly if every number is finite. Eight sums side
+// by side let the compiler use its vector instructions.
+inline double sum_of_squares(const float* a, size_t n) {
+  double sums[8] = {};
+  size_t i = 0;
+  for (; i + 8 <= n; i += 8) {
+    for (size_t j = 0; j < 8; ++j) sums[j] += static_cast<double>(a[i + j]) * static_cast<double>(a[i + j]);
+  }
+  for (; i < n; ++i) sums[0] += static_cast<double>(a[i]) * static_cast<double>(a[i]);
+  double sum = 0;
+  for (const double part : sums) sum += part;
+  return sum;
+}
+
 namespace portable {
 
 inline float dot(const float* a, const float* b, size_t n) {
