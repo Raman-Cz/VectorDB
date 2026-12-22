@@ -114,7 +114,7 @@ class SeedRuns {
       config.seed = seed;
       config.shape = shape;
       if (shape != Shape::kShort) {
-        if (!one(config).ok) return false;
+        if (!one(config).ok || (seed % 20 == 0 && !repeats(config))) return false;
         continue;
       }
       config.crash = seed % 2 == 0 ? Fault::kKill : Fault::kPowerCut;
@@ -129,16 +129,24 @@ class SeedRuns {
   const Counters& counters() const { return counters_; }
 
  private:
+  void print(const std::string& text) {
+    std::istringstream lines(text);
+    for (std::string line; std::getline(lines, line);) std::fprintf(out_, "!%s\n", line.c_str());
+  }
+  bool repeats(const RunConfig& config) {
+    if (config.threads) return true;
+    const std::string difference = difference_between_runs(config);
+    counters_.add("runs compared with a second run");
+    print(difference);
+    return difference.empty();
+  }
   RunResult one(const RunConfig& config) {
     std::fprintf(out_, "@%s\n", command_of(config).c_str());  // the parent needs it if this process dies
     std::fflush(out_);
     RunResult result = run(config);
     counters_.add_all(result.counters);
     counters_.add("runs");
-    if (!result.ok) {
-      std::istringstream lines(explain(config, result, arguments_.shrink ? 60 : 0));
-      for (std::string line; std::getline(lines, line);) std::fprintf(out_, "!%s\n", line.c_str());
-    }
+    if (!result.ok) print(explain(config, result, arguments_.shrink ? 60 : 0));
     return result;
   }
 

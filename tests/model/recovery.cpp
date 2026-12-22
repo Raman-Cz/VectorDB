@@ -113,7 +113,7 @@ void Runner::settle(size_t floor, bool damaged, const std::string& what) {
   disk_safe_ = proven_ = 0;
   must_be_read_only_ = may_be_read_only_ = read_only_ = sync_failed_ = was_full_ = false;
   calls_while_read_only_ = 0;
-  events_seen_ = call_start_ = fs_.events().size();
+  events_seen_ = call_start_ = fs_.event_count();
   ++session_;
   note(what + ": open, seq " + std::to_string(stats.seq) + ", epoch " + std::to_string(stats.epoch));
 
@@ -127,10 +127,10 @@ void Runner::settle(size_t floor, bool damaged, const std::string& what) {
   if (stats.recovery.replayed_requests > 0) counters_.add("requests replayed");
   if (stats.recovery.removed_orphans > 0) counters_.add("orphan files removed");
   if (damaged) return verify_answers(true);
-  const size_t events = fs_.events().size();
+  const size_t events = fs_.event_count();
   const Status checked = db_->check();
   require(checked.ok(), "check() after " + what + ": " + checked.to_string());
-  require(config_.threads || fs_.events().size() == events, "check() changed the disk");
+  require(config_.threads || fs_.event_count() == events, "check() changed the disk");
   verify_answers(false);
   if (purged_seq_ > 0) check_purged(purged_seq_, "after " + what);
 }
@@ -155,7 +155,7 @@ void Runner::open_through_faults(bool power, Dice& dice) {
   int crashes = 0;
   for (int round = 0;; ++round) {
     require(round < 10, "the database does not open");
-    const size_t events = fs_.events().size();
+    const size_t events = fs_.event_count();
     const bool plan = round < planned;
     const uint64_t kind = config_.shape == Shape::kMixed ? dice.pick(10) : 0;
     if (plan && kind < 8) {
@@ -181,9 +181,7 @@ void Runner::open_through_faults(bool power, Dice& dice) {
       continue;
     }
     if (plan && !waits_for_crash) disk_.crash_at(0);
-    const auto& all = fs_.events();
-    const bool faulty = fs_.full() || std::any_of(all.begin() + static_cast<std::ptrdiff_t>(events), all.end(),
-                                                  [](const DiskEvent& event) { return event.result != Code::kOk; });
+    const bool faulty = fs_.full() || fs_.failed_since(events);
     if (opened.ok()) {
       db_ = std::move(opened).value();
       fs_.disarm();
@@ -213,7 +211,7 @@ void Runner::crash(Fault how, Dice& dice) {
 
 Runner::Down Runner::shut_down(Dice& dice) {
   if (dice.chance(50) && !may_be_read_only_) {
-    call_start_ = fs_.events().size();
+    call_start_ = fs_.event_count();
     const Status closed = db_->close();
     check_events();
     if (closed.ok() && !disk_.stopped()) {
@@ -234,7 +232,7 @@ Runner::Down Runner::shut_down(Dice& dice) {
 
 void Runner::reopen(Dice& dice) {
   if (may_be_read_only_ && dice.chance(40)) return crash(dice.chance(50) ? Fault::kPowerCut : Fault::kKill, dice);
-  call_start_ = fs_.events().size();
+  call_start_ = fs_.event_count();
   const Status closed = db_->close();
   note("close: " + (closed.ok() ? "ok" : closed.to_string()));
   check_events();
@@ -265,13 +263,28 @@ std::vector<std::string> Runner::data_files() const {
   return files;
 }
 
+// The database is open. A read gives an error or the right answer.
+void Runner::read_with_unreadable_file(Dice& dice) {
+  const std::vector<std::string> files = data_files();
+  if (files.empty() || may_be_read_only_) return;
+  const std::string file = dice.from(files);
+  disk_.set_unreadable(file, true);
+  note("reads with an unreadable " + file);
+  require_same(difference_in_state(now(), read_state(*db_, true)), "the state with an unreadable " + file);
+  verify_answers(true);
+  disk_.set_unreadable(file, false);
+  require_same(difference_in_state(now(), read_state(*db_, false)), "the state after " + file + " was unreadable");
+  counters_.add("reads with an unreadable file");
+}
+
 void Runner::one_unreadable_file(Dice& dice) {
+  if (dice.chance(35)) return read_with_unreadable_file(dice);
   const Down down = shut_down(dice);
   const std::vector<std::string> files = data_files();
   if (!files.empty()) {
     const std::string file = dice.from(files);
     disk_.set_unreadable(file, true);
-    const size_t events = fs_.events().size();
+    const size_t events = fs_.event_count();
     Result<std::shared_ptr<Database>> opened = Database::open(env_, kFolder, options_);
     note("open with an unreadable " + file + ": " + opened.status().to_string());
     if (opened.ok()) {
@@ -283,7 +296,7 @@ void Runner::one_unreadable_file(Dice& dice) {
     } else {
       counters_.add("refusal: unreadable file");
       require(kReadFaults.contains(opened.status().code()), "wrong code for an unreadable file: " + opened.status().to_string());
-      require(fs_.events().size() == events, "a refused open changed the disk");
+      require(fs_.event_count() == events, "a refused open changed the disk");
     }
     disk_.set_unreadable(file, false);
   }
@@ -315,7 +328,7 @@ void Runner::damage_files(Dice& dice) {
     const Bytes after = *disk_.content(file);
     if (after == before) continue;
     const std::string what = "open with damage in " + file + " near byte " + std::to_string(at);
-    const size_t events = fs_.events().size();
+    const size_t events = fs_.event_count();
     Result<std::shared_ptr<Database>> opened = Database::open(env_, kFolder, options_);
     note(what + ": " + opened.status().to_string());
     if (opened.ok()) {
@@ -331,7 +344,7 @@ void Runner::damage_files(Dice& dice) {
     }
     counters_.add("refusal: damage");
     require(opened.status().code() == Code::kDamaged, what + ": wrong code " + opened.status().to_string());
-    require(fs_.events().size() == events, "a refused open changed the disk");
+    require(fs_.event_count() == events, "a refused open changed the disk");
     if (!salvaged) salvage_damaged();
     salvaged = true;
     disk_.overwrite(file, 0, before);

@@ -63,7 +63,7 @@ class Runner {
   void add_point(Model next, bool changed);
   void confirm_all() { disk_safe_ = proven_ = points_.size() - 1; }
   const Model& now() const { return points_.back().state; }
-  bool failed_in_this_call() const;  // a disk operation of the current call failed
+  bool failed_in_this_call() const { return fs_.failed_since(call_start_); }
   bool troubled() const;             // a fault can excuse an error now
 
   // --- recovery.cpp ---
@@ -80,6 +80,7 @@ class Runner {
   Dump read_state(Database& database, bool damaged) const;
   void verify_answers(bool damaged);
   void one_unreadable_file(Dice& dice);
+  void read_with_unreadable_file(Dice& dice);
   void damage_files(Dice& dice);
   void salvage_damaged();
   std::vector<std::string> data_files() const;

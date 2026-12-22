@@ -19,6 +19,7 @@ std::string bytes_of(const std::vector<float>& vector) {
 std::string kind_of(const std::string& mark) {
   switch (mark[0]) {
     case 'v': return "vector";
+    case 'u': return "unit vector";
     case 't': return "text";
     case 'w': return "word";
     default: return "id";
@@ -46,8 +47,7 @@ std::set<std::string> Runner::marks_of(const Row& row, const CollectionSpec& spe
     marks.insert("v" + bytes_of(vector));
     const VectorFieldSpec* field = find_vector(spec, name);
     if (field == nullptr || field->metric != index::Metric::kCosine) continue;
-    const std::vector<float> unit = stored_vector(vector, field->metric);
-    if (vector.size() >= 2) marks.insert("v" + bytes_of(unit));
+    marks.insert("u" + bytes_of(stored_vector(vector, field->metric)));
   }
   for (const auto& [name, text] : row.texts) {
     if (!is_rare(text)) continue;

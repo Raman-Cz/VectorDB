@@ -131,14 +131,9 @@ TEST_CASE("the same promises hold with the engine's own threads") {
 TEST_CASE("the same seed gives the same disk operations and the same answers") {
   for (const Shape shape : {Shape::kPlain, Shape::kMixed, Shape::kDamage}) {
     for (uint64_t seed = 1; seed <= 6 && !one_run_failed; ++seed) {
-      const std::vector<std::string> first = check_run({.seed = seed, .shape = shape}).trace;
-      const std::vector<std::string> second = check_run({.seed = seed, .shape = shape}).trace;
-      size_t at = 0;
-      while (at < first.size() && at < second.size() && first[at] == second[at]) ++at;
-      const bool same = first == second;
-      one_run_failed = one_run_failed || !same;
-      CHECK_MESSAGE(same, "seed " << seed << " differs at line " << at << ": " << (at < first.size() ? first[at] : "end")
-                                  << " / " << (at < second.size() ? second[at] : "end"));
+      const std::string difference = difference_between_runs({.seed = seed, .shape = shape});
+      one_run_failed = one_run_failed || !difference.empty();
+      CHECK_MESSAGE(difference.empty(), difference);
     }
   }
 }
@@ -199,9 +194,9 @@ TEST_CASE("a folder has one owner") {
     CHECK(first.get() == second.get());
   }
   const auto other_process = vw::test::must(disk.lock("db", "somebody else"));
-  const size_t before = fs.events().size();
+  const size_t before = fs.event_count();
   CHECK_CODE(Database::open(env, "db", options).status(), Code::kLocked);
-  CHECK(fs.events().size() == before);
+  CHECK(fs.event_count() == before);
 }
 
 TEST_CASE("the random runs reach every interesting situation") {

@@ -1,5 +1,6 @@
 #include "model/watch_fs.h"
 
+#include <algorithm>
 #include <cstdint>
 
 namespace vw::model {
@@ -80,10 +81,40 @@ class WatchFile final : public File {
   std::string path_;
 };
 
-void WatchFs::fail_write_after(uint64_t skip) { write_fails_ = {true, skip}; }
-void WatchFs::fail_sync_after(uint64_t skip) { sync_fails_ = {true, skip}; }
-void WatchFs::fill_at_write_after(uint64_t skip) { disk_fills_ = {true, skip}; }
-void WatchFs::disarm() { write_fails_ = sync_fails_ = disk_fills_ = {}; }
+bool WatchFs::full() const {
+  std::lock_guard guard(mutex_);
+  return full_;
+}
+size_t WatchFs::event_count() const {
+  std::lock_guard guard(mutex_);
+  return events_.size();
+}
+std::vector<DiskEvent> WatchFs::events_since(size_t first) const {
+  std::lock_guard guard(mutex_);
+  return {events_.begin() + static_cast<std::ptrdiff_t>(std::min(first, events_.size())), events_.end()};
+}
+bool WatchFs::failed_since(size_t first) const {
+  std::lock_guard guard(mutex_);
+  return std::any_of(events_.begin() + static_cast<std::ptrdiff_t>(std::min(first, events_.size())), events_.end(),
+                     [](const DiskEvent& event) { return event.result != Code::kOk; });
+}
+
+void WatchFs::fail_write_after(uint64_t skip) {
+  std::lock_guard guard(mutex_);
+  write_fails_ = {true, skip};
+}
+void WatchFs::fail_sync_after(uint64_t skip) {
+  std::lock_guard guard(mutex_);
+  sync_fails_ = {true, skip};
+}
+void WatchFs::fill_at_write_after(uint64_t skip) {
+  std::lock_guard guard(mutex_);
+  disk_fills_ = {true, skip};
+}
+void WatchFs::disarm() {
+  std::lock_guard guard(mutex_);
+  write_fails_ = sync_fails_ = disk_fills_ = {};
+}
 
 uint64_t WatchFs::used_bytes() const {
   // The capacity is unlimited here, so the free space tells how much is used.
@@ -92,11 +123,13 @@ uint64_t WatchFs::used_bytes() const {
   return free.ok() ? UINT64_MAX - free.value() : 0;
 }
 void WatchFs::set_free(uint64_t bytes) {
+  std::lock_guard guard(mutex_);
   if (disk_.stopped()) return;
   disk_.set_capacity(used_bytes() + bytes);
   full_ = true;
 }
 void WatchFs::empty_disk() {
+  std::lock_guard guard(mutex_);
   disk_.set_capacity(UINT64_MAX);
   full_ = false;
 }

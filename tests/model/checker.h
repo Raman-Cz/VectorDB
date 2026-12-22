@@ -67,6 +67,9 @@ RunResult run(const RunConfig& config);
 // The same with a given workload; `config` only decides the faults and the disk.
 RunResult run(const RunConfig& config, const Workload& workload);
 
+// Runs it twice. "" if both runs did the same disk operations and gave the same answers.
+std::string difference_between_runs(const RunConfig& config);
+
 // Leaves out entries while the run still fails. Returns the shortest failing configuration that
 // it found within the time limit, and its result.
 struct Shrunk {

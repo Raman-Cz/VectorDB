@@ -71,12 +71,6 @@ Runner::~Runner() {
   db_.reset();
 }
 
-bool Runner::failed_in_this_call() const {
-  const auto& events = fs_.events();
-  return std::any_of(events.begin() + static_cast<std::ptrdiff_t>(call_start_), events.end(),
-                     [](const DiskEvent& event) { return event.result != Code::kOk; });
-}
-
 bool Runner::troubled() const {
   return disk_.stopped() || fs_.full() || was_full_ || work_.tight_memory || failed_in_this_call();
 }
@@ -167,7 +161,7 @@ void Runner::judge_write(const Op& op, const WriteAnswer& want, Model next, cons
 }
 
 void Runner::read(const Op& op) {
-  const size_t events = fs_.events().size();
+  const size_t events = fs_.event_count();
   const ModelCollection* collection = now().find(op.collection);
   switch (op.kind) {
     case OpKind::kGet: {
@@ -230,7 +224,7 @@ void Runner::read(const Op& op) {
       if (op.search.vector && op.search.text) counters_.add("hybrid search");
     }
   }
-  require(config_.threads || fs_.events().size() == events, "a read changed the disk");
+  require(config_.threads || fs_.event_count() == events, "a read changed the disk");
 }
 
 bool Runner::one_step(Step step) {
@@ -240,8 +234,12 @@ bool Runner::one_step(Step step) {
     judge_error(status, {}, "a step of background work");
   } else if (step == Step::kLogSync) {
     disk_safe_ = points_.size() - 1;
-  } else if (step != Step::kFlushBuild && step != Step::kMergeBuild) {
+  } else if (step == Step::kSeal) {
     confirm_all();
+  } else if (step != Step::kFlushBuild && step != Step::kMergeBuild) {
+    // docs/DESIGN.md section 6, "Publishing", step 4. A result may also be discarded without a sync.
+    const std::vector<DiskEvent> events = fs_.events_since(call_start_);
+    if (std::any_of(events.begin(), events.end(), [](const DiskEvent& e) { return e.verb == Verb::kRename; })) confirm_all();
   }
   after_call();
   return status.ok();
@@ -255,7 +253,7 @@ bool Runner::drain(Dice& dice) {
     std::erase_if(steps, [](Step step) { return step == Step::kLogSync || step == Step::kSeal; });
     if (steps.empty()) return !troubled() && !may_be_read_only_;
     require(count < 500, "the background work does not end");
-    call_start_ = fs_.events().size();
+    call_start_ = fs_.event_count();
     if (!one_step(dice.from(steps))) return false;
   }
   return false;
@@ -310,9 +308,9 @@ void Runner::work(const Op& op) {
 
 // Which failures must stop the writes, and which must not: docs/DESIGN.md section 4.
 void Runner::check_events() {
-  const std::vector<DiskEvent>& events = fs_.events();
-  for (; events_seen_ < events.size(); ++events_seen_) {
-    const DiskEvent& event = events[events_seen_];
+  const std::vector<DiskEvent> events = fs_.events_since(events_seen_);
+  events_seen_ += events.size();
+  for (const DiskEvent& event : events) {
     const bool ours = event.path == kFolder || event.path.starts_with(kFolder + "/");
     if (must_be_read_only_ && ours && !config_.threads) {
       fail("the engine goes on after a failed sync or log write: " + describe(event));
@@ -339,9 +337,10 @@ void Runner::check_events() {
 
 void Runner::check_stats() {
   const Stats stats = db_->stats();
+  check_events();  // with threads, a failure can happen just before stats()
   if (stats.read_only && !read_only_) counters_.add("read-only");
   read_only_ = stats.read_only;
-  require(read_only_ || !must_be_read_only_, "the database is not read-only after a failed sync or log write");
+  require(read_only_ || !must_be_read_only_ || config_.threads, "the database is not read-only after a failed sync or log write");
   require(!read_only_ || may_be_read_only_, "read-only without a failed write or sync: " + stats.read_only_reason);
   require(stats.seq == now().seq, "stats: seq is " + std::to_string(stats.seq) + ", not " + std::to_string(now().seq));
   require(stats.epoch == last_epoch_, "the epoch changed while the database was open");
@@ -362,7 +361,7 @@ void Runner::check_stats() {
 
 void Runner::after_call() {
   check_events();
-  call_start_ = fs_.events().size();
+  call_start_ = fs_.event_count();
   if (disk_.stopped()) {
     Dice dice(config_.seed ^ (disk_.operations() * 7919));
     if (config_.crash_at > 0) crashed_ = true;
@@ -373,7 +372,7 @@ void Runner::after_call() {
 
 void Runner::execute(const Op& op) {
   Dice dice(op.salt);
-  call_start_ = fs_.events().size();
+  call_start_ = fs_.event_count();
   const uint64_t session = session_;
   switch (op.kind) {
     case OpKind::kCreate:

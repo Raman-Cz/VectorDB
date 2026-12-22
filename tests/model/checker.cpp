@@ -79,9 +79,9 @@ const std::vector<std::string>& expected_situations() {
       "outcome_unknown", "unknown request survived", "unknown request vanished", "unconfirmed write lost",
       "read-only", "reopen of a read-only database", "write refused, disk almost full", "delete accepted, disk almost full",
       "write on disk", "write in the OS cache", "clean reopen", "torn end dropped", "requests replayed", "orphan files removed",
-      "refusal: damage", "refusal: unreadable file", "opened despite damage", "salvage", "salvaged rows",
-      "purge completed", "purge age passed", "purged vector looked for", "purged text looked for", "purged word looked for",
-      "purged id looked for", "living vector found in a file", "living text found in a file",
+      "refusal: damage", "refusal: unreadable file", "reads with an unreadable file", "opened despite damage", "salvage", "salvaged rows",
+      "purge completed", "purge age passed", "purged vector looked for", "purged unit vector looked for", "purged text looked for", "purged word looked for",
+      "purged id looked for", "living vector found in a file", "living unit vector found in a file", "living text found in a file",
       "living id found in a file", "backup compared", "backup cut off, copy refused",
       "exact search", "graph search", "hybrid search", "search stopped early"};
   return kNames;
@@ -130,7 +130,7 @@ RunResult Runner::run() {
   } catch (const Mismatch& mismatch) {
     result.ok = false;
     std::vector<std::string> operations;
-    for (const DiskEvent& event : fs_.events()) operations.push_back(describe(event));
+    for (const DiskEvent& event : fs_.events_since(0)) operations.push_back(describe(event));
     result.report = "BROKEN PROMISE: " + mismatch.text + "\nseed " + std::to_string(config_.seed) + ", workload entry " +
                     std::to_string(done) + " of " + std::to_string(work_.ops.size()) + ", disk operation " +
                     std::to_string(disk_.operations());
@@ -143,7 +143,7 @@ RunResult Runner::run() {
   }
   result.crashed = crashed_;
   result.operations = disk_.operations();
-  for (const DiskEvent& event : fs_.events()) result.trace.push_back(describe(event));
+  for (const DiskEvent& event : fs_.events_since(0)) result.trace.push_back(describe(event));
   result.trace.insert(result.trace.end(), answers_.begin(), answers_.end());
   result.counters = counters_;
   return result;
@@ -153,6 +153,17 @@ RunResult run(const RunConfig& config, const Workload& workload) { return Runner
 
 RunResult run(const RunConfig& config) {
   return run(config, keep_some(make_workload(config.seed, config.shape), config.keep));
+}
+
+std::string difference_between_runs(const RunConfig& config) {
+  const std::vector<std::string> first = run(config).trace;
+  const std::vector<std::string> second = run(config).trace;
+  if (first == second) return "";
+  size_t at = 0;
+  while (at < first.size() && at < second.size() && first[at] == second[at]) ++at;
+  return "BROKEN PROMISE: two runs of one seed differ at line " + std::to_string(at) + ":\n  " +
+         (at < first.size() ? first[at] : "the end") + "\n  " + (at < second.size() ? second[at] : "the end") +
+         "\nRun it again alone:\n  " + command_of(config) + "\n";
 }
 
 Shrunk shrink(const RunConfig& config, double seconds) {

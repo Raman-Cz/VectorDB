@@ -50,11 +50,15 @@ struct Place {
   uint64_t worst = 0;
 };
 
-// The ranks of every row in one list of a hybrid search.
-std::map<std::string, Place> places_of(const std::vector<Candidate>& side) {
+// Every row of one list. A hybrid search also needs the ranks.
+std::map<std::string, Place> places_of(const std::vector<Candidate>& side, bool with_ranks) {
   std::map<std::string, Place> places;
   for (const Candidate& own : side) {
     Place place{&own, 1, 1};
+    if (!with_ranks) {
+      places[own.id] = place;
+      continue;
+    }
     for (const Candidate& other : side) {
       if (&other == &own) continue;
       const bool twins = own.twin == other.twin;
@@ -145,7 +149,7 @@ class SearchComparison {
                         std::map<std::string, Place>& places, const std::optional<float>& score, const std::string& name,
                         bool compare_value) {
     if (!side) return score ? name + "_score without a " + name + " query" : "";
-    if (places.empty()) places = places_of(*side);
+    if (places.empty()) places = places_of(*side, hybrid_);
     const auto place = places.find(hit.row.id);
     if (place == places.end()) return score ? name + "_score, but this row cannot have one" : "";
     if (!score) {
@@ -166,7 +170,7 @@ class SearchComparison {
     double low = 0;
     double high = 0;
     for (std::map<std::string, Place>* places : {&vector_places_, &text_places_}) {
-      if (places->empty()) *places = places_of(places == &vector_places_ ? *want_.by_vector : *want_.by_text);
+      if (places->empty()) *places = places_of(places == &vector_places_ ? *want_.by_vector : *want_.by_text, true);
       const auto place = places->find(id);
       if (place == places->end()) continue;
       if (place->second.worst <= list_size()) low += 1.0 / static_cast<double>(60 + place->second.worst);

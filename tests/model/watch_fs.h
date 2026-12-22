@@ -35,9 +35,12 @@ class WatchFs final : public Fs {
   void set_free(uint64_t bytes);  // the disk has this much space from now on
   void empty_disk();              // ends every kind of full disk
   void disarm();
-  bool full() const { return full_; }
+  bool full() const;
 
-  const std::vector<DiskEvent>& events() const { return events_; }
+  // The engine's threads may add events at any time, so a caller gets copies.
+  size_t event_count() const;
+  std::vector<DiskEvent> events_since(size_t first) const;
+  bool failed_since(size_t first) const;  // an operation after the first `first` ones had an error
 
   Result<std::unique_ptr<File>> create(const std::string& path) override;
   Result<std::unique_ptr<File>> create_or_replace(const std::string& path) override;
@@ -65,7 +68,7 @@ class WatchFs final : public Fs {
   uint64_t used_bytes() const;
 
   SimFs& disk_;
-  std::recursive_mutex mutex_;  // protects every member below
+  mutable std::recursive_mutex mutex_;  // protects every member below
   std::vector<DiskEvent> events_;
   Aim write_fails_;
   Aim sync_fails_;
