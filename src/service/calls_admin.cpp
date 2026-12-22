@@ -1,0 +1,202 @@
+// The calls for collections and for the operation of the database (docs/API.md sections 2 and 7).
+#include "base/plant.h"
+#include "engine/catalog.h"
+#include "service/calls.h"
+#include "service/json_writer.h"
+#include "service/schema_json.h"
+
+namespace vw::service {
+namespace {
+
+// `epoch` stays the same while the database is open, so it belongs to this seq.
+std::string schema_answer(const Call& call, const std::string& name, uint64_t seq) {
+  JsonWriter out;
+  out.begin_object();
+  out.member("name", name);
+  out.member("seq", seq);
+  out.member("epoch", call.database.stats().epoch);
+  out.end_object();
+  return out.take();
+}
+
+std::string one_number(const char* name, uint64_t number) {
+  JsonWriter out;
+  out.begin_object();
+  out.member(name, number);
+  out.end_object();
+  return out.take();
+}
+
+void write_recovery(JsonWriter& out, const RecoveryReport& report) {
+  out.begin_object();
+  out.member("replayed_requests", report.replayed_requests);
+  out.member("dropped_bytes", report.dropped_bytes);
+  if (!report.dropped_file.empty()) {
+    out.member("dropped_file", report.dropped_file);
+    out.member("dropped_at", report.dropped_at);
+  }
+  out.member("removed_orphans", report.removed_orphans);
+  out.member("damaged_graphs", report.damaged_graphs);
+  out.end_object();
+}
+
+void write_numbers(JsonWriter& out, const CollectionStats& stats) {
+  out.begin_object();
+  out.member("rows", stats.rows);
+  out.member("deleted_rows", stats.deleted_rows);
+  out.member("segments", stats.segments);
+  out.member("graphs", stats.graphs);
+  out.member("untrusted_graphs", stats.untrusted_graphs);
+  out.key("rows_with_vector");
+  out.begin_object();
+  for (const auto& [name, rows] : stats.rows_with_vector) out.member(name, rows);
+  out.end_object();
+  out.end_object();
+}
+
+const char* state_of(const Stats& stats) { return stats.read_only ? "read_only" : "ready"; }
+
+}  // namespace
+
+CallResult create_collection(Call& call) {
+  VW_ASSIGN(const CollectionSpec spec, read_spec(call.fields));
+  VW_TRY(call.fields.finish());
+  VW_ASSIGN(const uint64_t seq, call.database.create_collection(spec));
+  return schema_answer(call, spec.name, seq);
+}
+
+CallResult list_collections(Call& call) {
+  VW_TRY(call.fields.finish());
+  JsonWriter out;
+  out.begin_object();
+  out.key("collections");
+  out.begin_list();
+  for (const auto& [name, stats] : call.database.stats().collections) write_spec(out, stats.spec);
+  out.end_list();
+  out.end_object();
+  return out.take();
+}
+
+CallResult show_collection(Call& call) {
+  VW_TRY(call.fields.finish());
+  const Stats stats = call.database.stats();
+  const auto found = stats.collections.find(call.collection);
+  if (found == stats.collections.end()) return Status(Code::kNotFound, "there is no collection " + in_quotes(call.collection));
+  JsonWriter out;
+  write_spec(out, found->second.spec);
+  return out.take();
+}
+
+CallResult drop_collection(Call& call) {
+  VW_TRY(call.fields.finish());
+  VW_ASSIGN(const uint64_t seq, call.database.drop_collection(call.collection));
+  return schema_answer(call, call.collection, seq);
+}
+
+CallResult change_fields(Call& call) {
+  VW_ASSIGN(const SchemaChange change, read_change(call.fields));
+  VW_TRY(call.fields.finish());
+  VW_ASSIGN(const uint64_t seq, call.database.change_schema(call.collection, change));
+  return schema_answer(call, call.collection, seq);
+}
+
+CallResult show_stats(Call& call) {
+  VW_TRY(call.fields.finish());
+  const Stats stats = call.database.stats();
+  JsonWriter out;
+  out.begin_object();
+  out.member("state", state_of(stats));
+  if (stats.read_only) out.member("reason", stats.read_only_reason);
+  out.member("seq", stats.seq);
+  out.member("durable_seq", stats.durable_seq);
+  out.member("flushed_seq", stats.flushed_seq);
+  out.member("purged_seq", stats.purged_seq);
+  out.member("epoch", stats.epoch);
+  out.key("recovery");
+  write_recovery(out, stats.recovery);
+  out.key("memory");
+  out.begin_object();
+  out.member("used", stats.memory_used);
+  out.member("budget", stats.memory_budget);
+  out.member("waiting_memtables", stats.waiting_memtables);
+  out.end_object();
+  out.key("collections");
+  out.begin_object();
+  for (const auto& [name, collection] : stats.collections) {
+    out.key(name);
+    write_numbers(out, collection);
+  }
+  out.end_object();
+  out.end_object();
+  return out.take();
+}
+
+CallResult show_health(Call& call) {
+  VW_TRY(call.fields.finish());
+  JsonWriter out;
+  out.begin_object();
+  out.member("state", state_of(call.database.stats()));
+  out.end_object();
+  return out.take();
+}
+
+CallResult flush(Call& call) {
+  VW_TRY(call.fields.finish());
+  VW_ASSIGN(const uint64_t seq, call.database.flush());
+  return one_number("seq", seq);
+}
+
+CallResult merge(Call& call) {
+  VW_TRY(call.fields.finish());
+  VW_TRY(call.database.merge());
+  return std::string("{}");
+}
+
+Status wait_until_purged(const std::function<Stats()>& stats, uint64_t target, Stopper& stopper) {
+  constexpr uint32_t kPauseMs = 20;
+  while (true) {
+    const Stats now = stats();
+    if (now.purged_seq >= target) return {};
+    if (now.read_only) return {Code::kReadOnly, "the purge cannot finish: " + now.read_only_reason};
+    // An answer without an error would mean that the rows are gone from the disk.
+    if (stopper.wait_ms(kPauseMs)) {
+      if (VW_PLANT("service.stopped_purge_is_done")) return {};
+      return {Code::kOutcomeUnknown, "the program stops, and the purge up to seq " + std::to_string(target) +
+                                         " is not complete. Start it again after the next open"};
+    }
+  }
+}
+
+CallResult purge(Call& call) {
+  bool wait = false;
+  VW_TRY(call.fields.read("wait", wait));
+  VW_TRY(call.fields.finish());
+  VW_ASSIGN(const uint64_t target, call.database.purge());
+  if (wait) VW_TRY(wait_until_purged([&] { return call.database.stats(); }, target, call.stopper));
+  return one_number("target_seq", target);
+}
+
+CallResult check(Call& call) {
+  VW_TRY(call.fields.finish());
+  VW_TRY(call.database.check());
+  return std::string(R"({"ok":true})");
+}
+
+CallResult backup(Call& call) {
+  std::string name;
+  VW_TRY(call.fields.require("name", name));
+  VW_TRY(call.fields.finish());
+  if (call.backup_folder.empty()) return invalid("there is no folder for backups. Name one with --backup-dir when you start the server");
+  // The rule for names has no dot and no slash, so the backup cannot leave its folder.
+  if (!VW_PLANT("service.backup_name_not_checked")) VW_TRY(check_name(name, "backup"));
+  const std::string folder = join_path(call.backup_folder, name);
+  VW_TRY(call.database.backup(folder));
+  JsonWriter out;
+  out.begin_object();
+  out.member("name", name);
+  out.member("folder", folder);
+  out.end_object();
+  return out.take();
+}
+
+}  // namespace vw::service

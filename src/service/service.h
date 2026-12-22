@@ -1,0 +1,89 @@
+// Everything that another program can do with a database, as one function on JSON.
+// Promise: HTTP, C and the command line use only this part, so all of them follow the same rules.
+// It turns JSON into calls of the engine and back. It keeps no data of its own.
+// Design: docs/API.md, docs/DESIGN.md section 14.
+//
+// Every function may come from many threads at once.
+#pragma once
+
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "engine/database.h"
+
+namespace vw::service {
+
+// The code of docs/API.md section 1 for HTTP. `locked` has none, because no server ever sends it: 500.
+int http_status(Code code);
+// {"error": {"code": ..., "message": ..., "row": ...}}. `row` counts from 0.
+std::string error_json(std::string_view code, std::string_view message, std::optional<uint64_t> row = {});
+
+struct Answer {
+  int http_status = 200;
+  std::string json;
+  bool ok() const { return http_status == 200; }
+};
+
+// Vectors that a C program passes as numbers and not as text. Row i of the request gets the
+// numbers from i * dim. A search has one row.
+struct RawVectors {
+  std::string field;  // empty: the default vector field
+  std::span<const float> numbers;
+  size_t dim = 0;
+};
+
+// Lets a long call end early when the program wants to stop.
+class Stopper {
+ public:
+  void stop();
+  bool stopped() const;
+  // Waits, and returns true at once when somebody calls stop().
+  bool wait_ms(uint32_t ms);
+
+ private:
+  mutable std::mutex mutex_;  // protects stopped_
+  std::condition_variable changed_;
+  bool stopped_ = false;
+};
+
+class Service {
+ public:
+  // Backups go into new folders below `backup_folder`. If it is empty, backups are refused.
+  explicit Service(std::shared_ptr<Database> database, std::string backup_folder = {})
+      : database_(std::move(database)), backup_folder_(std::move(backup_folder)) {}
+
+  // `name` is the path of docs/API.md without the collection, for example "rows/put". An empty
+  // text means {}. The collection is in the text ("collection": "docs"), or in `collection` if
+  // the caller knows it from somewhere else. Then the text must not name one.
+  Answer call(std::string_view name, std::string_view json, const std::optional<std::string>& collection = {},
+              const std::optional<RawVectors>& vectors = {});
+  static std::vector<std::string> call_names();
+
+  // Ends the waits of purge and quality. Later ones end at once. The caller closes the database.
+  void stop() { stopper_.stop(); }
+
+  // --- For export and import: one row of JSON on each line ---
+
+  // Puts all rows in one request. Each text must hold exactly one row. If a row is wrong, nothing
+  // changes, and "row" in the answer is its position in `lines`.
+  Answer put_lines(const std::string& collection, const std::vector<std::string_view>& lines);
+  struct Page {
+    std::string lines;  // complete rows, each with a line end
+    uint64_t rows = 0;
+    std::optional<std::string> next;  // the `after` for the next page
+  };
+  Result<Page> list_lines(const std::string& collection, const std::string& after, uint32_t limit) const;
+
+ private:
+  const std::shared_ptr<Database> database_;
+  const std::string backup_folder_;
+  Stopper stopper_;
+};
+
+}  // namespace vw::service
