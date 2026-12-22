@@ -201,11 +201,6 @@ Status write_file(Fs& fs, const std::string& path, const Manifest& manifest) {
 
 // For errors after which nobody knows what is on the disk. A rename can report a full disk too, and
 // the caller must not take that for "nothing happened, go on".
-Status state_unknown(const Status& status) {
-  if (status.code() != Code::kResourceExhausted) return status;
-  return {Code::kIoError, status.message()};
-}
-
 }  // namespace
 
 Status check_manifest(const Manifest& manifest) {
@@ -256,7 +251,9 @@ Status publish_manifest(Fs& fs, const std::string& folder, const Manifest& manif
   VW_TRY(check_manifest(manifest));
   const std::string path = join_path(folder, file_name(FileKind::kManifest, 0));
   const std::string temporary = path + ".tmp";
-  const Status written = write_file(fs, temporary, manifest);
+  Status written = write_file(fs, temporary, manifest);
+  // POSIX: after any other error than an I/O error, a rename has changed nothing.
+  if (written.ok()) written = fs.rename(temporary, path);
   if (written.code() == Code::kResourceExhausted || written.code() == Code::kTooLarge) {
     const Status removed = fs.remove(temporary);
     // Not found: the create itself failed. Disk full: the next publish removes the file first.
@@ -264,9 +261,11 @@ Status publish_manifest(Fs& fs, const std::string& folder, const Manifest& manif
     if (!harmless) return {Code::kIoError, removed.message()};
   }
   VW_TRY(written);
-  VW_TRY(state_unknown(fs.rename(temporary, path)));
   if (VW_PLANT("store.manifest_folder_not_synced")) return {};
-  return state_unknown(fs.sync_folder(folder));
+  const Status synced = fs.sync_folder(folder);
+  // The new manifest may be on the disk, so for the caller this is never only a full disk.
+  if (synced.code() == Code::kResourceExhausted) return {Code::kIoError, synced.message()};
+  return synced;
 }
 
 }  // namespace vw::store
