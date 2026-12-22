@@ -2,6 +2,14 @@
 // Promise: what write_segment stored is what SegmentReader returns, or an error.
 // Design: docs/DESIGN.md section 6. This module does not know what the index bytes mean.
 // The sections of the file are the table in segment_format.h.
+//
+// A segment that opens agrees with itself, and nothing more. The caller (the engine) must check:
+// - each text field and vector field belongs to the schema of the collection, or was dropped from it;
+// - the dimension of each column is the one in the schema;
+// - each number in a vector is finite. This module stores and returns NaN and infinity as they are;
+// - each metadata value is valid in its stored form;
+// - row_count() is the row count in the manifest. The marks were checked only against that one, so a
+//   mark can otherwise name a row that this file does not have.
 #pragma once
 
 #include <cstdint>
@@ -36,9 +44,11 @@ struct SegmentContent {
 
 // Creates the file, writes and syncs it. Returns its size. The key spreads the ids in the table
 // that finds repeated ones. The table is not stored.
-// Content that breaks a rule above is kInvalidArgument, and no file is created. After any other
-// error the file may exist. It then does not open, or it is complete but not safe from a power cut.
-// This function never deletes it: only the caller knows if deleting is still allowed (after a
+// Content that breaks a rule above is kInvalidArgument, and no file is created. Content that needs
+// more than kMaxFileSize is kTooLarge. After that and after any other error the file may exist, and
+// it is not safe. It can open after a power cut and have a torn body: check_all() and each read of
+// a torn part are then kDamaged, and no wrong byte is returned.
+// This function never deletes the file: only the caller knows if deleting is still allowed (after a
 // failed sync it is not).
 Result<uint64_t> write_segment(Fs& fs, const std::string& folder, const Id16& database_id, uint64_t number,
                                const HashKey& key, const SegmentContent& content);
@@ -46,9 +56,14 @@ Result<uint64_t> write_segment(Fs& fs, const std::string& folder, const Id16& da
 // Holds ids, metadata and vectors in memory. Text stays in the file and is read when needed.
 class SegmentReader {
  public:
-  // Reads and checks everything except the text bodies, and builds the id table with the key.
+  // Reads and checks everything except the text bodies and the index bytes, and builds the id table
+  // with the key. text(), extra() and check_all() check those bytes later.
+  // `expected_bytes` is the size that the manifest gives. Another size is kDamaged before anything
+  // is read. It is empty only for salvage, which has no manifest. The memory of an open segment is
+  // then limited by kMaxFileSize alone.
   static Result<std::unique_ptr<SegmentReader>> open(Fs& fs, const std::string& folder, const Id16& database_id,
-                                                     uint64_t number, const HashKey& key);
+                                                     uint64_t number, const HashKey& key,
+                                                     std::optional<uint64_t> expected_bytes);
   uint32_t row_count() const { return row_count_; }
   // For id() and metadata(), row must be below row_count(). Another row stops the process.
   std::string_view id(uint32_t row) const;

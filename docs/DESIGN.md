@@ -90,7 +90,7 @@ File name: `<number>.wal`. Integers are little-endian.
 | Field | Bytes | Meaning |
 |---|---|---|
 | magic | 4 | marks a group |
-| crc | 4 | CRC32C of the database's 16 secret bytes, the file number (8), the position of the group in the file (8), then everything after this field, without padding |
+| crc | 4 | CRC32C of everything after this field, without padding. It finds damage |
 | length | 4 | payload bytes, at most 64 MiB plus the request headers |
 | count | 4 | requests in the group. 0 means a seal |
 | epoch | 8 | goes up at each open |
@@ -98,28 +98,27 @@ File name: `<number>.wal`. Integers are little-endian.
 | first_seq | 8 | seq of the first request |
 | durable_group | 8 | the highest group `G` for which every group up to `G` was fully written before a successful sync **started** |
 | time | 8 | wall clock, for the age of deletes |
-| zero | 8 | reserved |
+| proof | 8 | SipHash of the bytes 8 to 55, the file number and the position of the group in the file. The key is the database's 16 secret bytes |
 | payload | length | the requests |
 
 - A group never shares a block with an earlier group. A torn write then cannot damage confirmed data, if the drive leaves other 4096-byte blocks alone.
-- The secret bytes are in the manifest. No client ever sees them. Without them, stored data could look like a group.
-- The file number and the position are part of the checksum but are not stored. A copy of a group in any other place is then never valid, for example inside a row that holds a copy of a log file.
+- The secret bytes are in the manifest. No client ever sees them. Without them, stored data could look like a group. A client could guess the 64 bits of one proof with a chance of 1 in 2^64.
+- The file number and the position are part of the proof but are not stored. A copy of a group in any other place is then never valid, for example inside a row that holds a copy of a log file.
 - **Seal:** after 200 ms without writes, and at close: sync the log, write one empty group with the new `durable_group`, sync again.
 
-- **The checksum is not a signature.** A client that cannot read the folder could guess a valid checksum with a chance of 1 in 2^32 for each block that it stores: about 4 in a million for a full 64 MiB request. A right guess matters only if a power cut tears exactly that request. The database then refuses to open, and `salvage` reads it. Nothing is lost or shown.
-
 **Rotation** (start of a new file)
-1. If the old file has groups that are not synced, sync it.
+1. If the old file has groups that are not synced, sync it. The log module refuses to start a new file before that, because the header of the new file proves it.
 2. Create the new file. An existing name is an error. Write the header. Sync the file. Sync the folder.
 3. Only now may a group go into the new file.
 
 **Reading at open.** The manifest names the oldest live log and its first group number.
-1. Ignore logs with a lower number. Refuse to open if the oldest live log is missing.
-2. A file with a bad header and no valid group in any block is ignored. If it holds a valid group, refuse.
-   A complete header with another file number or another database id counts as bad if the file has at most 4096 bytes. Otherwise refuse.
-   *After a power cut, a new file can show old bytes of a removed log. Groups enter a file only after its header was synced, so such a file never held one. A longer file is a log that somebody renamed or copied.*
+1. If the manifest names no log, there is nothing to read. Ignore logs with a lower number. Refuse to open if the oldest live log is missing.
+   A log has at most 16 GiB. Refuse a longer one before reading it.
+2. A file with a bad header is ignored if it has at most 4096 bytes. Refuse if it is longer, or if it is the oldest live log.
+   A complete header with another file number or another database id is a bad header. A header with an unknown version or reader flag is always refused.
+   *Groups enter a file only after its header was synced. So a crash can leave a bad header only in a file that never held a group. After a power cut, such a file can also show old bytes of a removed log.*
 3. Read groups in order. Check magic, length, CRC, epoch and group number. The epoch of a group must equal the epoch in the header **of its own file**. The epoch in the manifest is not used here.
-4. If a read returns an error, refuse to open.
+4. If a read returns an error, refuse to open. Also refuse if a file starts with a group number that was used before, if a valid group has a number that is too high for its place, or if bytes follow the last group of a file that the next file proves to be complete.
 5. At the first bad group `B`, look at all later blocks of this file and at all later files.
    Each of these proves that `B` was safe:
    - a valid group with `durable_group >= B`;

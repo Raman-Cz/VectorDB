@@ -27,7 +27,8 @@ Status open_and_read(const Bytes& bytes) {
   return reader.check_all();
 }
 
-void expect_refused(const Bytes& bytes, const std::string& words = "") {
+// `words` must be in the message. Without it, a test could pass because some other check failed.
+void expect_refused(const Bytes& bytes, const std::string& words) {
   OneFile file(bytes);
   const auto reader = file.open();
   REQUIRE_FALSE(reader.ok());
@@ -51,14 +52,13 @@ TEST_CASE("one flipped bit anywhere in a small file is found") {
   const Bytes good = container_bytes(kSmall);
   REQUIRE_OK(open_and_read(good));
   const Layout l = layout_of(good);
+  OneFile file(good);
   for (uint64_t at = 0; at < good.size(); ++at) {
     CAPTURE(at);
     // Every bit of the used header fields, the footer and the tail; one bit of each other byte.
     const bool each_bit = at < 64 || at >= kHeader - 4;
     for (unsigned bit = each_bit ? 0 : at % 8; bit < 8; bit += each_bit ? 1 : 8) {
-      Bytes bad = good;
-      bad[at] = static_cast<uint8_t>(bad[at] ^ (1U << bit));
-      OneFile file(bad);
+      const OneFlip flip(file, at * 8 + bit);
       const auto reader = file.open();
       const bool in_body = at >= kHeader && at < l.footer_at;
       if (!in_body) REQUIRE_FALSE(reader.ok());
@@ -89,12 +89,12 @@ TEST_CASE("a flipped bit in a file of several chunks is found by every read that
   const Bytes good = container_bytes({{"head", pattern(100)}, {"data", data}, {"tail", pattern(100)}});
   std::mt19937_64 random(seed_or(11));
   const uint64_t body = layout_of(good).footer_at - kHeader;
+  OneFile file(good);
+  const auto reader = must(file.open());
   for (int i = 0; i < 60; ++i) {
     const uint64_t in_body = random() % body;
     CAPTURE(in_body);
-    OneFile file(good);
-    const auto reader = must(file.open());
-    REQUIRE(file.fs().flip_bit(file.path(), (kHeader + in_body) * 8 + random() % 8));
+    const OneFlip flip(file, (kHeader + in_body) * 8 + random() % 8);
     CHECK_CODE(reader.check_all(), Code::kDamaged);
     // A part of 1000 bytes fails exactly if it touches the damaged chunk.
     const uint64_t bad_chunk = in_body / kChunk;
@@ -118,15 +118,32 @@ TEST_CASE("damaged bytes never reach the caller's memory") {
   CHECK(mine == Bytes(data.size(), 0));
 }
 
+TEST_CASE("read_into leaves zeros after every error, also for a missing section or a wrong size") {
+  OneFile file(container_bytes({{"a", pattern(3)}}));
+  const auto reader = must(file.open());
+  Bytes mine(3, 0xAA);
+  CHECK_CODE(reader.read_into("b", mine), Code::kDamaged);
+  CHECK(mine == Bytes(3, 0));
+  for (const size_t size : {2U, 4U}) {
+    Bytes wrong(size, 0xAA);
+    CHECK_CODE(reader.read_into("a", wrong), Code::kInvalidArgument);
+    CHECK(wrong == Bytes(size, 0));
+  }
+  file.fs().set_unreadable(file.path(), true);
+  mine.assign(3, 0xAA);
+  CHECK_CODE(reader.read_into("a", mine), Code::kIoError);
+  CHECK(mine == Bytes(3, 0));
+}
+
 TEST_CASE("a file cut at any length is refused") {
   const Bytes good = container_bytes(kSmall);
   for (size_t length = 0; length < good.size(); ++length) {
     CAPTURE(length);
-    expect_refused(Bytes(good.begin(), good.begin() + static_cast<std::ptrdiff_t>(length)));
+    expect_refused(Bytes(good.begin(), good.begin() + static_cast<std::ptrdiff_t>(length)), "not complete");
   }
   Bytes longer = good;
   longer.push_back(0);
-  expect_refused(longer);
+  expect_refused(longer, "not complete");
 }
 
 TEST_CASE("a file with a wrong identity is refused with its own message") {
@@ -141,6 +158,28 @@ TEST_CASE("a file with a wrong identity is refused with its own message") {
   refused({FileKind::kSegment, id16(1), 35}, "number 34");
   refused({FileKind::kSegment, id16(2), 34}, "another database");
   refused({FileKind::kGraph, id16(1), 34}, "kind 2");
+}
+
+TEST_CASE("the helper repair makes every checksum right, and each of them is needed") {
+  const Bytes good = container_bytes({{"data", pattern(2 * kChunk + 500)}, {"last", pattern(70)}});
+  const Layout l = layout_of(good);
+  REQUIRE(l.chunks == 3);
+  // The unused part of the header, each chunk, a gap behind a section, and a name in the footer.
+  const std::vector<std::pair<uint64_t, std::string>> places = {
+      {1000, "the header fails its checksum"},          {kHeader, "fail their checksum"},
+      {kHeader + kChunk + 5, "fail their checksum"},    {kHeader + 2 * kChunk + 505, "fail their checksum"},
+      {l.footer_at + 8, "the footer fails its checksum"}};
+  for (const auto& [at, words] : places) {
+    CAPTURE(at);
+    Bytes bad = good;
+    bad[at] ^= 1U;
+    const Status status = open_and_read(bad);
+    CHECK_CODE(status, Code::kDamaged);
+    CHECK_MESSAGE(status.message().find(words) != std::string::npos, status.message());
+    repair(bad, l);
+    REQUIRE(bad != good);
+    REQUIRE_OK(open_and_read(bad));
+  }
 }
 
 TEST_CASE("each number of the header has its own check, also when the checksum is right") {
@@ -174,18 +213,19 @@ TEST_CASE("hostile numbers in the tail are refused") {
     CAPTURE(value);
     Bytes bad = good;
     put_at(bad, l.tail_at, value);
-    expect_refused(bad);
+    expect_refused(bad, "does not end where the tail starts");
     // The length that makes the sum right again, with a right checksum if the bytes exist.
     const uint64_t length = l.tail_at - value;
     put_at(bad, l.tail_at + 8, length);
     if (value <= l.tail_at) put_at(bad, l.tail_at + 16, crc32c(ByteSpan(bad).subspan(value, length)));
-    expect_refused(bad);
+    const bool possible = value >= kHeader && value % 64 == 0;  // then other bytes are read as the footer
+    expect_refused(bad, value > l.tail_at ? "does not end where" : possible ? "too many sections" : "starts at a wrong position");
   }
   for (const uint64_t value : {uint64_t{0}, l.footer_length - 1, l.footer_length + 1, max, max - l.footer_at + 1}) {
     CAPTURE(value);
     Bytes bad = good;
     put_at(bad, l.tail_at + 8, value);
-    expect_refused(bad);
+    expect_refused(bad, "does not end where the tail starts");
   }
 }
 
@@ -193,37 +233,53 @@ TEST_CASE("hostile numbers in the footer are refused, also when every checksum i
   const Bytes good = container_bytes(kSmall);
   const Layout l = layout_of(good);
   const uint64_t max = std::numeric_limits<uint64_t>::max();
-  const auto refused = [&](const std::function<void(Bytes&)>& change) {
+  const auto refused = [&](const std::string& words, const std::function<void(Bytes&)>& change) {
     Bytes bad = good;
     change(bad);
     repair(bad, l);
-    expect_refused(bad);
+    expect_refused(bad, words);
   };
-  for (const uint32_t count : {0U, 2U, 4U, 4097U, 0xFFFFFFFFU}) {
+  const std::vector<std::pair<uint32_t, std::string>> counts = {{0, "longer than its sections"},
+                                                                 {2, "longer than its sections"},
+                                                                 {4, "section list in the footer is broken"},
+                                                                 {4097, "too many sections"},
+                                                                 {0xFFFFFFFF, "too many sections"}};
+  for (const auto& [count, words] : counts) {
     CAPTURE(count);
-    refused([&](Bytes& b) { put_at(b, l.footer_at, count); });
+    refused(words, [&, number = count](Bytes& b) { put_at(b, l.footer_at, number); });
   }
-  for (const uint32_t length : {0U, 4U, 6U, 129U, 0xFFFFFFFFU}) {
+  for (const uint32_t length : {0U, 129U, 0xFFFFFFFFU}) {
     CAPTURE(length);
-    refused([&](Bytes& b) { put_at(b, l.footer_at + 4, length); });
+    refused("section list in the footer is broken", [&](Bytes& b) { put_at(b, l.footer_at + 4, length); });
+  }
+  for (const uint32_t length : {4U, 6U}) {  // the numbers behind the name then start at a wrong byte
+    refused("section 0 is not inside", [&](Bytes& b) { put_at(b, l.footer_at + 4, length); });
   }
   for (uint64_t section = 0; section < 3; ++section) {
     CAPTURE(section);
     const uint64_t at = entry_numbers_at(good, section);
     const auto offset = number_at<uint64_t>(good, at);
     const auto length = number_at<uint64_t>(good, at + 8);
+    const std::string words = "section " + std::to_string(section) + " is not inside of the body, behind the section before it";
     for (const uint64_t value : {uint64_t{0}, offset + 1, offset - 64, offset + 64, l.footer_at + 64, l.tail_at, max, max - 63, max - length + 1}) {
       CAPTURE(value);
-      refused([&](Bytes& b) { put_at(b, at, value); });
+      refused(words, [&](Bytes& b) { put_at(b, at, value); });
     }
-    for (const uint64_t value : {length + 64, l.footer_at - offset + 1, max, max - offset, max - offset + 1, uint64_t{1} << 40}) {
+    if (section < 2) {  // the longer section ends inside of the body, and the next one is then too early
+      refused("section " + std::to_string(section + 1) + " is not inside", [&](Bytes& b) { put_at(b, at + 8, length + 64); });
+    } else {
+      refused(words, [&](Bytes& b) { put_at(b, at + 8, length + 64); });
+    }
+    for (const uint64_t value : {l.footer_at - offset + 1, max, max - offset, max - offset + 1, uint64_t{1} << 40}) {
       CAPTURE(value);
-      refused([&](Bytes& b) { put_at(b, at + 8, value); });
+      refused(words, [&](Bytes& b) { put_at(b, at + 8, value); });
     }
   }
   // "first" and "empty" have five letters, so one name can be written over the other.
-  refused([&](Bytes& b) { std::copy_n(b.begin() + static_cast<std::ptrdiff_t>(l.footer_at + 8), 5,
-                                      b.begin() + static_cast<std::ptrdiff_t>(entry_numbers_at(good, 1) - 5)); });
+  refused("two sections with one name", [&](Bytes& b) {
+    std::copy_n(b.begin() + static_cast<std::ptrdiff_t>(l.footer_at + 8), 5,
+                b.begin() + static_cast<std::ptrdiff_t>(entry_numbers_at(good, 1) - 5));
+  });
 }
 
 TEST_CASE("random changes with right checksums never crash the reader") {
@@ -232,7 +288,10 @@ TEST_CASE("random changes with right checksums never crash the reader") {
   const uint64_t seed = seed_or(5);
   CAPTURE(seed);
   std::mt19937_64 random(seed);
-  for (int run = 0; run < 3000; ++run) {
+  uint64_t opened = 0;
+  uint64_t refused = 0;
+  for (uint64_t run = 0; run < seeds(3000); ++run) {
+    CAPTURE(run);
     Bytes bad = good;
     for (uint64_t changes = 1 + random() % 4; changes > 0; --changes) {
       // Mostly in the footer, where the numbers are.
@@ -240,7 +299,11 @@ TEST_CASE("random changes with right checksums never crash the reader") {
       bad[at] = random() % 2 == 0 ? static_cast<uint8_t>(random()) : static_cast<uint8_t>(random() % 2 * 0xFF);
     }
     repair(bad, l);
+    if (bad == good) continue;  // the same bytes again, or a checksum that repair put back
     const Status status = open_and_read(bad);
-    if (!status.ok()) CHECK_CODE(status, Code::kDamaged);
+    if (!status.ok()) check_refused_by_a_rule(status);
+    ++(status.ok() ? opened : refused);
   }
+  CHECK(opened > seeds(3000) / 30);  // a changed name or a changed byte of the body is valid content
+  CHECK(refused > seeds(3000) / 3);
 }

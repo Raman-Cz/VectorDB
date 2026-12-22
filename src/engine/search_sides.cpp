@@ -46,7 +46,7 @@ class TextSearch {
     } else {
       VW_TRY(search_all_fields(side));
     }
-    if (side.stopped) {
+    if (side.stopped && !VW_PLANT("engine.partial_text_scores_returned")) {
       side.best.clear();
       for (Bitmap& rows : side.possible) rows = Bitmap(rows.size());
     }

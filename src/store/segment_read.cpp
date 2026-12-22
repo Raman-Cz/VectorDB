@@ -39,9 +39,14 @@ ByteSpan part_of(const Bytes& bytes, const std::vector<uint64_t>& starts, uint32
 }  // namespace
 
 Result<std::unique_ptr<SegmentReader>> SegmentReader::open(Fs& fs, const std::string& folder, const Id16& database_id,
-                                                           uint64_t number, const HashKey& key) {
+                                                           uint64_t number, const HashKey& key,
+                                                           std::optional<uint64_t> expected_bytes) {
   const std::string name = file_name(FileKind::kSegment, number);
   VW_ASSIGN(auto file, fs.open_read(join_path(folder, name)));
+  VW_ASSIGN(const uint64_t size, file->size());
+  if (expected_bytes.has_value() && size != *expected_bytes && !VW_PLANT("store.expected_size_not_compared")) {
+    return damaged(name + " has " + std::to_string(size) + " bytes, and the manifest says " + std::to_string(*expected_bytes));
+  }
   VW_ASSIGN(ContainerReader container, ContainerReader::open(std::move(file), {FileKind::kSegment, database_id, number}));
   auto reader = std::make_unique<SegmentReader>(SegmentReader(std::move(container), key));
   VW_TRY(reader->load().with_context(name));

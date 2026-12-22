@@ -86,9 +86,10 @@ Result<ListResult> list_rows(const Snapshot& snapshot, const std::string& collec
       matching &= without;
     }
     result.total += matching.count();
+    const bool repeat_last = VW_PLANT("engine.list_repeats_last_id");
     matching.for_each([&](uint32_t row) {
       const std::string_view id = source.id(row);
-      if (id <= request.after) return;
+      if (id <= request.after && !(repeat_last && id == request.after)) return;
       if (page.size() > request.limit) {
         if (id >= page.front().first) return;
         std::pop_heap(page.begin(), page.end(), by_id);
