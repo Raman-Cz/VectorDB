@@ -35,6 +35,7 @@ class Database::Impl {
   // Checks the free space, saves `next` with a new seq and makes it visible.
   Status commit(toy::State next, Durability level, bool deletes);
   Status sync_now();
+  Status nothing_changed(Durability level);  // a `disk` answer covers earlier `os` writes too
   Status finish_purge();
   WriteResult answer(Durability level) const;
   Result<toy::Collection*> find(toy::State& in, const std::string& name) const;

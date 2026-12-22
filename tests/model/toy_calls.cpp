@@ -113,7 +113,7 @@ Result<WriteResult> Database::put(const std::string& name, std::vector<Row> rows
       VW_TRY(impl_->commit(next, durability, false));
     }
   }
-  if (count > 0) VW_TRY(impl_->commit(std::move(next), durability, false));
+  VW_TRY(count > 0 ? impl_->commit(std::move(next), durability, false) : impl_->nothing_changed(durability));
   WriteResult result = impl_->answer(durability);
   result.inserted = inserted;
   result.replaced = replaced;
@@ -156,7 +156,7 @@ Result<WriteResult> Database::set(const std::string& name, std::vector<RowChange
       if (!value) row->metadata.erase(field);
     }
   }
-  if (changed > 0) VW_TRY(impl_->commit(std::move(next), durability, false));
+  VW_TRY(changed > 0 ? impl_->commit(std::move(next), durability, false) : impl_->nothing_changed(durability));
   WriteResult result = impl_->answer(durability);
   result.changed = changed;
   result.missing = std::move(missing);
@@ -177,6 +177,8 @@ Result<WriteResult> Database::remove(const std::string& name, const std::vector<
     impl_->state = std::move(next);
   } else if (deleted > 0 || (!ids.empty() && VW_PLANT("model.no_change_gets_a_seq"))) {
     VW_TRY(impl_->commit(std::move(next), durability, true));
+  } else {
+    VW_TRY(impl_->nothing_changed(durability));
   }
   WriteResult result = impl_->answer(durability);
   result.deleted = deleted;

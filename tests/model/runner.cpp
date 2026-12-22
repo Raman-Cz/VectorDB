@@ -139,16 +139,19 @@ void Runner::judge_write(const Op& op, const WriteAnswer& want, Model next, cons
               std::is_permutation(missing.begin(), missing.end(), want.counts.missing.begin()),
           "`missing` is wrong");
   same(last_epoch_, result.epoch, "epoch");
-  // The level of a write that changes nothing is question 43.
-  require(result.durability == Durability::kDisk || op.durability == Durability::kOs || !has_level(op) || !want.changed,
+  require(result.durability == Durability::kDisk || op.durability == Durability::kOs || !has_level(op),
           "a `disk` write reached only `os`");
   if (!want.changed) {  // docs/API.md section 3
     require(result.seq == now().seq, "a write without a change got seq " + std::to_string(result.seq) + ", not the current one");
     const std::vector<DiskEvent> events = fs_.events_since(call_start_);
-    const bool logged = std::any_of(events.begin(), events.end(), [](const DiskEvent& event) {
-      return event.verb == Verb::kWrite && event.offset > 0;  // at 0 it could be the header of a new log
+    // A `disk` write may save the earlier `os` writes. The toy engine then writes its whole state again.
+    const bool only_log = op.durability == Durability::kDisk;
+    const bool logged = std::any_of(events.begin(), events.end(), [&](const DiskEvent& event) {
+      const bool counts = !only_log || event.path.ends_with(".wal");
+      return counts && event.verb == Verb::kWrite && event.offset > 0;  // at 0 it could be the header of a new log
     });
     require(!logged || config_.threads, "a write without a change was logged");
+    if (result.durability == Durability::kDisk) disk_safe_ = points_.size() - 1;  // also the `os` writes before it
     return counters_.add("a write without a change");
   }
   require(result.seq > now().seq, "seq " + std::to_string(result.seq) + " was given out before");
