@@ -154,13 +154,13 @@ std::optional<uint64_t> Committer::ms_until_timer() const {
   };
   if (has_unsynced()) at(unsynced_since_ms_ + kSyncAfterMs);
   if (can_seal_log()) at(last_write_ms_ + kSealAfterMs);
-  if (!shared_.unused.empty()) at(delete_again_ms_);
+  if (!shared_.unused.empty() && !VW_PLANT("engine.old_files_not_tried_again")) at(delete_again_ms_);
   return wait;
 }
 
 Status Committer::run_timers() {
   const uint64_t now = shared_.env.clock.steady_ms();
-  if (!shared_.unused.empty() && now >= delete_again_ms_) VW_TRY(delete_files());
+  if (!shared_.unused.empty() && now >= delete_again_ms_ && !VW_PLANT("engine.old_files_not_tried_again")) VW_TRY(delete_files());
   if (can_seal_log() && now >= last_write_ms_ + kSealAfterMs) return seal_log();
   if (has_unsynced() && now >= unsynced_since_ms_ + kSyncAfterMs) return sync_log();
   return {};
@@ -276,8 +276,16 @@ void Committer::retire(std::vector<LiveSegment> gone) {
 }
 
 Status Committer::delete_files() {
-  delete_again_ms_ = shared_.env.clock.steady_ms() + kRetryAfterMs;
-  return delete_unused(shared_);
+  const Status done = delete_unused(shared_);
+  const bool refused = shared_.unused.any_free(*shared_.held);
+  delete_wait_ms_ = refused ? std::min(std::max(2 * delete_wait_ms_, kRetryAfterMs), kLongestDeleteWaitMs) : 0;
+  delete_again_ms_ = shared_.env.clock.steady_ms() + std::max(delete_wait_ms_, kRetryAfterMs);
+  return done;
+}
+
+bool Committer::can_delete_files() const {
+  if (shared_.health.read_only() || VW_PLANT("engine.no_step_for_old_files")) return false;
+  return shared_.env.clock.steady_ms() >= delete_again_ms_ && shared_.unused.any_free(*shared_.held);
 }
 
 }  // namespace vw

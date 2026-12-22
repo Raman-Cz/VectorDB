@@ -51,7 +51,7 @@ class Database {
 
   // Returns when every request up to the returned seq is in sealed files.
   Result<uint64_t> flush();
-  // Starts the merges that the rules ask for.
+  // Starts the merges that the rules ask for. It also ends the waits after errors.
   Status merge();
   // Starts a purge and returns its target. It is done when stats().purged_seq reaches it.
   Result<uint64_t> purge();

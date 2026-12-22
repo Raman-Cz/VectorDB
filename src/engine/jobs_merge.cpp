@@ -197,7 +197,9 @@ Status Jobs::run_merge_publish() {
     std::lock_guard lock(mutex_);
     stage = job_stage_;
   }
-  return stage == Stage::kBuilt ? publish_job() : note_job(committer_->run_purge_step());
+  if (stage == Stage::kBuilt) return publish_job();
+  if (stage == Stage::kNone && committer_->purge_can_go_on()) return note_job(committer_->run_purge_step());
+  return committer_->delete_files();
 }
 
 }  // namespace vw

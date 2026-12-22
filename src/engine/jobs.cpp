@@ -353,7 +353,8 @@ std::vector<Step> Jobs::possible_steps() const {
   if (flush == Stage::kBuilt) steps.push_back(Step::kFlushPublish);
   const bool free = job == Stage::kNone || VW_PLANT("engine.two_jobs_at_once");
   if (free && next_job().has_value()) steps.push_back(Step::kMergeBuild);
-  if (job == Stage::kBuilt || (free && committer_->purge_can_go_on())) steps.push_back(Step::kMergePublish);
+  const bool publish = job == Stage::kBuilt || (free && committer_->purge_can_go_on());
+  if (publish || committer_->can_delete_files()) steps.push_back(Step::kMergePublish);
   if (committer_->has_unsynced()) steps.push_back(Step::kLogSync);
   if (committer_->can_seal_log()) steps.push_back(Step::kSeal);
   return steps;
