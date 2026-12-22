@@ -28,6 +28,14 @@ vw_test_program(test_cli SOURCES ${files} LINK vw_server LABELS unit)
 target_compile_definitions(test_cli PRIVATE VW_PROGRAM="$<TARGET_FILE:vecwell>")
 add_dependencies(test_cli vecwell)
 
+# The tests of the C interface use the shared library, as other programs do. capi_example.c proves
+# that the header is plain C and that its example works.
+enable_language(C)
+file(GLOB files CONFIGURE_DEPENDS unit/capi_*_test.cpp)
+vw_test_program(test_capi SOURCES ${files} unit/capi_example.c LINK vecwell_c vw_base LABELS unit)
+set_target_properties(test_capi PROPERTIES C_STANDARD 99 C_EXTENSIONS OFF)
+target_compile_definitions(test_capi PRIVATE VW_LIBRARY="$<TARGET_FILE:vecwell_c>")
+
 # The model test and the crash checker (docs/DESIGN.md section 16). They know the engine only through
 # src/engine/database.h. The same programs run against a toy engine, which tests the checker itself.
 add_library(vw_model_check STATIC

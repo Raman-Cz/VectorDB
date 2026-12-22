@@ -192,18 +192,5 @@ TEST_CASE("raw vectors of a C program") {
   CHECK(put(R"([{"id": "a"}])", {"", {}, 0}).http_status == 400);
   CHECK(put(R"([{"id": "a", "vector": [1, 0]}, {"id": "b"}])", {"", numbers, 2}).http_status == 400);
   CHECK(world.service->call("stats", "", {}, service::RawVectors{"", numbers, 4}).http_status == 400);
-
-  const std::span<const float> query = std::span(numbers).first(2);
-  const auto search = [&](const char* rest, const service::RawVectors& vectors) {
-    return world.service->call("search", std::string(R"({"collection": "docs", "k": 1)") + rest + "}", {}, vectors);
-  };
-  const service::Answer found = search("", {"", query, 2});
-  REQUIRE_MESSAGE(found.ok(), found.json);
-  CHECK(json::parse(found.json).at("results")[0].at("id") == "a");
-  CHECK(search(R"(, "vector": [1, 0])", {"", query, 2}).http_status == 400);
-  CHECK(search(R"(, "vector_field": "v1")", {"v1", query, 2}).http_status == 400);
-  CHECK(search(R"(, "vector_field": "v1")", {"", query, 2}).ok());
-  CHECK(search("", {"", numbers, 2}).http_status == 400);
-  CHECK(search("", {"", numbers, 4}).http_status == 400);
-  CHECK(search("", {"nope", query, 2}).http_status == 404);
+  CHECK(world.service->call("search", R"({"collection": "docs"})", {}, service::RawVectors{"", numbers, 4}).http_status == 400);
 }

@@ -30,8 +30,9 @@ struct Answer {
   bool ok() const { return http_status == 200; }
 };
 
-// Vectors that a C program passes as numbers and not as text. Row i of the request gets the
-// numbers from i * dim. A search has one row.
+// Vectors for "rows/put" that a C program passes as numbers and not as text. Row i of the request
+// gets the numbers from i * dim. This is about 20 times faster than JSON. A search has only one
+// vector, so there it would save 7% and does not exist.
 struct RawVectors {
   std::string field;  // empty: the default vector field
   std::span<const float> numbers;

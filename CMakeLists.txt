@@ -75,7 +75,21 @@ target_link_libraries(vw_server PRIVATE vw_extern)  # cpp-httplib
 
 file(GLOB vw_cli_sources CONFIGURE_DEPENDS src/cli/*.cpp)
 add_executable(vecwell ${vw_cli_sources})
-target_link_libraries(vecwell PRIVATE vw_server vw_service vw_engine vw_base)
+target_link_libraries(vecwell PRIVATE vw_server)
+
+# The shared library for C, and for every language that can call C. It exports only the functions of
+# include/vecwell.h. All other names stay inside, so they cannot clash with names of the program.
+add_library(vecwell_c SHARED src/capi/capi.cpp)
+set_target_properties(vecwell_c PROPERTIES OUTPUT_NAME vecwell)
+target_include_directories(vecwell_c PUBLIC include)
+target_link_libraries(vecwell_c PRIVATE vw_service)
+target_compile_definitions(vecwell_c PRIVATE VW_VERSION="${PROJECT_VERSION}")
+if(APPLE)
+  target_link_options(vecwell_c PRIVATE "-Wl,-exported_symbol,_vecwell_*")
+else()
+  target_link_options(vecwell_c PRIVATE "-Wl,--version-script,${PROJECT_SOURCE_DIR}/src/capi/exports.map")
+  set_target_properties(vecwell_c PROPERTIES LINK_DEPENDS ${PROJECT_SOURCE_DIR}/src/capi/exports.map)
+endif()
 
 if(BUILD_TESTING)
   add_subdirectory(tests)

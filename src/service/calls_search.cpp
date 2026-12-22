@@ -42,18 +42,6 @@ Status read_time_limit(Fields& fields, SearchRequest& request) {
   return {};
 }
 
-Status add_raw_query(const std::optional<RawVectors>& vectors, SearchRequest& request) {
-  if (!vectors) return {};
-  if (request.vector) return invalid("the search has two vectors, as JSON and as raw numbers");
-  if (vectors->numbers.size() != vectors->dim) return invalid("a search has exactly one raw vector");
-  if (!vectors->field.empty() && !request.vector_field.empty()) {
-    return invalid("the search names its vector field twice, as JSON and next to the raw numbers");
-  }
-  request.vector.emplace(vectors->numbers.begin(), vectors->numbers.end());
-  if (!vectors->field.empty()) request.vector_field = vectors->field;
-  return {};
-}
-
 void write_hit(JsonWriter& out, const SearchHit& hit, Include include) {
   out.begin_object();
   write_row(out, hit.row, include);
@@ -79,7 +67,6 @@ CallResult search(Call& call) {
     VW_ASSIGN(request.filter, to_filter(std::move(*json)));
   }
   VW_TRY(call.fields.finish());
-  VW_TRY(add_raw_query(call.vectors, request));
   VW_ASSIGN(const SearchResponse response, call.database.search(call.collection, request));
 
   JsonWriter out;

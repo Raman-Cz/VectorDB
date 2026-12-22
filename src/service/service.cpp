@@ -107,7 +107,7 @@ Answer Service::call(std::string_view name, std::string_view json, const std::op
     VW_ASSIGN(Json body, parse_json(json.empty() ? "{}" : json, row));
     VW_ASSIGN(Fields fields, Fields::of(std::move(body), "the request"));
     Call call{*database_, stopper_, backup_folder_, std::move(fields), collection.value_or(""), vectors};
-    if (vectors && entry->run != put_rows && entry->run != search) return invalid("this call takes no raw vectors");
+    if (vectors && entry->run != put_rows) return invalid("this call takes no raw vectors");
     if (entry->has_collection && !collection) VW_TRY(call.fields.require("collection", call.collection));
     CallResult result = entry->run(call);
     row = call.row;
