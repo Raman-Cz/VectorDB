@@ -134,7 +134,7 @@ Status Committer::run_purge_step() {
 Status Committer::complete_purge() {
   purge_->again_ms = shared_.env.clock.steady_ms() + kRetryAfterMs;
   if (!shared_.unused.empty()) VW_TRY(delete_files());
-  if (!VW_PLANT("engine.purge_without_file_check")) VW_TRY(check_folder());
+  if (!VW_PLANT("engine.purge_without_file_check") && !VW_PLANT("engine.purge_misses_a_failed_file")) VW_TRY(check_folder());
   store::Manifest next = manifest_;
   next.purge_completed = purge_->seq;
   VW_TRY(publish_manifest(std::move(next)));

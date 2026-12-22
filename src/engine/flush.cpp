@@ -34,6 +34,7 @@ namespace {
 std::string segment_name(uint64_t number) { return store::file_name(store::FileKind::kSegment, number); }
 
 void give_up(Shared& shared, uint64_t segment) {
+  if (VW_PLANT("engine.purge_misses_a_failed_file")) return;  // planted together with the file check
   if (!VW_PLANT("engine.failed_file_stays")) shared.unused.add(segment_name(segment));
 }
 

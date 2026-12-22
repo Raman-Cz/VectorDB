@@ -323,3 +323,38 @@ TEST_CASE("a full disk, a refused delete or a failed read delays a purge, and it
   check_gone(m.fs);
   CHECK(m.db->stats().job_error.empty());
 }
+
+TEST_CASE("a file that a failed or discarded merge has left holds no purged row") {
+  // The merge starts before the delete, so its file holds the row.
+  const auto start = [](DocsMachine& m) {
+    must(m.db->put("docs", {secret_row(), numbered_row("a", 1), numbered_row("b", 1)}));
+    must(m.db->flush());
+    m.remove("a");
+  };
+  SUBCASE("discarded") {
+    DocsMachine m;
+    start(m);
+    REQUIRE_OK(m.db->run_step(Step::kMergeBuild));
+    CHECK(files_with(m.fs, secrets().at("text")).size() == 2);  // the old segment and the new one
+    must(m.db->drop_collection("docs"));
+    must(m.db->flush());
+    run_purge(m, must(m.db->purge()));
+    check_gone(m.fs);
+  }
+  SUBCASE("a failed read of the new file") {
+    int failed = 0;
+    for (uint64_t n = 1; n < 100; ++n) {
+      CAPTURE(n);
+      DocsMachine m;
+      start(m);
+      m.fs.fail_read_at(m.fs.reads() + n);
+      const Status built = m.db->run_step(Step::kMergeBuild);
+      if (built.ok()) break;
+      ++failed;
+      m.remove("secretid");
+      run_purge(m, must(m.db->purge()));
+      check_gone(m.fs);
+    }
+    CHECK(failed > 5);
+  }
+}

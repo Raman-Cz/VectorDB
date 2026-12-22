@@ -103,7 +103,7 @@ Result<RewriteResult> build_rewrite(Shared& shared, Rewrite work) {
 }
 
 void discard(Shared& shared, const RewriteResult& result) {
-  if (!result.segment.has_value() || VW_PLANT("engine.discarded_part_stays")) return;
+  if (!result.segment.has_value() || VW_PLANT("engine.discarded_part_stays") || VW_PLANT("engine.purge_misses_a_failed_file")) return;
   shared.unused.add(store::file_name(store::FileKind::kSegment, result.segment->entry.number));
 }
 
