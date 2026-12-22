@@ -212,7 +212,7 @@ In memory: ids, metadata, keyword index, full vectors, codes and graphs. Text is
 2. Keep every row whose best case reaches the k-th best worst case.
 3. Rank those rows with full vectors.
 
-**A scan is therefore exact.** If the codes are poor, more rows are ranked in full, and the scan is slower, not wrong. Tested on nine data sets on 2026-12-22: recall 1.000, usually about 20 full checks for 100,000 rows.
+**A scan is therefore exact.** If the codes are poor, more rows are ranked in full, and the scan is slower, not wrong. Tested in Python on nine data sets on 2026-12-22: recall 1.000. Ordinary data needed about 20 full checks for 100,000 rows; the worst case needed 15,503.
 The ranges include a small margin for rounding. Memtable rows are scanned with full vectors.
 
 **Graph (HNSW).** Built for a segment and field with 100,000 rows or more, in a separate step after the segment is published.

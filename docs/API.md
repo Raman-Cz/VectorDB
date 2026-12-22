@@ -61,6 +61,7 @@ Answer: `{"name": "docs", "seq": 1}`
 {"add_field": {"name": "lang", "type": "string"}}
 ```
 - The default vector field cannot be dropped.
+- `default_vector` is refused while rows lack the new vector. The answer gives their number. `"force": true` switches anyway.
 - `add_field` is refused if a stored row has a value of another type. The answer names one such row.
 
 ## 3. Writing rows
@@ -136,13 +137,14 @@ Answer
 |---|---|
 | `score` | Higher is better, always. `cosine`: -1 to 1. `dot`: the product. `l2`: minus the distance. Text: BM25. Hybrid: the fused rank score |
 | `expected` | `min(k, rows that could match)`. Vector: rows that pass the filter and have this vector. Text: rows that pass the filter and hold a search word. Hybrid: rows in either group |
-| `exact` | True: these are the true best rows. False: a graph was used, so a better row may exist |
+| `exact` | True: every matching row was compared, up to float rounding, and no time limit stopped it. False: a graph was used or the search stopped early, so a better row may exist |
 | `stopped_early` | The time limit ended the search |
 | `rows_without_vector` | Rows that pass the filter but have no value in this vector field. This search cannot find them |
 | `unknown_fields` | Filter names that no schema declares and that no stored row has |
 | `method` | `scan`, `graph` or `mixed` |
 
-- Equal scores are ordered by id.
+- Equal scores are ordered by id (by bytes).
+- A query text without any word is an error.
 - **Hybrid:** each list gives its best `max(100, 4 × k)` rows. A row scores `1 / (60 + rank)` in each list, and the two are added.
 - **A filter is not access control.** For strict separation, use one collection or one folder for each tenant.
 
@@ -164,6 +166,11 @@ Answer
 
 - Integers and floats are compared by exact value. No rounding happens.
 - `true` is not equal to `1`.
+- `ne` is exactly `not eq`, so a value of another type matches `ne`.
+- A missing field is not null. `eq` with `null` matches only a stored null.
+- Two lists are equal if their items are equal in order. Two objects are equal if they have the same keys with equal values, in any order.
+- `eq`, `ne`, `in` and the order rules compare the whole value. Only `contains` looks inside a list.
+- An empty `and`, `or` or `in` is an error. An integer outside 64 bits is an error, in rows and in filters.
 - Field names are top-level metadata keys. Nested paths are not supported in v0.1.
 
 ## 7. Operation

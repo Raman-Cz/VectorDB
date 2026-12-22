@@ -1,6 +1,6 @@
 # Decisions: what we chose, and why not the opposite
 
-Status: **draft 1, before the review**. Written on 2026-12-22. Evidence is in `docs/research/`.
+Status: **draft 2**. Written on 2026-12-22, after three reviews. Evidence is in `docs/research/`, `docs/reviews/` and `bench/baseline/`.
 
 Each entry has four parts: the choice, the reason, the rejected option with its cost, and what would change our mind.
 
@@ -8,7 +8,8 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 
 ### D1. A local store for text and vectors, for one machine
 - **Choice:** a library that runs inside an app, plus a small server on top of the same library.
-- **Why:** claude-mem left Chroma because of its separate process. Other users need several processes on one store. The two forms cover both.
+- **Why:** claude-mem left Chroma, mostly over faults in managing its separate process. Other users need several processes on one store.
+- **Not covered:** v0.1 has Python and C only. Node and Bun users, such as claude-mem itself, would need the server.
 - **Rejected: server only, like Qdrant.** It repeats the sidecar problem. **Rejected: library only, like zvec.** Several workers then cannot share a store.
 - **Rejected: a cluster.** It multiplies the failure cases, and Qdrant, Milvus and Weaviate already do it.
 - **Change our mind if:** builders tell us they use only one of the two forms.
@@ -18,16 +19,17 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 - **Rejected: "proves it never loses data".** It brings trust but not users. "Proves" also recalls ParticleDB, where Jepsen found 96 issues.
 - **Rule:** we never write "proven", "verified" or "never loses data". We write what a test checked, and how often.
 
-### D3. Our own file format, not a SQLite extension
-- **Why:** real deletes, group commit, and one log for all indexes need control of the files.
-- **Rejected: a SQLite extension.** This is the strongest rejected option. It gives reach (sqlite-vec has about 8 million monthly PyPI downloads) and tested storage.
-  Its cost: graph data in database pages is slow to read, and we would depend on SQLite's sync defaults.
-- **Change our mind if:** the five-author test says "I will not add a second file next to SQLite".
+### D3. Our own file format, not SQLite
+- **Choice:** our own log, segments and manifest, under the goal "learning and testing project".
+- **Why:** SQLite stops at a damaged log record and reports no error, so D12 cannot be built on it. Our own files also let us control and test every failure. The owner asked for a complete engine, not an extension.
+- **Strongest rejected option: SQLite holds rows, text and deletes, and our files hold only graphs.** It would remove most of the storage work, it is far better tested than our code will be, and it gives reach.
+  Real deletes, one log and grouped writes are all possible there, so they are **not** reasons against it.
+- **Change our mind if:** the goal becomes "get users", or the five-author test says "I will not add a second store next to SQLite". **The owner should confirm this decision.**
 
 ### D4. Working name `vecwell`, licence Apache-2.0
 - **Name:** free on PyPI, npm, crates.io and GitHub on 2026-12-22. Trademarks and domains were not checked. The owner makes the final choice before anything is published.
 - **Licence:** 49 of the 100 top vector database repositories use Apache-2.0. It adds a patent grant that MIT lacks.
-- **Rejected: AGPL or a custom licence.** sqlite-vector lost users over its licence and later moved to Apache-2.0.
+- **Rejected: AGPL or a custom licence.** One reader left sqlite-vector over its licence, and the project later moved to Apache-2.0.
 
 ## Language and dependencies
 
@@ -56,11 +58,12 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 - **Cost:** data is written more than once. We measure the factor and publish it.
 
 ### D9. New rows are scanned exactly. A graph is built only for large sealed segments
-- **Why:** a scan of 10,000 rows of 768 numbers takes 0.4 ms here. A sealed segment never changes, so its graph needs no locks after the build, no slot reuse and no repair after deletes.
+- **Why:** a scan of 10,000 rows of 768 numbers takes 0.4 ms here for rows in a row, and 2.1 ms for spread-out rows. A sealed segment never changes, so its graph needs no locks after the build, no slot reuse and no repair after deletes.
 - **Rejected: one live graph that changes in place** (hnswlib, Weaviate, and report 06's advice). It keeps one graph per collection, so searches are cheaper.
   Its cost: concurrent updates, unreachable rows after many deletes, and a graph log of its own.
 - **Cost:** a search visits several segments, and merges rebuild graphs.
-- **Change our mind if:** a measured search over many segments is more than 2 times slower than one graph.
+- **Measured in the review:** after a bulk load, 12 segments took 2.0 times as long as one graph at equal recall. That is our limit. The largest segment size keeps the number of segments low.
+- **Change our mind if:** the finished engine is slower than that.
 
 ### D10. Sync before confirming, by default
 - **Choice:** `disk` is the default. `os` is a named faster level. Every write response says which level it reached.
@@ -70,7 +73,7 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 
 ### D11. After a failed sync, the database stops writing
 - **Why:** a second sync can report success after the data was dropped (USENIX ATC '20).
-- **Rejected: retry.** LevelDB and SQLite do a hidden retry on macOS.
+- **Rejected: retry.** On macOS, LevelDB does a hidden retry. SQLite does it when `fullfsync` is on; the default is off.
 - **Rule:** at reopen, the recovered state is written to new files and synced before any request is served.
 
 ### D12. Refuse to open when confirmed data is damaged
@@ -86,27 +89,32 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 
 ## Search
 
-### D14. Walk the graph with 8-bit codes, then rank again with full vectors
-- **Why:** codes are 4 times smaller, and our scan was about 3 times faster. The full vectors on disk stay the truth.
-- **Rejected for now: RaBitQ and TurboQuant.** They are smaller, but their published claims are disputed. The code sits behind one interface, so they can be added.
+### D14. 8-bit codes with a stored error, so that a scan stays exact
+- **Choice:** each row stores a small code and the size of its error. A scan uses both to decide which rows need a full check.
+- **Why:** codes made our scans 2 to 9 times faster on random numbers. The usual shortcut (rank the best 20 by code) found half of the right rows for map points, and none in one case of the review. With stored errors, nine data sets gave recall 1.000.
+- **Cost:** 8 bytes for each row, and more full checks on unusual data (up to 15,503 of 100,000 rows in the worst case that we tried).
+- **Limit:** the full vectors stay in memory, so v0.1 gains speed and saves no memory.
+- **Rejected for now: RaBitQ and TurboQuant.** They are smaller, but their published claims are disputed.
 
 ### D15. The planner compares costs, not a fixed count
 - **Why:** a fixed limit of 40,000 matches costs 4 to 13 ms here, depending on the vector size.
 - **Rejected: a constant from a paper or another product.** It is tuned for another machine.
 
-### D16. Every answer says if it is complete
-- **Choice:** each response has `returned`, `expected`, `complete` and the method used.
+### D16. Every answer says if it is exact
+- **Choice:** each response has `returned`, `expected`, `exact`, `stopped_early`, `rows_without_vector` and the method used.
 - **Why:** pgvector, Milvus Lite and S3 Vectors can return too few rows without a warning.
-- **Rejected: put this in a debug call.** Adding a response field later changes the API.
+- **Rejected: one field `complete`.** Our first draft had it. It would have been true for a graph answer that missed better rows.
 
 ### D17. Rows that the graph cannot reach are scanned exactly
 - **Why:** HNSW does not guarantee that each row can be reached. After each build we walk the graph and list the rows we did not meet.
 - **Rejected: repair links only.** Repair can fail. A list that is always scanned cannot miss.
 - **Limit:** "reachable" does not mean "found by every query". The live quality check covers that part.
 
-### D18. Raw inner product uses a transformed graph
-- **Why:** zvec #975 and Milvus #51821 show very low recall with inner product. A sealed segment knows its largest vector, so we can add one number to each vector and turn the problem into a distance.
-- **Rejected: run HNSW on raw inner product.** That is the failing design.
+### D18. A graph must earn its place
+- **Choice:** after each build we compare the graph with an exact scan. Below 0.95 recall, the segment is scanned instead.
+- **Why:** graphs fail on some data without a sign. In the review, inner product with an added number gave recall 0.36 when row lengths varied. Inserting the longest rows first gave 0.99.
+- **Rejected: trust the build.** Two public reports (zvec #975, Milvus #51821) show low recall with inner product and no warning. We have not reproduced them.
+- **Limit:** the check uses stored rows as queries. Real queries can be harder.
 
 ### D19. Several named vector fields per collection, from the first version
 - **Why:** a new embedding model then means "add a field, fill it, switch the default, drop the old one".
@@ -115,8 +123,8 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 ## Deletes
 
 ### D20. Two states: deleted and purged
-- **Deleted:** the row never appears again, also after a crash. True when the call returns.
-- **Purged:** no file in the data folder holds its bytes. True after a purge, which runs by age and by share, or on request.
+- **Deleted:** at level `disk`, the row never appears again, also after a crash. True when the call returns.
+- **Purged:** no file in the data folder holds its bytes. True after a purge, which runs on request, at 20% deleted rows, or after 7 days.
 - **Rejected: zero the bytes in place.** A crash in the middle damages live data, and SSDs keep old cells.
 - **Limit:** backups, OS snapshots, swap and SSD cells are outside our control, and we say so.
 
@@ -125,15 +133,23 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 ### D21. One process owns the folder. Others use the local server
 - **Why:** it is the smallest correct answer to "several processes". A second process gets an immediate error that names the server option.
 - **Rejected for v0.1: other processes read the files directly.** SQLite does this well. Without `mmap`, each reader needs its own copy in memory.
-- **The format leaves room for it.** Each log group records what was already safe.
+- **Cost:** the server is again a process that somebody must start and watch.
+- **Partly prepared:** each log group records what was already safe. Purge would still need a way to see other readers.
 
 ### D22. IDs are strings
 - **Why:** one type avoids the question of whether `1` and `"1"` are the same row.
 - **Rejected: numbers and strings.** It is more convenient, and it doubles the edge cases.
 
-### D23. The server listens on this machine only, by default
-- **Choice:** it binds to `127.0.0.1` and checks the `Host` header. Any other address requires an API key.
-- **Why:** a web page can reach a local server through DNS rebinding (a trick that points a web address at your own machine).
+### D23. The server listens on this machine only
+- **Choice:** `127.0.0.1` only, with checks on `Host`, `Origin` and the content type (`API.md` section 9). A key is optional.
+- **Why:** any web page can send a simple request to a local server without asking. Our first draft checked only `Host` and would have let a page delete data.
+- **Rejected for v0.1: other addresses.** Plain HTTP would expose the key and the data.
+
+### D26. Marks live in the manifest
+- **Choice:** the manifest holds all delete marks. They have no files of their own.
+- **Why:** the review found three ways to lose a delete when a flush and a merge cross. One file that holds everything removes the crossing.
+- **Rejected: one small file per segment, with rules for the order.** It writes less, but the rules were hard to get right twice.
+- **Cost:** at most one bit per row in each manifest, about 1.2 MB for 10 million rows.
 
 ## Process
 
@@ -142,4 +158,4 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 - **Why:** on rqlite, a green durability test proved nothing, because its disk faults were off.
 
 ### D25. We publish results that make us look bad
-- **Choice:** benchmark scripts, raw output, and a "when to use something else" page ship with the code. The label is `v0.1 alpha`, and the README says that AI wrote most of the code.
+- **Choice:** benchmark scripts, raw output, and a "when to use something else" page ship with the code. The label is `v0.1 alpha`, and the README says that AI agents wrote the code, and which parts the owner has reviewed.
