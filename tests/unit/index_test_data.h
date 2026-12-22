@@ -20,6 +20,18 @@ using index::Metric;
 inline constexpr Metric kMetrics[] = {Metric::kCosine, Metric::kDot, Metric::kL2};
 inline constexpr uint64_t kNoLimit = ~uint64_t{0};
 
+// The build without checkers can try more data. The race detector is optimized too, but slow.
+#if defined(__has_feature)
+#define VW_HAS_FEATURE(name) __has_feature(name)
+#else
+#define VW_HAS_FEATURE(name) 0
+#endif
+#if defined(NDEBUG) && !defined(__SANITIZE_THREAD__) && !VW_HAS_FEATURE(thread_sanitizer)
+inline constexpr bool kFastBuild = true;
+#else
+inline constexpr bool kFastBuild = false;
+#endif
+
 // An error alone does not show that the right check refused the input, so the message counts too.
 inline void check_refused(const Status& status, Code code, const std::string& reason) {
   CHECK_CODE(status, code);

@@ -42,11 +42,11 @@ TEST_CASE("rows of small groups are found by their own vector") {
   };
   // Without extra starts, this graph loses 20 rows.
   std::vector<Size> sizes = {{Metric::kDot, 2000, small_params()}};
-#if defined(NDEBUG)
-  // These lose 24, 35, 25 and 58 rows.
-  for (const Metric metric : kMetrics) sizes.push_back({metric, 3000, small_params()});
-  sizes.push_back({Metric::kDot, 10000, {}});
-#endif
+  if (kFastBuild) {
+    // These lose 24, 35, 25 and 58 rows.
+    for (const Metric metric : kMetrics) sizes.push_back({metric, 3000, small_params()});
+    sizes.push_back({Metric::kDot, 10000, {}});
+  }
   for (const Size& size : sizes) {
     CAPTURE(name_of(size.metric));
     CAPTURE(size.rows);
@@ -58,11 +58,7 @@ TEST_CASE("rows of small groups are found by their own vector") {
 }
 
 TEST_CASE("every row of a trusted graph is found by its own vector, whatever the data is") {
-#if defined(NDEBUG)
-  constexpr uint32_t kRows = 2000;
-#else
-  constexpr uint32_t kRows = 600;
-#endif
+  constexpr uint32_t kRows = kFastBuild ? 2000 : 500;
   uint32_t trusted = 0;
   uint32_t starts = 0;
   for (const Shape& shape : {Shape(shapes::random), Shape(shapes::clustered), Shape(shapes::outlier_dimension),

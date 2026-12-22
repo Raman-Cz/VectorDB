@@ -17,11 +17,7 @@ using index::SearchResult;
 
 namespace {
 
-#if defined(NDEBUG)
-constexpr uint32_t kTries = 10;  // the optimized build can try more
-#else
-constexpr uint32_t kTries = 1;
-#endif
+constexpr uint32_t kTries = kFastBuild ? 10 : 1;
 constexpr size_t kNodesAt = 26;  // where the number of nodes is stored
 
 void put_numbers(ByteWriter& out, const std::vector<uint32_t>& numbers) {

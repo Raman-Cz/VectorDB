@@ -124,11 +124,7 @@ uint32_t differences(Numbers& numbers, const Data& data) {
   return wrong;
 }
 
-#if defined(NDEBUG)
-constexpr uint32_t kEffort = 10;  // the optimized build can try more
-#else
-constexpr uint32_t kEffort = 1;
-#endif
+constexpr uint32_t kEffort = kFastBuild ? 10 : 1;
 
 }  // namespace
 

@@ -172,11 +172,7 @@ TEST_CASE("changed codes never make a scan read outside its data") {
 }
 
 TEST_CASE("code files with allowed but wrong numbers end in a result, for a scan, a walk and a build") {
-#if defined(NDEBUG)
-  constexpr uint32_t kRounds = 1000;  // the optimized build can try more
-#else
-  constexpr uint32_t kRounds = 100;
-#endif
+  constexpr uint32_t kRounds = kFastBuild ? 1000 : 100;
   const uint64_t seed = seed_or(7005);
   ThreadPool pool(0);
   uint32_t accepted = 0;
