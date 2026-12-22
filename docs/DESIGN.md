@@ -105,6 +105,8 @@ File name: `<number>.wal`. Integers are little-endian.
 - The file number and the position are part of the checksum but are not stored. A copy of a group in any other place is then never valid, for example inside a row that holds a copy of a log file.
 - **Seal:** after 200 ms without writes, and at close: sync the log, write one empty group with the new `durable_group`, sync again.
 
+- **The checksum is not a signature.** A client that cannot read the folder could guess a valid checksum with a chance of 1 in 2^32 for each block that it stores: about 4 in a million for a full 64 MiB request. A right guess matters only if a power cut tears exactly that request. The database then refuses to open, and `salvage` reads it. Nothing is lost or shown.
+
 **Rotation** (start of a new file)
 1. If the old file has groups that are not synced, sync it.
 2. Create the new file. An existing name is an error. Write the header. Sync the file. Sync the folder.
