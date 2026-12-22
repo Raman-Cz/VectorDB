@@ -1,4 +1,6 @@
 #include <atomic>
+#include <chrono>
+#include <limits>
 #include <thread>
 
 #include "index/scratch.h"
@@ -366,6 +368,42 @@ TEST_CASE("a graph refuses a query, codes, a filter or vectors that do not fit")
     GraphParams params;
     params.links = links;
     CHECK_CODE(Graph::build(built.data.set(), built.codes, params, pool).status(), Code::kInvalidArgument);
+  }
+}
+
+// A changed file can hold any bits in its vectors and codes. The answers are then worthless, but
+// each call must end and must stay inside its arrays. The memory checker watches.
+TEST_CASE("damaged numbers in vectors and codes never break a build or a search") {
+  Numbers numbers(seed_or(48));
+  ThreadPool pool(0);
+  const float bad[] = {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
+                       -std::numeric_limits<float>::infinity(), 3e38F, -3e38F, 1e-45F};
+  for (const Metric metric : kMetrics) {
+    for (int round = 0; round < 20; ++round) {
+      Data data = make_data(shapes::random, 300, 2, 6, metric, numbers.below(1000));
+      const CodeSet good_codes = CodeSet::build(data.set(), pool);
+      const Graph good_graph = must(Graph::build(data.set(), good_codes, small_params(), pool));
+      for (int i = 0; i < 40 * (1 + round % 3); ++i) data.rows[numbers.below(1800)] = bad[numbers.below(6)];
+      CodeSet bad_codes = good_codes;
+      for (int i = 0; i < 40; ++i) {
+        bad_codes.scales[numbers.below(300)] = static_cast<float>(numbers.below(2)) * 4e18F;
+        bad_codes.lengths[numbers.below(300)] = static_cast<float>(numbers.below(2)) * 4e18F;
+        bad_codes.codes[numbers.below(1800)] = -128;
+      }
+      for (const CodeSet* codes : {&good_codes, static_cast<const CodeSet*>(&bad_codes)}) {
+        const std::vector<float>& query = data.queries[0];
+        const SearchResult walked =
+            must(index::search_graph(good_graph, data.set(), *codes, query, 20, kNoLimit, {}));
+        const SearchResult scanned = must(index::scan(data.set(), codes, query, {}));
+        CHECK(walked.hits.size() <= 10);
+        CHECK(walked.visited <= 301);
+        CHECK(scanned.hits.size() <= 10);
+        CHECK(Graph::build(data.set(), *codes, small_params(), pool).ok());
+      }
+      CHECK(must(index::scan(data.set(), nullptr, data.queries[0], {})).hits.size() == 10);
+      const CodeSet rebuilt = CodeSet::build(data.set(), pool);
+      CHECK(must(index::scan(data.set(), &rebuilt, data.queries[0], {})).hits.size() <= 10);
+    }
   }
 }
 

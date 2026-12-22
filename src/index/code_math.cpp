@@ -37,7 +37,9 @@ CodeFacts encode(std::span<const double> v, int8_t* codes) {
   double error = 0;
   double code_squares = 0;
   for (size_t i = 0; i < v.size(); ++i) {
-    const double code = std::clamp(std::nearbyint(v[i] / scale), -127.0, 127.0);
+    // In this order of arguments min() turns NaN into 127. Only a damaged file can hold NaN, and
+    // the conversion of NaN to an integer is undefined.
+    const double code = std::max(-127.0, std::min(127.0, std::nearbyint(v[i] / scale)));
     codes[i] = static_cast<int8_t>(code);
     const double rest = v[i] - scale * code;  // scale * code is exact: 24 + 7 bits
     error += rest * rest;
