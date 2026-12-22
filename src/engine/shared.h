@@ -64,6 +64,10 @@ class UnusedFiles {
     std::lock_guard guard(mutex_);
     return names_.empty();
   }
+  bool any_in(const HeldNames& held) const {
+    std::lock_guard guard(mutex_);
+    return std::ranges::any_of(names_, [&](const std::string& name) { return held.contains(name); });
+  }
 
  private:
   mutable std::mutex mutex_;  // protects names_
@@ -80,10 +84,13 @@ struct Shared {
   // bring the deleted name back.
   uint64_t take_file_number() { return next_file.fetch_add(1); }
 
+  // Merges do not make larger ones.
+  uint64_t max_segment_bytes() const { return std::min(options.max_segment_bytes, options.memory_budget / 5); }
+
   // Memory that must stay free when a put or a set is accepted: one merge of the largest size, and
   // some space for deletes.
   uint64_t kept_free() const {
-    return std::min(options.max_segment_bytes, options.memory_budget / 5) + options.memory_budget / 64;
+    return max_segment_bytes() + options.memory_budget / 64;
   }
 
   Env& env;
@@ -97,6 +104,7 @@ struct Shared {
   Health health;
   UnusedFiles unused;
   const std::shared_ptr<HeldNames> held = std::make_shared<HeldNames>();  // a hold can outlive this object
+  HeldNames in_flush;  // files of a flush that is neither published nor given up
 };
 
 }  // namespace vw

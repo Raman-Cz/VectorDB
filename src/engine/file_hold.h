@@ -20,7 +20,7 @@
 
 namespace vw {
 
-// The names on hold. Several holds can name the same file.
+// A set of file names. A name can be in it several times, for example for two holds.
 class HeldNames {
  public:
   void add(const std::vector<std::string>& names);

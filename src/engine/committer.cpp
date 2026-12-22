@@ -16,6 +16,8 @@ Committer::Committer(Shared& shared, State state, store::Manifest manifest, wal:
   logs_.push_back({log_.number(), 0});
   view_.durable_seq = view_.flushed_seq = manifest_.flushed_seq;
   view_.purged_seq = manifest_.purge_completed;
+  // A purge that a crash has ended goes on. Its caller may still wait for it.
+  if (manifest_.purge_started > manifest_.purge_completed) purge_target_ = manifest_.purge_started;
 }
 
 Status Committer::stop_on(const Status& error) {
@@ -247,11 +249,12 @@ Status Committer::publish_flush(FlushResult& flush) {
   disk_full_ = false;
   flush_error_ = {};
   sealed_.pop_front();
-  for (std::string& name : state_.install(std::move(flush))) shared_.unused.add(std::move(name));
+  leave_flush(shared_, flush);
+  retire(state_.install(std::move(flush)));
   view_.flushed_seq = manifest_.flushed_seq;
   publish_view();
   for (const LogPart& log : logs_) {
-    if (log.number < manifest_.oldest_log) shared_.unused.add(wal::log_name(log.number));
+    if (log.number < manifest_.oldest_log && !VW_PLANT("engine.old_logs_stay")) shared_.unused.add(wal::log_name(log.number));
   }
   std::erase_if(logs_, [&](const LogPart& log) { return log.number < manifest_.oldest_log; });
   return delete_files();
@@ -261,6 +264,15 @@ Status Committer::note_failed_flush(const Status& error) {
   flush_error_ = error;
   disk_full_ = error.code() == Code::kResourceExhausted;
   return delete_files();
+}
+
+void Committer::retire(std::vector<LiveSegment> gone) {
+  std::erase_if(retired_, [](const auto& file) { return file.expired(); });
+  for (const LiveSegment& segment : gone) {
+    shared_.unused.add(store::file_name(store::FileKind::kSegment, segment.entry.number));
+    for (const auto& [field, number] : segment.entry.graphs) shared_.unused.add(store::file_name(store::FileKind::kGraph, number));
+    retired_.push_back(segment.file->in_use());
+  }
 }
 
 Status Committer::delete_files() {

@@ -19,6 +19,7 @@ Jobs::Jobs(Shared& shared, std::unique_ptr<Committer> committer) : shared_(share
   if (shared_.options.manual) return;
   committer_thread_ = std::thread([this] { run_committer(); });
   flusher_thread_ = std::thread([this] { run_flusher(); });
+  worker_thread_ = std::thread([this] { run_worker(); });
 }
 
 Jobs::~Jobs() { static_cast<void>(stop()); }
@@ -31,12 +32,14 @@ Status Jobs::stop() {
   }
   wake_committer_.notify_all();
   wake_flusher_.notify_all();
+  wake_worker_.notify_all();
   room_.notify_all();
   flushed_.notify_all();
   if (committer_thread_.joinable()) committer_thread_.join();
   if (flusher_thread_.joinable()) flusher_thread_.join();
+  if (worker_thread_.joinable()) worker_thread_.join();
   std::lock_guard turn(turn_);
-  // A flush that was built and not published leaves orphans. The next open deletes them.
+  // Files that were built and not published are orphans. The next open deletes them.
   if (shared_.health.read_only()) return {};
   return committer_->seal_log();
 }
@@ -156,6 +159,7 @@ void Jobs::work(std::deque<Waiting*>& taken) {
       built = stage_ == Stage::kBuilt && retry_is_due();
     }
     if (built) static_cast<void>(publish_built());  // an error is kept for flush() and the next try
+    if (!shared_.health.read_only()) look_for_job();
   }
   if (shared_.health.read_only()) return;
   if (!taken.empty()) committer_->commit(taken);
@@ -180,7 +184,7 @@ bool Jobs::must_wake(const std::deque<Waiting*>& taken) const {
   if (stopping_ || !queue_.empty() || !hold_calls_.empty()) return true;
   // The flush worker can have ended the writing. Then nothing else is left to do.
   if (shared_.health.read_only()) return !taken.empty();
-  if (stage_ == Stage::kBuilt && retry_is_due()) return true;
+  if (look_now_ || job_stage_ == Stage::kBuilt || (stage_ == Stage::kBuilt && retry_is_due())) return true;
   if (!taken.empty() && !(committer_->puts_must_wait() && !is_delete(taken.front()->call))) return true;
   return flush_is_asked() && retry_is_due();
 }
@@ -189,6 +193,10 @@ std::chrono::milliseconds Jobs::wait_time() const {
   uint64_t ms = committer_->ms_until_timer().value_or(kIdleMs);
   const uint64_t now = shared_.env.clock.steady_ms();
   if (retry_at_ms_ > now) ms = std::min(ms, retry_at_ms_ - now);
+  if (job_stage_ == Stage::kNone && !shared_.health.read_only()) {
+    const uint64_t look = look_at_ms();
+    ms = std::min(ms, look > now ? look - now : 0);
+  }
   return std::chrono::milliseconds(std::clamp<uint64_t>(ms, 1, kIdleMs));
 }
 
@@ -288,6 +296,7 @@ Status Jobs::publish_built() {
     if (!again) {
       stage_ = Stage::kNone;
       flushing_ = nullptr;
+      look_now_ = true;  // a new segment can start a merge, and a purge waits for its flush
     } else if (was_built) {
       built_ = std::move(built);  // the files are good, so only the publish runs again
     } else {
@@ -330,21 +339,42 @@ std::vector<Step> Jobs::possible_steps() const {
   std::vector<Step> steps;
   if (!shared_.options.manual || stopped_ || shared_.health.read_only()) return steps;
   std::lock_guard turn(turn_);
-  std::lock_guard lock(mutex_);
-  if (stage_ == Stage::kReady) steps.push_back(Step::kFlushBuild);
-  if (stage_ == Stage::kBuilt) steps.push_back(Step::kFlushPublish);
+  Stage flush = Stage::kNone;
+  Stage job = Stage::kNone;
+  bool flush_asked = false;
+  {
+    std::lock_guard lock(mutex_);
+    flush = stage_;
+    job = job_stage_;
+    flush_asked = flush_is_asked();
+  }
+  if (flush == Stage::kReady || (flush == Stage::kNone && flush_asked)) steps.push_back(Step::kFlushBuild);
+  if (flush == Stage::kBuilt) steps.push_back(Step::kFlushPublish);
+  const bool free = job == Stage::kNone || VW_PLANT("engine.two_jobs_at_once");
+  if (free && next_job().has_value()) steps.push_back(Step::kMergeBuild);
+  if (job == Stage::kBuilt || (free && committer_->purge_can_go_on())) steps.push_back(Step::kMergePublish);
   if (committer_->has_unsynced()) steps.push_back(Step::kLogSync);
   if (committer_->can_seal_log()) steps.push_back(Step::kSeal);
   return steps;
+}
+
+Status Jobs::run_flush_build() {
+  {
+    std::lock_guard turn(turn_);
+    if (committer_->oldest_sealed() == nullptr) VW_TRY(seal_memtable());  // a purge has asked for the flush
+  }
+  return build_ready();
 }
 
 Status Jobs::run_step(Step step) {
   if (shared_.health.read_only()) return shared_.health.error();
   const std::vector<Step> possible = possible_steps();
   if (std::ranges::find(possible, step) == possible.end()) return invalid("this step is not possible now");
-  if (step == Step::kFlushBuild) return build_ready();
+  if (step == Step::kFlushBuild) return run_flush_build();
+  if (step == Step::kMergeBuild) return run_merge_build();
   std::lock_guard turn(turn_);
   if (step == Step::kFlushPublish) return publish_built();
+  if (step == Step::kMergePublish) return run_merge_publish();
   if (step == Step::kLogSync) return committer_->sync_log();
   return committer_->seal_log();
 }

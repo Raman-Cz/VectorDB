@@ -31,13 +31,15 @@ Status delete_unused(Shared& shared) {
 
 namespace {
 
+std::string segment_name(uint64_t number) { return store::file_name(store::FileKind::kSegment, number); }
+
 void give_up(Shared& shared, uint64_t segment) {
-  if (!VW_PLANT("engine.failed_file_stays")) shared.unused.add(store::file_name(store::FileKind::kSegment, segment));
+  if (!VW_PLANT("engine.failed_file_stays")) shared.unused.add(segment_name(segment));
 }
 
 }  // namespace
 
-Result<LiveSegment> write_new_segment(Shared& shared, const store::Schema& schema, const std::vector<Pick>& picks) {
+Result<LiveSegment> write_new_segment(Shared& shared, const store::Schema& schema, uint64_t number, const std::vector<Pick>& picks) {
   const auto stop = [&](const Status& status) {
     shared.health.stop_writing(status);
     return status;
@@ -45,21 +47,22 @@ Result<LiveSegment> write_new_segment(Shared& shared, const store::Schema& schem
   auto content = build_content(schema, picks, shared.key, shared.pool);
   if (!content.ok()) return content.status().with_context("build a segment");
   LiveSegment out;
-  out.entry.number = shared.take_file_number();
+  out.entry.number = number;
   out.entry.collection = schema.collection;
   out.entry.row_count = static_cast<uint32_t>(content->ids.size());
   if (shared.health.read_only()) return shared.health.error();
-  const auto written = store::write_segment(shared.env.fs, shared.folder, shared.database_id, out.entry.number, shared.key, content.value());
+  const auto written = store::write_segment(shared.env.fs, shared.folder, shared.database_id, number, shared.key, content.value());
+  content = Status(Code::kInternal, "written");  // open() makes a second copy, so the first one goes now
   if (written.status().code() == Code::kResourceExhausted) {
     VW_PROBE("engine.flush_disk_full");
-    give_up(shared, out.entry.number);
+    give_up(shared, number);
     return written.status();
   }
   if (!written.ok()) return stop(written.status());
   out.entry.bytes = written.value();
   auto file = Segment::open(shared.env.fs, shared.folder, shared.database_id, out.entry, schema, shared.key);
   if (!file.ok()) {  // only a read has failed, so the file can go
-    give_up(shared, out.entry.number);
+    give_up(shared, number);
     return VW_PLANT("engine.failed_read_ends_writing") ? stop(file.status()) : file.status().with_context("read a new segment again");
   }
   out.file = std::move(file).value();
@@ -67,8 +70,13 @@ Result<LiveSegment> write_new_segment(Shared& shared, const store::Schema& schem
   return out;
 }
 
+void leave_flush(Shared& shared, const FlushResult& flush) {
+  for (const FlushPart& part : flush.parts) shared.in_flush.release({segment_name(part.segment.entry.number)});
+}
+
 void discard(Shared& shared, const FlushResult& flush) {
   for (const FlushPart& part : flush.parts) give_up(shared, part.segment.entry.number);
+  leave_flush(shared, flush);
 }
 
 Result<FlushResult> build_flush(Shared& shared, std::shared_ptr<const SealedSet> sealed) {
@@ -87,8 +95,11 @@ Result<FlushResult> build_flush(Shared& shared, std::shared_ptr<const SealedSet>
       part.collection = number;
       part.table = table;
       part.rows.assign(rows.begin() + static_cast<std::ptrdiff_t>(begin), rows.begin() + static_cast<std::ptrdiff_t>(end));
-      auto segment = write_new_segment(shared, **schema, {{&table->rows, part.rows}});
+      const uint64_t file = shared.take_file_number();
+      shared.in_flush.add({segment_name(file)});  // before the file exists: a purge can look at any moment
+      auto segment = write_new_segment(shared, **schema, file, {{&table->rows, part.rows}});
       if (!segment.ok()) {
+        shared.in_flush.release({segment_name(file)});
         discard(shared, out);
         return segment.status();
       }

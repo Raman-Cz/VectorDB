@@ -38,13 +38,6 @@ std::shared_ptr<Database> open_copy(Env& env, const FileHold& hold, const std::s
   return must(Database::open(env, to, manual_options()));
 }
 
-void seal(Bench& bench) { REQUIRE_OK(bench.committer().seal_memtable()); }
-void flush(Bench& bench) {
-  if (bench.committer().oldest_sealed() == nullptr) seal(bench);
-  FlushResult built = must(build_flush(bench.shared, bench.committer().oldest_sealed()));
-  REQUIRE_OK(bench.committer().publish_flush(built));
-}
-
 std::vector<std::string> names_of(const FileHold& hold) {
   std::vector<std::string> names = hold.data_files();
   for (const LogPart& log : hold.logs()) names.push_back(wal::log_name(log.number));
@@ -58,11 +51,11 @@ int missing(Bench& bench, const std::vector<std::string>& names) {
 // The manifest holds the mark of a:1, and a:2 is only in the log.
 void cross_a_mark(Bench& bench) {
   must(bench.commit(bench.put("a", 1)));
-  flush(bench);
+  bench.flush();
   must(bench.commit(bench.put("c", 1)));
-  seal(bench);
+  bench.seal();
   must(bench.commit(bench.put("a", 2), Durability::kOs));
-  flush(bench);
+  bench.flush();
   must(bench.commit(bench.put("b", 1), Durability::kOs));
 }
 
@@ -78,11 +71,11 @@ TEST_CASE("files on hold give the database of that moment, whatever happens late
 
   must(bench.commit(bench.put("a", 3)));
   must(bench.commit(bench.remove({"b"})));
-  seal(bench);  // the log on hold is complete now, and longer than the held part
+  bench.seal();  // the log on hold is complete now, and longer than the held part
   must(bench.commit(DropCall{"docs"}));
-  seal(bench);
-  flush(bench);
-  flush(bench);
+  bench.seal();
+  bench.flush();
+  bench.flush();
   CHECK(missing(bench, names_of(*hold)) == 0);
 
   const auto copy = open_copy(bench.env, *hold, "copy");
@@ -96,9 +89,9 @@ TEST_CASE("files on hold give the database of that moment, whatever happens late
 TEST_CASE("a hold covers every live log, each with its length") {
   Bench bench;
   must(bench.commit(bench.put("a", 1)));
-  seal(bench);
+  bench.seal();
   must(bench.commit(bench.put("b", 2)));
-  seal(bench);
+  bench.seal();
   must(bench.commit(bench.put("c", 3), Durability::kOs));
   const Hold hold = must(bench.committer().hold_files());
   REQUIRE(hold->logs().size() == 3);
@@ -126,12 +119,12 @@ TEST_CASE("everything on hold is safe from a power cut") {
 TEST_CASE("the last of two holds gives the files free, and the timer deletes them") {
   Bench bench;
   must(bench.commit(bench.put("a", 1)));
-  flush(bench);
+  bench.flush();
   Hold first = must(bench.committer().hold_files());
   Hold second = must(bench.committer().hold_files());
   const std::vector<std::string> names = names_of(*first);
   must(bench.commit(DropCall{"docs"}));
-  flush(bench);
+  bench.flush();
   const auto wait_and_run = [&] {
     bench.clock.advance(kRetryAfterMs);
     REQUIRE_OK(bench.committer().run_timers());

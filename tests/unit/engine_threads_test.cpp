@@ -34,6 +34,12 @@ struct Threaded {
     db = must(Database::open(env, "db", options));
     if (db->stats().collections.empty()) must(db->create_collection(docs_spec()));
   }
+  int64_t segments_made() const {
+    const std::vector<std::string> trace = fs.trace();
+    return std::ranges::count_if(trace, [](const std::string& line) {
+      return line.find("create ") != std::string::npos && line.find(".seg") != std::string::npos;
+    });
+  }
   SimFs fs;
   SimRandom random;
   Env env{fs, real_env().clock, random};
@@ -89,6 +95,7 @@ TEST_CASE("many writers and readers on a few rows, while memtables are flushed")
       }
     });
   }
+  const int64_t files_before = t.segments_made();
   std::atomic<int> looks{0};
   for (int r = 0; r < 2; ++r) {
     threads.emplace_back([&, r] {
@@ -120,6 +127,7 @@ TEST_CASE("many writers and readers on a few rows, while memtables are flushed")
   for (size_t i = kWriters; i < threads.size(); ++i) threads[i].join();
   CHECK(faults == 0);
   CHECK(looks > 5);
+  CHECK(t.segments_made() > files_before + 5);  // several flushes ran, and merges between them
   // The highest seq has won, whoever wrote it.
   const Write last = *std::ranges::max_element(writes, {}, &Write::seq);
   CHECK(number_in(must(t.db->get("docs", {"twin1"}, kAll)).rows.at(0)) == last.n);
@@ -127,7 +135,6 @@ TEST_CASE("many writers and readers on a few rows, while memtables are flushed")
   must(t.db->flush());
   const Stats stats = t.db->stats();
   CHECK(stats.flushed_seq == stats.seq);
-  CHECK(stats.collections.at("docs").segments > 1);  // several flushes ran
   const std::string before = contents(*t.db);
   t.open();
   CHECK(contents(*t.db) == before);
