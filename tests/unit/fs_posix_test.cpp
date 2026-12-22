@@ -86,6 +86,13 @@ TEST_CASE("a folder has one owner, inside a process and between processes") {
   CHECK(child_can_lock() == 0);
   auto again = must(fs.lock(folder.path(), "process 1"));
   CHECK(child_can_lock() == 1);
+
+  // The same folder under another name is refused, and the attempt must not drop the lock.
+  const test::TempFolder other;
+  const std::string link = join_path(other.path(), "link");
+  REQUIRE(::symlink(folder.path().c_str(), link.c_str()) == 0);
+  CHECK_CODE(fs.lock(link, "second path").status(), Code::kLocked);
+  CHECK(child_can_lock() == 1);
 }
 
 TEST_CASE("paths are joined and split") {
