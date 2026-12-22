@@ -35,6 +35,10 @@ void check_questions(Chooser& choose, const World& world, const Snapshot& snapsh
   const ListRequest list = random_list(choose, schema, ids);
   REQUIRE(difference(must(list_rows(snapshot, "docs", list)), world.reference.list(schema, snapshot.seq, list)) == "");
 
+  const SearchRequest search = random_search(choose, schema);
+  SimClock clock;
+  REQUIRE(difference(must(search_rows(snapshot, "docs", search, clock)), world.reference.search(schema, snapshot.seq, search)) == "");
+
   const filter::Filter filter = random_filter(choose, true);
   std::set<std::string> found;
   for (const RowPlace& place : must(rows_that_match(view, snapshot.seq, filter))) {
