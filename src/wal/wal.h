@@ -30,6 +30,9 @@ using Id16 = std::array<uint8_t, 16>;
 struct Identity {
   Id16 database_id;
   Id16 secret;  // the key for the proof in each group; never shown to a client
+  // False only in a salvage without a manifest. Then nobody can check a proof, and a group counts if
+  // its checksum is right.
+  bool knows_secret = true;
 };
 
 struct GroupHeader {

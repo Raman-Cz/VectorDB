@@ -68,6 +68,7 @@ constexpr std::string_view kEnding = ".wal";
 constexpr uint32_t kFormatVersion = 1;
 constexpr uint64_t kUsedFileHeader = 64;
 constexpr uint64_t kFileChecksumAt = kBlockSize - 4;
+constexpr uint64_t kDatabaseIdAt = 24;
 constexpr uint64_t kProofAt = 56;  // in a group
 
 ParsedFileHeader wrong(std::string problem) {
@@ -150,6 +151,15 @@ ParsedFileHeader parse_file_header(ByteSpan block, const Identity& identity, uin
   return {ParsedFileHeader::State::kValid, header, ""};
 }
 
+std::optional<Id16> database_id_in(ByteSpan block) {
+  if (block.size() < kBlockSize || as_text(block.first(kFileMagic.size())) != kFileMagic) return std::nullopt;
+  ByteReader end(block.subspan(kFileChecksumAt, sizeof(uint32_t)));
+  if (crc32c(block.first(kFileChecksumAt)) != end.get<uint32_t>()) return std::nullopt;
+  Id16 id{};
+  std::ranges::copy(block.subspan(kDatabaseIdAt, id.size()), id.begin());
+  return id;
+}
+
 Bytes make_group(const Identity& identity, const Place& place, const GroupHeader& header, ByteSpan payload) {
   VW_CHECK(payload.size() <= kMaxPayload);
   ByteWriter out;
@@ -190,7 +200,7 @@ std::optional<ParsedGroupHeader> parse_group_header(ByteSpan block, uint64_t ava
   const auto proof = in.get<uint64_t>();
   if (!in.ok() || group.length > kMaxPayload || group.length > available - kGroupHeaderSize) return std::nullopt;
   if (group.header.group > kLastGroup) return std::nullopt;
-  if (VW_PLANT("wal.proof_not_checked")) return group;
+  if (!identity.knows_secret || VW_PLANT("wal.proof_not_checked")) return group;
   if (proof != make_proof(identity, place, block.subspan(kGroupChecksumFrom, kProofAt - kGroupChecksumFrom))) return std::nullopt;
   return group;
 }
