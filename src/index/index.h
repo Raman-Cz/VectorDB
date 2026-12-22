@@ -81,6 +81,7 @@ class CodeSet {
   std::vector<float> scales;    // x - mean is about scale * code
   std::vector<float> errors;    // at least |x - mean - scale * code|, rounded up
   std::vector<float> lengths;   // |scale * code|, rounded up
+  float unit_error = 0;         // kCosine: the largest difference of |x|^2 from 1, rounded up
 };
 
 // Exact. `codes` may be null (memtable, small sets): then every row is compared in full.

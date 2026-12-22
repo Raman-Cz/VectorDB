@@ -11,6 +11,7 @@ namespace vw::index {
 namespace {
 
 constexpr uint8_t kVersion = 1;
+constexpr uint64_t kGrain = 1024;  // rows that one thread encodes in one go
 // No vector is longer than 1e18, so nothing that is derived from two of them passes this number.
 // Below it, products of these numbers cannot turn into NaN in the graph walk.
 constexpr float kLargest = 4e18F;
@@ -38,6 +39,13 @@ std::vector<float> mean_of(const VectorSet& vectors, ThreadPool& pool) {
   return mean;
 }
 
+// How far |x|^2 of a unit vector is from 1. The float numbers of a unit vector are rounded.
+double unit_error_of(const float* row, uint32_t dim) {
+  double squares = 0;
+  for (uint32_t i = 0; i < dim; ++i) squares += static_cast<double>(row[i]) * static_cast<double>(row[i]);
+  return std::abs(squares - 1) + 1e-11 * squares;  // the second part is for the rounding of this sum
+}
+
 bool all_lengths(const std::vector<float>& values) {
   // A comparison with NaN is false, so NaN fails here too.
   return std::all_of(values.begin(), values.end(), [](float v) { return v >= 0 && v <= kLargest; });
@@ -56,7 +64,8 @@ CodeSet CodeSet::build(const VectorSet& vectors, ThreadPool& pool) {
   set.scales.resize(set.count);
   set.errors.resize(set.count);
   set.lengths.resize(set.count);
-  pool.parallel_for(set.count, 1024, [&](uint64_t begin, uint64_t end) {
+  std::vector<double> unit_errors(set.count / kGrain + 1);
+  pool.parallel_for(set.count, kGrain, [&](uint64_t begin, uint64_t end) {
     std::vector<double> centred(set.dim);
     for (uint64_t slot = begin; slot < end; ++slot) {
       const float* row = vectors.at(static_cast<uint32_t>(slot));
@@ -67,8 +76,11 @@ CodeSet CodeSet::build(const VectorSet& vectors, ThreadPool& pool) {
       set.scales[slot] = facts.scale;
       set.errors[slot] = round_up(facts.error);
       set.lengths[slot] = round_up(facts.code_length);
+      double& unit_error = unit_errors[begin / kGrain];
+      if (set.metric == Metric::kCosine) unit_error = std::max(unit_error, unit_error_of(row, set.dim));
     }
   });
+  set.unit_error = round_up(*std::max_element(unit_errors.begin(), unit_errors.end()));
   return set;
 }
 
@@ -77,6 +89,7 @@ void CodeSet::write(ByteWriter& out) const {
   out.put(static_cast<uint8_t>(metric));
   out.put(count);
   out.put(dim);
+  out.put(unit_error);
   put_array<float>(out, mean);
   put_array<float>(out, scales);
   put_array<float>(out, errors);
@@ -91,6 +104,7 @@ Result<CodeSet> CodeSet::read(ByteSpan bytes, uint32_t count, uint32_t dim, Metr
   const uint8_t stored_metric = in.get<uint8_t>();
   const uint32_t stored_count = in.get<uint32_t>();
   const uint32_t stored_dim = in.get<uint32_t>();
+  const float unit_error = in.get<float>();
   if (!in.ok()) return damaged("codes: too short");
   if (stored_metric != static_cast<uint8_t>(metric) || stored_count != count || stored_dim != dim) {
     return damaged("codes: metric, row count or dimension does not match the segment");
@@ -99,6 +113,7 @@ Result<CodeSet> CodeSet::read(ByteSpan bytes, uint32_t count, uint32_t dim, Metr
   set.count = count;
   set.dim = dim;
   set.metric = metric;
+  set.unit_error = unit_error;
   set.mean = get_array<float>(in, dim);
   set.scales = get_array<float>(in, count);
   set.errors = get_array<float>(in, count);
@@ -107,7 +122,7 @@ Result<CodeSet> CodeSet::read(ByteSpan bytes, uint32_t count, uint32_t dim, Metr
   if (!in.at_end()) return damaged("codes: wrong size");
   const bool mean_ok =
       std::all_of(set.mean.begin(), set.mean.end(), [](float v) { return std::abs(v) <= kLargest; });
-  if (!mean_ok || !all_lengths(set.scales) || !all_lengths(set.errors) || !all_lengths(set.lengths)) {
+  if (!mean_ok || !all_lengths({unit_error}) || !all_lengths(set.scales) || !all_lengths(set.errors) || !all_lengths(set.lengths)) {
     return damaged("codes: a mean, scale, error or length is outside its range");
   }
   return set;

@@ -51,10 +51,10 @@ CodeFacts encode(std::span<const double> v, int8_t* codes) {
 QueryCodes::QueryCodes(const CodeSet& set, std::span<const float> query) : codes(set.dim) {
   std::vector<double> v(query.begin(), query.end());
   for (size_t i = 0; i < v.size(); ++i) {
-    if (set.metric == Metric::kL2) {
-      v[i] -= static_cast<double>(set.mean[i]);
-    } else {
+    if (set.metric == Metric::kDot) {
       mean_product += v[i] * static_cast<double>(set.mean[i]);
+    } else {
+      v[i] -= static_cast<double>(set.mean[i]);
     }
   }
   facts = encode(v, codes.data());

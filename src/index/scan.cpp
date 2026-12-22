@@ -2,24 +2,25 @@
 // whose range reaches the k-th best lower end are compared with full vectors.
 //
 // Why the range is certain. Take a row x = m + d, where m is the mean and d = s*c + r. The code
-// holds s and c, and the stored error is at least |r|. The query is q (kCosine, kDot) or p = q - m
-// (kL2). It has its own code t*g with the rest r', so q = t*g + r'.
+// holds s and c, and the stored error is at least |r|. The query as code is t*g, with the rest r'.
 //
 // 1. Error of the codes.
-//    Products:  q.x = q.m + t*s*(g.c) + q.r + r'.(s*c), so by Cauchy-Schwarz the true product lies
-//               within |q||r| + |r'||s*c| of q.m + t*s*(g.c).
-//    Distance:  |q - x| = |p - d|, and p - d = (t*g - s*c) + (r' - r). By the triangle inequality
-//               the true distance lies within |r| + |r'| of |t*g - s*c|.
-//    With t*g and s*c the integer product g.c is exact, and t*s is exact in 64-bit.
+//    kDot:      q = t*g + r', so q.x = q.m + t*s*(g.c) + q.r + r'.(s*c). By Cauchy-Schwarz the true
+//               product lies within |q||r| + |r'||s*c| of q.m + t*s*(g.c).
+//    kL2:       p = q - m = t*g + r', so q - x = p - d = (t*g - s*c) + (r' - r). By the triangle
+//               inequality the true distance lies within |r| + |r'| of |t*g - s*c|.
+//    kCosine:   q.x = (|q|^2 + |x|^2 - |q - x|^2) / 2, with the distance as for kL2. |x|^2 is 1, wrong
+//               by at most `unit_error`, which the build measured over all rows.
+//    The integer product g.c is exact, and t*s is exact in 64-bit.
 //
 // 2. Error of the final score. The final score comes from a float kernel, not from exact numbers.
-//    It differs from the true product by at most g*|q||x| (rounding_factor in kernels.h), where
-//    |x| <= |m| + |s*c| + |r|. For a distance the kernel gets a sum of squares with the relative error g,
-//    and the square root halves it; the root's own rounding is far below the other half.
+//    A product differs from the true one by at most G*|q||x|, with G = rounding_factor (kernels.h)
+//    and |x| <= |m| + |s*c| + |r|. For kL2 the kernel gets the square with the relative error G. The
+//    root halves that, and the rounding of the root itself is far below the other half.
 //    Rows compete by this float score. So the range must hold the float score, not the true one.
 //
 // 3. Error of this file. All steps here are 64-bit: relative errors near 2^-53, against a spare
-//    part of g of at least 6 * 2^-24. One place needs its own margin: |t*g - s*c|^2 is a difference
+//    part of G of at least 6 * 2^-24. One place needs its own margin: |t*g - s*c|^2 is a difference
 //    of large numbers, and `lengths` is a float. See kLengthSlack.
 //
 // 4. Tiny numbers. A float product below 2^-149 can vanish (underflow_error in kernels.h).
@@ -88,44 +89,83 @@ struct Range {
 class RangeFinder {
  public:
   RangeFinder(const CodeSet& set, std::span<const float> query) : set_(set), query_(set, query) {
-    double squares = 0;
-    for (const float m : set.mean) squares += static_cast<double>(m) * static_cast<double>(m);
-    mean_length_ = std::sqrt(squares);
+    double mean_square = 0;
+    for (const float m : set.mean) mean_square += static_cast<double>(m) * static_cast<double>(m);
+    mean_length_ = std::sqrt(mean_square);
+    double query_square = 0;
+    for (const float x : query) query_square += static_cast<double>(x) * static_cast<double>(x);
     if (!VW_PLANT("index.no_rounding_margin")) {
       rounding_ = rounding_factor(set.dim);
       tiny_ = underflow_error(set.dim);
+      tiny_root_ = std::sqrt(tiny_);
     }
     if (VW_PLANT("index.no_error_term")) {
       query_.facts.error = 0;
       row_error_weight_ = 0;
     }
+    const double unit_error = static_cast<double>(set.unit_error);
+    const double longest_product = (1 + query_square) * (1 + unit_error);  // at least |q||x|
+    cosine_squares_ = query_square + 1;
+    cosine_slack_ = unit_error / 2 + rounding_ * longest_product + tiny_;
   }
 
-  Range range(uint32_t slot) const {
-    const int8_t* row = set_.codes.data() + static_cast<size_t>(slot) * set_.dim;
-    const double product = static_cast<double>(query_.facts.scale) * static_cast<double>(set_.scales[slot]) *
-                           dot(query_.codes.data(), row, set_.dim);
-    const double error = static_cast<double>(set_.errors[slot]) * row_error_weight_;
-    const double length = static_cast<double>(set_.lengths[slot]);
-    return set_.metric == Metric::kL2 ? distance_range(product, error, length) : product_range(product, error, length);
+  // What the codes say about one row.
+  struct Row {
+    double product;  // t*s*(g.c)
+    double error;
+    double length;
+  };
+  Row row(uint32_t slot) const {
+    const int8_t* code = set_.codes.data() + static_cast<size_t>(slot) * set_.dim;
+    return {static_cast<double>(query_.facts.scale) * static_cast<double>(set_.scales[slot]) *
+                dot(query_.codes.data(), code, set_.dim),
+            static_cast<double>(set_.errors[slot]) * row_error_weight_, static_cast<double>(set_.lengths[slot])};
+  }
+
+  Range range(const Row& row) const {
+    if (set_.metric == Metric::kDot) {
+      const double centre = query_.mean_product + row.product;
+      const double slack = query_.facts.length * row.error + query_.facts.error * row.length +
+                           rounding_ * query_.facts.length * (mean_length_ + row.length + row.error) + tiny_;
+      return {centre - slack, centre + slack};
+    }
+    const Square square = square_of(row);
+    const double error = row.error + query_.facts.error;
+    const double nearest = std::max(std::sqrt(std::max(square.value - square.slack, 0.0)) - error, 0.0);
+    const double farthest = std::sqrt(std::max(square.value, 0.0) + square.slack) + error;
+    if (set_.metric == Metric::kL2) {
+      // The root of the underflow error is the most that lost products can move a distance.
+      return {-(farthest * (1 + rounding_) + tiny_root_), -(nearest * (1 - rounding_) - tiny_root_)};
+    }
+    return {(cosine_squares_ - farthest * farthest) / 2 - cosine_slack_,
+            (cosine_squares_ - nearest * nearest) / 2 + cosine_slack_};
+  }
+
+  // Two square roots for each row would cost a third of the scan. So most rows are refused by their
+  // squares. reach(bar) is the `nearest` at which the upper end of a range equals the bar, plus a
+  // little: 1e-9 is far more than the rounding of these few steps.
+  double reach(double bar) const {
+    const double limit = set_.metric == Metric::kL2
+                             ? (tiny_root_ - bar) / (1 - rounding_)
+                             : std::sqrt(std::max(cosine_squares_ + 2 * (cosine_slack_ - bar), 0.0));
+    return limit * (1 + 1e-9);
+  }
+  // True only if the upper end of the range is certainly below the bar of this reach.
+  bool out_of_reach(const Row& row, double reach) const {
+    if (set_.metric == Metric::kDot) return false;  // range() needs no root
+    const Square square = square_of(row);
+    const double limit = reach + row.error + query_.facts.error;
+    return square.value - square.slack > limit * limit;
   }
 
  private:
-  Range product_range(double product, double error, double length) const {
-    const double centre = query_.mean_product + product;
-    const double slack = query_.facts.length * error + query_.facts.error * length +
-                         rounding_ * query_.facts.length * (mean_length_ + length + error) + tiny_;
-    return {centre - slack, centre + slack};
-  }
-  Range distance_range(double product, double error, double length) const {
-    const double sum = query_.facts.code_length * query_.facts.code_length + length * length;
-    const double square = sum - 2 * product;
-    const double slack = kLengthSlack * sum;
-    const double codes_error = error + query_.facts.error;
-    const double nearest = std::max(std::sqrt(std::max(square - slack, 0.0)) - codes_error, 0.0);
-    const double farthest = std::sqrt(std::max(square, 0.0) + slack) + codes_error;
-    // The root of the underflow error is the most that lost products can move a distance.
-    return {-(farthest * (1 + rounding_) + std::sqrt(tiny_)), -(nearest * (1 - rounding_) - std::sqrt(tiny_))};
+  struct Square {
+    double value;  // |t*g - s*c|^2
+    double slack;
+  };
+  Square square_of(const Row& row) const {
+    const double sum = query_.facts.code_length * query_.facts.code_length + row.length * row.length;
+    return {sum - 2 * row.product, kLengthSlack * sum};
   }
 
   const CodeSet& set_;
@@ -133,7 +173,10 @@ class RangeFinder {
   double mean_length_ = 0;
   double rounding_ = 0;
   double tiny_ = 0;
+  double tiny_root_ = 0;
   double row_error_weight_ = 1;
+  double cosine_squares_ = 0;  // |q|^2 + 1
+  double cosine_slack_ = 0;    // the unit error and the rounding of the kernel
 };
 
 struct Candidate {
@@ -146,11 +189,12 @@ class Candidates {
  public:
   explicit Candidates(uint32_t k) : k_(k) {}
 
-  void add(uint32_t slot, Range range) {
-    if (!(range.high >= bar_)) return;  // also drops NaN, which only damaged files can cause
+  // True if the bar moved.
+  bool add(uint32_t slot, Range range) {
+    if (!(range.high >= bar_)) return false;  // also drops NaN, which only damaged files can cause
     rows_.push_back({range.high, slot});
     if (rows_.size() >= next_cleanup_) clean_up();
-    if (lows_.size() == k_ && range.low <= bar_) return;
+    if (lows_.size() == k_ && range.low <= bar_) return false;
     if (lows_.size() == k_) {
       std::pop_heap(lows_.begin(), lows_.end(), std::greater<>());
       lows_.pop_back();
@@ -158,7 +202,9 @@ class Candidates {
     lows_.push_back(range.low);
     std::push_heap(lows_.begin(), lows_.end(), std::greater<>());
     if (lows_.size() == k_) bar_ = lows_.front();
+    return lows_.size() == k_;
   }
+  double bar() const { return bar_; }
   // Ordered as a heap: the row with the highest upper end is in front.
   std::vector<Candidate> take() {
     clean_up();
@@ -204,10 +250,15 @@ SearchResult scan_codes(const VectorSet& vectors, const CodeSet& codes, std::spa
   SearchResult result;
   const RangeFinder finder(codes, query);
   Candidates candidates(options.k);
+  double reach = std::numeric_limits<double>::infinity();
   SlotBlocks blocks(vectors.count, options.allowed);
   Block block;
   while (const size_t n = blocks.next(block)) {
-    for (size_t i = 0; i < n; ++i) candidates.add(block[i], finder.range(block[i]));
+    for (size_t i = 0; i < n; ++i) {
+      const RangeFinder::Row row = finder.row(block[i]);
+      if (finder.out_of_reach(row, reach)) continue;
+      if (candidates.add(block[i], finder.range(row))) reach = finder.reach(candidates.bar());
+    }
     result.visited += n;
     if (result.visited % kRowsPerQuestion == 0 && asked_to_stop(options)) {
       result.stopped = true;

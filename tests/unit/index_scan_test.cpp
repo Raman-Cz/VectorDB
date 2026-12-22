@@ -172,6 +172,16 @@ TEST_CASE("rows that differ less than the float rounding are ranked by their flo
   }
 }
 
+// The engine stores unit vectors for cosine. The codes measure this instead of trusting it.
+TEST_CASE("a cosine scan is exact even if the stored rows are not unit vectors") {
+  Data data = make_data(shapes::random, 1000, 10, 6, Metric::kDot, seed_or(20));
+  data.metric = Metric::kCosine;
+  ThreadPool pool(0);
+  const CodeSet codes = CodeSet::build(data.set(), pool);
+  CHECK(codes.unit_error > 1);
+  check_exact(data, codes, {});
+}
+
 TEST_CASE("codes save most of the full comparisons on ordinary data") {
   ThreadPool pool(0);
   for (const Metric metric : kMetrics) {

@@ -153,15 +153,23 @@ TEST_CASE("a graph with poor recall is not trusted") {
     CHECK(built.graph.checked_recall() < 0.95F);
     CHECK_FALSE(built.graph.trusted());
   }
-  // Whatever the data is: good answers, or a graph that says it is not good.
+  // Whatever the data is: the answers of a scan, or a graph that says it is not good. The scan
+  // decides here and not the 64-bit score: some of this data has cosines that differ by less than
+  // a float can hold, and then a scan finds only 7 of the true 10 as well.
   for (const Shape& shape : {Shape(shapes::outlier_dimension), Shape(shapes::constant_added), Shape(shapes::city),
                              Shape(shapes::uneven_lengths), Shape(shapes::many_ties), Shape(shapes::tiny),
                              Shape(shapes::huge)}) {
     for (const Metric metric : kMetrics) {
-      const Built built = build(make_data(shape, 1000, 20, 16, metric, seed_or(37)), small_params());
+      GraphParams params = small_params();
+      params.check_queries = 200;  // with 50 checks and 20 queries, chance alone moves both numbers by 0.05
+      const Built built = build(make_data(shape, 1000, 100, 16, metric, seed_or(37)), params);
       CAPTURE(name_of(metric));
       CAPTURE(built.graph.checked_recall());
-      const double recall = built.recall(100);
+      double recall = 0;
+      for (const std::vector<float>& query : built.data.queries) {
+        const std::vector<Hit> best = must(index::scan(built.data.set(), nullptr, query, {})).hits;
+        for (const Hit& hit : built.search(query, 100).hits) recall += hit.score >= best.back().score ? 0.001 : 0;
+      }
       CAPTURE(recall);
       CHECK((recall >= 0.9 || !built.graph.trusted()));
     }

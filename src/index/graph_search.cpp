@@ -15,24 +15,24 @@ namespace {
 constexpr uint64_t kListsPerQuestion = 64;  // neighbour lists between two calls of should_stop
 
 // How far a query is from a node, by code. Only the order matters, so what is equal for all rows is
-// left out: for the products the mean, for kL2 the length of the query.
+// left out: for kDot the product with the mean, for the others the length of the query.
 class QueryDistance {
  public:
   QueryDistance(const GraphData& graph, const CodeSet& codes, std::span<const float> query)
-      : graph_(graph), codes_(codes), query_(codes, query), is_l2_(codes.metric == Metric::kL2) {}
+      : graph_(graph), codes_(codes), query_(codes, query), is_product_(codes.metric == Metric::kDot) {}
 
   float operator()(uint32_t node) const {
     const uint32_t slot = graph_.first_row(node);
     const float product =
         codes_.scales[slot] * static_cast<float>(dot(query_.codes.data(), code(slot), codes_.dim));
-    if (!is_l2_) return -product;
+    if (is_product_) return -product;
     return codes_.lengths[slot] * codes_.lengths[slot] - 2 * query_.facts.scale * product;
   }
   void prefetch(uint32_t node) const {
     const uint32_t slot = graph_.first_row(node);
     __builtin_prefetch(code(slot));
     __builtin_prefetch(&codes_.scales[slot]);
-    if (is_l2_) __builtin_prefetch(&codes_.lengths[slot]);
+    if (!is_product_) __builtin_prefetch(&codes_.lengths[slot]);
   }
 
  private:
@@ -41,7 +41,7 @@ class QueryDistance {
   const GraphData& graph_;
   const CodeSet& codes_;
   const QueryCodes query_;
-  const bool is_l2_;
+  const bool is_product_;
 };
 
 class GraphSearch {

@@ -11,7 +11,7 @@ namespace {
 
 // Where each part of the stored form starts.
 struct Layout {
-  size_t mean = 10;
+  size_t mean = 14;
   size_t scales;
   size_t errors;
   size_t lengths;
@@ -116,6 +116,7 @@ TEST_CASE("codes with a number outside its range are refused") {
     }
   }
   for (const float value : {inf, -inf, nan}) CHECK_CODE(with(at.mean + 16, value), Code::kDamaged);
+  for (const float value : {inf, nan, -1.0F}) CHECK_CODE(with(at.mean - 4, value), Code::kDamaged);  // unit error
   Bytes version = bytes;
   version[0] = 2;
   CHECK_CODE(CodeSet::read(version, 20, 5, Metric::kDot).status(), Code::kDamaged);
