@@ -6,7 +6,7 @@ The numbers are fixed, because the code names them. Questions 39 to 42 came with
 **Answer of the lead, 2026-12-23:** every proposal is accepted, and the documents now say it. Notes:
 - 5: such a write is not logged and answers with the current seq.
 - 12: the database stays writable. 13: a failed remove never matters; a failed create or rename of the manifest makes the engine read-only.
-- 15: yes. 16: a wrong request is refused before the state is looked at. 17: `resource_exhausted`.
+- 15: yes. 16: a wrong request is refused before the state is looked at. 17: `resource_exhausted`, but only if the current memtable is full too. The first run on the engine showed that the design was not clear here. More than two never wait.
 - 19: `not_found`. 36: 1 to 10,000.
 - 43: no. The write syncs the log first if something is not synced, and then answers `disk`.
 - 39: accepted, with `remove_folder`. If the process also dies between the failed sync and the removal, the gap stays: that needs three faults in a row.
