@@ -38,10 +38,11 @@ class ManyWriter:
         self._waiting = request
         try:
             answer = request.send(self._use_handle(), self._call, self._collection, self._durability)
-        except TooLarge:
+        except TooLarge as error:
             # Small texts can need much memory when they are read, for example 1,000 keys in each
             # row. Only the library knows how much. Nothing was stored, so smaller requests are safe.
             if len(request.rows) < 2:
+                error.row = request.first  # the library does not always say it
                 raise
             for half in request.halves():
                 self._send(half)

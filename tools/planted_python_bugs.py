@@ -69,6 +69,7 @@ BUGS = [
     Bug("size_of_a_request_ignored", "_requests.py", " or self.size >= MANY_BYTES", "", "many"),
     Bug("last_request_not_sent", "_many.py", "if self._waiting.rows or not self._total:", "if not self._total:", "many"),
     Bug("no_split_after_too_large", "_many.py", "if len(request.rows) < 2:", "if True:", "many"),
+    Bug("too_large_row_not_named", "_many.py", "error.row = request.first", "pass", "many"),
     Bug("second_half_first", "_many.py", "in request.halves()", "in reversed(request.halves())", "many"),
     Bug("stored_counts_too_much", "_many.py", "error.stored = self._stored", "error.stored = self._stored + len(self._waiting.rows)", "many"),
     Bug("unknown_rows_not_named", "_many.py", "isinstance(error, (OutcomeUnknown, Internal))", "False", "many errors"),

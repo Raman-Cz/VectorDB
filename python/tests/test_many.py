@@ -152,9 +152,10 @@ def test_a_request_that_needs_too_much_memory_is_split(docs):
     assert result.inserted + result.replaced == docs.count() == 1199
 
 
-def test_one_row_that_is_too_large(docs, small):
+@pytest.mark.parametrize("size", [5_000_000, 30_000_000, 70_000_000])
+def test_one_row_that_is_too_large(docs, small, size):
     with pytest.raises(vecwell.TooLarge) as caught:
-        docs.put_many(_rows(30, _15={"id": "big", "text": "x" * 5_000_000}))
+        docs.put_many(_rows(30, _15={"id": "big", "text": "x" * size}))
     assert (caught.value.row, caught.value.stored) == (15, 15)
     assert docs.count() == 15
 

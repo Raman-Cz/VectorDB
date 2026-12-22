@@ -280,6 +280,27 @@ def test_ctrl_c_ends_a_purge_that_waits(folder):
     assert (output, errors, waiting.returncode) == ("stopped\n", "", 0)
 
 
+def test_ctrl_c_ends_put_many_after_a_complete_request(folder):
+    writer = start_program(
+        program("""
+        docs.delete("a")
+        print("ready", flush=True)
+        try:
+            docs.put_many({"id": f"{i:09}"} for i in range(10**9))
+        except KeyboardInterrupt:
+            rows = [row.id for row in docs.list_all()]
+            assert rows == [f"{i:09}" for i in range(len(rows))] and len(rows) % vecwell._requests.MANY_ROWS == 0
+            print("stopped")
+        """),
+        folder,
+    )
+    assert writer.stdout.readline() == "ready\n"
+    time.sleep(0.3)
+    writer.send_signal(signal.SIGINT)
+    output, errors = writer.communicate(timeout=30)
+    assert (output, errors, writer.returncode) == ("stopped\n", "", 0)
+
+
 @pytest.mark.parametrize("wait", [0.05, 0.15, 0.3, 0.6])
 @pytest.mark.parametrize("durability", ["disk", "os"])
 def test_kill_9_in_the_middle_of_put_many(folder, wait, durability):
