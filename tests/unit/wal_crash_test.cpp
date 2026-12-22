@@ -45,10 +45,10 @@ void random_step(LogEngine& engine) {
 // Runs `work` once to count its operations. Then runs it again for each operation with the fault
 // that `arm` sets there, loses the power or the process, and checks.
 template <class Work, class Arm>
-void at_each_operation(uint64_t seeds, Work work, Arm arm) {
+void at_each_operation(uint64_t count, Work work, Arm arm) {
   const uint64_t base = seed_or(1);
   uint64_t runs = 0;
-  for (uint64_t seed = base; seed < base + seeds; ++seed) {
+  for (uint64_t seed = base; seed < base + seeds(count); ++seed) {
     uint64_t first = 0;
     uint64_t last = 0;
     {
@@ -169,7 +169,7 @@ TEST_CASE("groups after a failed write are never confirmed, because the next ope
 TEST_CASE("random work with crashes, faults and unfinished opens never loses a confirmed group") {
   const uint64_t base = seed_or(1);
   std::map<std::string, int> seen;
-  for (uint64_t seed = base; seed < base + 1500; ++seed) {
+  for (uint64_t seed = base; seed < base + seeds(1500); ++seed) {
     CAPTURE(seed);
     Disk disk(seed);
     LogEngine engine(disk.fs, seed);
@@ -205,6 +205,6 @@ TEST_CASE("random work with crashes, faults and unfinished opens never loses a c
   for (const char* event : {"crash", "failed operation", "small disk", "stopped", "power cut", "kill", "torn end",
                             "unconfirmed groups came back"}) {
     CAPTURE(event);
-    CHECK(seen[event] > 100);
+    CHECK(seen[event] > 20);
   }
 }

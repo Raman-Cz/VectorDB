@@ -6,7 +6,8 @@ using namespace vw;
 using namespace vw::test;
 
 namespace {
-Read empty_name_read(const Read& read) {
+// Passes the result on if the log was read to its end.
+Read nothing_dropped(const Read& read) {
   REQUIRE_OK(read.status);
   CHECK(read.report.dropped_file.empty());
   CHECK(read.report.dropped_bytes == 0);
@@ -21,7 +22,7 @@ TEST_CASE("groups go on across files, and files with another ending or a lower n
   disk.put("13.wal", pattern(9000, 3));
   disk.put(Image(10, 3, 1).group(1, 0).group(2, 1));
   disk.put(Image(14, 3, 3).group(3, 2));
-  const Read read = empty_name_read(disk.read(10));
+  const Read read = nothing_dropped(disk.read(10));
   CHECK(read.numbers() == Numbers{1, 2, 3});
   CHECK(read.report.next_group == 4);
   CHECK(read.report.last_number == 14);
@@ -32,7 +33,7 @@ TEST_CASE("files are read in the order of their numbers, not of their names") {
   Disk disk;
   disk.put(Image(99999999, 1, 1).group(1, 0));
   disk.put(Image(100000000, 1, 2).group(2, 1));
-  CHECK(empty_name_read(disk.read(99999999)).numbers() == Numbers{1, 2});
+  CHECK(nothing_dropped(disk.read(99999999)).numbers() == Numbers{1, 2});
 }
 
 TEST_CASE("arguments that no manifest holds are refused") {
@@ -51,7 +52,7 @@ TEST_CASE("a missing oldest log is damage, also if newer logs exist") {
 }
 
 TEST_CASE("a file with only a header is an empty log") {
-  const Read read = empty_name_read(read_images({Image(10, 3, 51)}, 51, 50));
+  const Read read = nothing_dropped(read_images({Image(10, 3, 51)}, 51, 50));
   CHECK(read.headers.empty());
   CHECK(read.report.next_group == 51);
   CHECK(read.report.last_epoch == 3);
@@ -65,7 +66,7 @@ TEST_CASE("an empty or broken newest file without groups is ignored") {
     disk.put(Image(10, 3, 1).group(1, 0));
     disk.put("00000011.wal", bytes);
     disk.put(Image(12, 4, 2));
-    const Read read = empty_name_read(disk.read(10));
+    const Read read = nothing_dropped(disk.read(10));
     CHECK(read.numbers() == Numbers{1});
     CHECK(read.report.last_number == 12);
   }
@@ -182,7 +183,7 @@ TEST_CASE("a missing file in the middle is damage") {
 }
 
 TEST_CASE("two files with the same first group are fine if the first one has no groups") {
-  const Read read = empty_name_read(read_images({Image(10, 3, 1).group(1, 0), Image(11, 3, 2), Image(12, 4, 2)}));
+  const Read read = nothing_dropped(read_images({Image(10, 3, 1).group(1, 0), Image(11, 3, 2), Image(12, 4, 2)}));
   CHECK(read.numbers() == Numbers{1});
   CHECK(read.report.next_group == 2);
 }
@@ -237,7 +238,7 @@ TEST_CASE("a payload that contains a valid group of this database is only data")
   const Bytes inner = raw_group({1, 3, 91, 1, 90, 1}, bytes_of("restored"));
   payload.insert(payload.end(), inner.begin(), inner.end());
   payload.resize(3 * kBlock);
-  const Read whole = empty_name_read(read_images({Image(10, 3, 1).group(1, 0, payload)}));
+  const Read whole = nothing_dropped(read_images({Image(10, 3, 1).group(1, 0, payload)}));
   CHECK(whole.numbers() == Numbers{1});
   // Group 2 is torn. The inner group lies in the valid group 3, so it is not a proof.
   const Read inside_valid = read_images({Image(10, 3, 1).group(1, 0).group(2, 1).group(3, 1, payload).damage(1)});
@@ -256,7 +257,13 @@ TEST_CASE("a payload that a user made up cannot look like a group") {
   fake.put(crc32c(ByteSpan(real).subspan(8)));
   fake.put_bytes(ByteSpan(real).subspan(8));
   payload.insert(payload.end(), fake.span().begin(), fake.span().end());
-  const Read read = read_images({Image(10, 3, 1).group(1, 0).group(2, 1, payload).damage(1)});
+  // The real writer stores it, so writer and reader agree about the checksum. Then group 2 is torn.
+  Disk disk;
+  auto log = must(wal::LogWriter::create(disk.fs, "db", sample_identity(), 10, 3, 1));
+  REQUIRE(log.append(1, 1, 1, bytes_of("one")).ok());
+  REQUIRE(log.append(1, 2, 1, payload).ok());
+  disk.fs.overwrite("db/00000010.wal", 2 * kBlock, Bytes(kBlock));
+  const Read read = disk.read(10);
   REQUIRE_OK(read.status);
   CHECK(read.numbers() == Numbers{1});
 }

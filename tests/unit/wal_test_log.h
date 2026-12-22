@@ -18,6 +18,15 @@ namespace vw::test {
 
 inline constexpr uint64_t kBlock = 4096;
 
+// The debug build with the memory checker is about 60 times slower. There, the tests that try
+// everything take a sample, and the random tests take fewer seeds. The fast build does it all.
+#if defined(NDEBUG)
+inline constexpr bool kSample = false;
+#else
+inline constexpr bool kSample = true;
+#endif
+inline uint64_t seeds(uint64_t all) { return kSample ? all / 4 : all; }
+
 inline wal::Identity sample_identity() {
   wal::Identity identity{};
   for (size_t i = 0; i < 16; ++i) {

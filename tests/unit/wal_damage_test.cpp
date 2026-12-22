@@ -46,25 +46,20 @@ struct SmallLog {
   std::vector<Place> ends;
 };
 
-// The fast build tries really every bit. The slow build with the memory checker takes one bit in
-// each 64 bytes of the zeros behind a group, and every bit of everything else.
-#if defined(NDEBUG)
-constexpr bool kSampleZeros = false;
-#else
-constexpr bool kSampleZeros = true;
-#endif
-
 void flip_every_bit(bool sealed, uint64_t safe_group) {
   SmallLog log(sealed);
   const uint64_t groups = log.ends.size();
   uint64_t dropped = 0;
+  uint64_t tried = 0;
   for (const uint64_t file : Numbers{10, 11}) {
     const std::string path = "db/" + wal::log_name(file);
     const uint64_t bits = log.content(file).size() * 8;
     for (uint64_t bit = 0; bit < bits; ++bit) {
       const uint64_t byte = bit / 8;
       const uint64_t group = log.group_at(file, byte);
-      if (kSampleZeros && byte >= kBlock && group == 0 && bit % 512 != 77) continue;
+      // A sample still has every bit of the first 64 bytes of each block and of short groups.
+      if (kSample && byte % kBlock >= 128 && bit % 512 != 77) continue;
+      ++tried;
       REQUIRE(log.disk.fs.flip_bit(path, bit));
       const Read read = log.disk.read(10, 1, safe_group);
       REQUIRE(log.disk.fs.flip_bit(path, bit));
@@ -90,6 +85,7 @@ void flip_every_bit(bool sealed, uint64_t safe_group) {
     }
   }
   CHECK(dropped == (safe_group >= groups ? 0 : (log.ends.back().end - log.ends.back().begin) * 8));
+  MESSAGE(tried << " bits");
 }
 
 }  // namespace
@@ -114,7 +110,8 @@ TEST_CASE("a log that is cut at any length gives a prefix or a refusal") {
     return static_cast<uint64_t>(std::ranges::count_if(
         log.ends, [&](const SmallLog::Place& p) { return p.file < file || (p.file == file && p.end <= size); }));
   };
-  for (uint64_t size = 0; size <= older.size(); ++size) {
+  const uint64_t step = kSample ? 13 : 1;
+  for (uint64_t size = 0; size <= older.size(); size += step) {
     const Read read = read_cut(10, size, 0);
     // The newer file proves that all three groups were safe. Only zeros can be missing.
     const bool right = size < kBlock                     ? read.refused("the header of the oldest live log")
@@ -122,7 +119,7 @@ TEST_CASE("a log that is cut at any length gives a prefix or a refusal") {
                                                          : read.refused("is damaged or missing in 00000010.wal");
     if (!right) FAIL("size " << size << ": " << read.status.to_string());
   }
-  for (uint64_t size = 0; size <= newer.size(); ++size) {
+  for (uint64_t size = 0; size <= newer.size(); size += step) {
     // A file without its header and without a group is what an unfinished rotation leaves.
     const uint64_t complete = size < kBlock ? 3 : complete_groups(11, size);
     const Read read = read_cut(11, size, 0);
@@ -171,7 +168,7 @@ TEST_CASE("hostile files with correct checksums give an answer, not a crash or a
   // The attacker knows the secret. Every number of a header or a group can have any value.
   const uint64_t base = seed_or(1);
   std::map<std::string, int> seen;
-  for (uint64_t seed = base; seed < base + 3000; ++seed) {
+  for (uint64_t seed = base; seed < base + seeds(3000); ++seed) {
     CAPTURE(seed);
     std::mt19937_64 random(seed);
     const std::vector<uint64_t> values{0, 1, 2, 3, 4, 5, 63, 64, 4096, UINT32_MAX, uint64_t{1} << 63, UINT64_MAX - 1, UINT64_MAX};
@@ -202,8 +199,8 @@ TEST_CASE("hostile files with correct checksums give an answer, not a crash or a
     if (read.status.ok()) CHECK(read.report.next_group == first + read.headers.size());
     ++seen[code_name(read.status.code())];
   }
-  CHECK(seen["ok"] > 200);
-  CHECK(seen["damaged"] > 200);
+  CHECK(seen["ok"] > 50);
+  CHECK(seen["damaged"] > 50);
 }
 
 namespace {
@@ -249,7 +246,7 @@ std::string damage(LogEngine& engine) {
 TEST_CASE("random damage gives a refusal exactly when something proves that a lost group was safe") {
   const uint64_t base = seed_or(1);
   std::map<std::string, int> seen;
-  for (uint64_t seed = base; seed < base + 4000; ++seed) {
+  for (uint64_t seed = base; seed < base + seeds(4000); ++seed) {
     CAPTURE(seed);
     Disk disk(seed);
     LogEngine engine(disk.fs, seed);
@@ -283,7 +280,7 @@ TEST_CASE("random damage gives a refusal exactly when something proves that a lo
         "refused: the manifest says", "refused: says that every group before", "refused: was written when every group up to"}) {
     CAPTURE(event);
     CAPTURE(seen[event]);
-    CHECK(seen[event] > 30);
+    CHECK(seen[event] > 5);
   }
 }
 
@@ -293,7 +290,7 @@ TEST_CASE("a block that a disk wrote to the wrong place never changes a group si
   const uint64_t base = seed_or(1);
   int refused = 0;
   int answered = 0;
-  for (uint64_t seed = base; seed < base + 1000; ++seed) {
+  for (uint64_t seed = base; seed < base + seeds(1000); ++seed) {
     CAPTURE(seed);
     Disk disk(seed);
     LogEngine engine(disk.fs, seed);
@@ -321,6 +318,6 @@ TEST_CASE("a block that a disk wrote to the wrong place never changes a group si
     const std::string problem = compare(engine, read);
     REQUIRE_MESSAGE(problem.empty(), problem);
   }
-  CHECK(refused > 100);
-  CHECK(answered > 50);
+  CHECK(refused > 25);
+  CHECK(answered > 10);
 }

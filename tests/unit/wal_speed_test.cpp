@@ -46,7 +46,7 @@ void measure_reading(uint64_t payload_size, bool torn) {
     while (log.size() < (uint64_t{256} << 20)) REQUIRE(log.append(1, 1, 1, payload).ok());
     REQUIRE_OK(log.sync());
   }
-  for (const char* run : {"first", "second"}) {
+  for (int run = 1; run <= 2; ++run) {
     uint64_t bytes = 0;
     const uint64_t start = real_env().clock.steady_ms();
     const auto report = wal::read_logs(fs, folder.path(), sample_identity(), torn ? 2 : 1, 1, 0,
@@ -57,9 +57,30 @@ void measure_reading(uint64_t payload_size, bool torn) {
     const double seconds = seconds_since(start);
     REQUIRE_OK(report.status());
     CHECK((bytes == 0) == torn);
-    MESSAGE("256 MiB log, payloads of " << payload_size << (torn ? " bytes, first group torn, " : " bytes, ") << run
-                                        << " read: " << seconds << " s, " << report.value().groups << " groups");
+    const std::string kind = torn ? "first group torn" : "all groups good";
+    MESSAGE("256 MiB log in the OS cache, payloads of " << payload_size << " bytes, " << kind << ", run " << run << ": "
+                                                        << seconds << " s, " << report.value().groups << " groups");
   }
+}
+
+// The worst file for the search: each block claims to be the start of a group with 65 MiB.
+void measure_claims() {
+  const TempFolder folder;
+  Fs& fs = real_env().fs;
+  Bytes image = raw_header(2, 1, 1);
+  Bytes claim = raw_group({1, 1, 2, 1, 1, 1}, {});
+  const auto length = static_cast<uint32_t>(wal::kMaxPayload);
+  std::memcpy(claim.data() + 8, &length, sizeof length);
+  claim.resize(kBlock);
+  while (image.size() < (uint64_t{256} << 20)) image.insert(image.end(), claim.begin(), claim.end());
+  auto file = must(fs.create(join_path(folder.path(), wal::log_name(2))));
+  REQUIRE_OK(file->write_at(0, image));
+  const uint64_t start = real_env().clock.steady_ms();
+  const Read read = read_folder(fs, 2, 1, 0, folder.path());
+  const double seconds = seconds_since(start);
+  REQUIRE_OK(read.status);
+  CHECK(read.report.dropped_bytes > 0);
+  MESSAGE("256 MiB log in the OS cache, every block claims 65 MiB: " << seconds << " s");
 }
 
 }  // namespace
@@ -73,4 +94,5 @@ TEST_CASE("measure reading a log of 256 MiB" * doctest::skip()) {
   measure_reading(1000, false);
   measure_reading(1'000'000, false);
   measure_reading(1000, true);
+  measure_claims();
 }
