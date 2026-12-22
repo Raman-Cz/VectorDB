@@ -150,8 +150,8 @@ MANIFEST             the list of live files and marks
 
 Every byte is checked before use. **After the checksum passes, every offset, length, count and row number is still checked against its limit.** An unknown reader flag means "refuse to open".
 
-**Segment:** row count, ids, id table, metadata, text, one vector section and one presence bitmap for each vector field, 8-bit codes, the keyword index, the field index.
-A segment holds at most one version of an id.
+**Segment:** row count, ids, metadata, text, one vector section and one presence bitmap for each vector field, 8-bit codes, the keyword index, the field index.
+A segment holds at most one version of an id. The id table is not stored. It is built in memory when the file is opened (D28).
 
 **Manifest**
 - database id, secret bytes, format version, generation, epoch, next file number;
