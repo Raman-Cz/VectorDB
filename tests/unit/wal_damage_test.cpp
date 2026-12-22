@@ -185,8 +185,7 @@ TEST_CASE("hostile files with correct checksums give an answer, not a crash or a
           // A length that does not fit the bytes, with a checksum over the bytes that are there.
           const uint32_t length = static_cast<uint32_t>(value(random() % 100000));
           std::memcpy(bytes.data() + 8, &length, sizeof length);
-          const uint32_t checksum = raw_checksum(image.next(), ByteSpan(bytes).subspan(8));
-          std::memcpy(bytes.data() + 4, &checksum, sizeof checksum);
+          repair_group(image.next(), bytes);
         }
         image.add(bytes);
       }

@@ -1,6 +1,6 @@
 // Finds every valid group in a part of a log file, although the bytes before it are damaged.
 // Promise: the time grows with the size of the file only, also if every block looks like the start
-// of a huge group. The memory stays below 4 MiB.
+// of a huge group with a correct proof. The memory stays below 4 MiB.
 // Design: docs/DESIGN.md section 5, "Reading at open", rule 5.
 #pragma once
 
@@ -20,8 +20,8 @@ struct FoundGroup {
 };
 
 // Reads the file from `from`, a multiple of the block size, to `size`. Calls `found` for each group
-// with a correct checksum, in the order in which the groups end. The checksum covers the place, so a
-// copy of a group in the data of a user is not found. An error from `found` ends the scan.
+// with a correct proof and checksum, in the order in which the groups end. The proof covers the
+// place, so a copy of a group in the data of a user is not found. An error from `found` ends the scan.
 // `number` is the number in the name of the file.
 // Returns the position after the last byte that is not zero, or `from` if all bytes are zero.
 Result<uint64_t> scan_groups(File& file, uint64_t number, const Identity& identity, uint64_t from, uint64_t size,

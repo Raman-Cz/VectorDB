@@ -26,7 +26,7 @@ using Id16 = std::array<uint8_t, 16>;
 // What binds a log to its database. Both values come from the manifest.
 struct Identity {
   Id16 database_id;
-  Id16 secret;  // starts every group checksum; never shown to a client
+  Id16 secret;  // the key for the proof in each group; never shown to a client
 };
 
 struct GroupHeader {

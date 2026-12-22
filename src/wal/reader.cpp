@@ -188,13 +188,12 @@ class Reading {
   Result<bool> read_one(Log& log, Window& window) {
     const uint64_t available = log.size - log.end;
     VW_ASSIGN(const ByteSpan block, window.get(log.end, std::min(available, kBlockSize)));
-    const auto group = parse_group_header(block, available);
+    const auto group = parse_group_header(block, available, identity_, {log.number, log.end});
     if (!group.has_value()) return false;
     const GroupHeader& header = group->header;
     const uint64_t bytes = kGroupHeaderSize + group->length;
     VW_ASSIGN(const ByteSpan stored, window.get(log.end, bytes));
-    const uint32_t start = checksum_start(identity_, {log.number, log.end});
-    if (crc32c(stored.subspan(kGroupChecksumFrom), start) != group->checksum) return false;
+    if (crc32c(stored.subspan(kGroupChecksumFrom)) != group->checksum) return false;
     if (!epoch_fits(header, log)) return false;
     if (header.group > report_.next_group) {
       // A torn write cannot look like this: nothing with a higher number was ever at this place.

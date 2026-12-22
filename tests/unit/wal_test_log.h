@@ -66,18 +66,22 @@ inline void repair_header(Bytes& file) {
   std::memcpy(file.data() + kBlock - 4, &checksum, sizeof checksum);
 }
 
-// Where a group stands: the checksum covers it.
+// Where a group stands: the proof covers it.
 struct Spot {
   uint64_t file;
   uint64_t at;
 };
-inline uint32_t raw_checksum(const Spot& spot, ByteSpan from_byte_8) {
-  ByteWriter out;
-  out.put_bytes(sample_identity().secret);
-  out.put(spot.file);
-  out.put(spot.at);
-  out.put_bytes(from_byte_8);
-  return crc32c_portable(out.span());
+// Writes a correct proof and checksum again after a test has changed a field of a group. `group`
+// ends with its payload. The fields are at the bytes 8 to 55, the proof at 56, the checksum at 4.
+inline void repair_group(const Spot& spot, std::span<uint8_t> group, const wal::Identity& identity = sample_identity()) {
+  ByteWriter covered;
+  covered.put_bytes(group.subspan(8, 48));
+  covered.put(spot.file);
+  covered.put(spot.at);
+  const uint64_t proof = siphash(covered.span(), identity.secret);
+  std::memcpy(group.data() + 56, &proof, sizeof proof);
+  const uint32_t checksum = crc32c_portable(group.subspan(8));
+  std::memcpy(group.data() + 4, &checksum, sizeof checksum);
 }
 
 // The group without the zeros behind it.
@@ -94,8 +98,17 @@ inline Bytes raw_group(const Spot& spot, const wal::GroupHeader& header, ByteSpa
   out.put(header.time_ms);
   out.put(uint64_t{0});
   out.put_bytes(payload);
-  out.patch(4, raw_checksum(spot, out.span().subspan(8)));
-  return out.take();
+  Bytes group = out.take();
+  repair_group(spot, group);
+  return group;
+}
+
+// Only the first 64 bytes of a group: any length, and a proof that is correct.
+inline Bytes raw_claim(const Spot& spot, uint32_t length) {
+  Bytes claim = raw_group(spot, {1, 3, 9, 9, 8, 1}, {});
+  std::memcpy(claim.data() + 8, &length, sizeof length);
+  repair_group(spot, claim);
+  return claim;
 }
 
 // A log file that a test builds by hand, with any numbers it likes.

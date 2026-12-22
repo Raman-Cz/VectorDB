@@ -394,17 +394,26 @@ TEST_CASE("a copy of a later group inside a torn payload is only data") {
 }
 
 TEST_CASE("a payload that a user made up cannot look like a group") {
-  // Correct magic, epoch, numbers and place. The user does not know the secret and leaves it out.
-  Bytes fake = raw_group({10, 3 * kBlock}, {1, 3, 91, 1, 90, 1}, bytes_of("fake"));
-  ByteWriter covered;
-  covered.put(uint64_t{10});
-  covered.put(uint64_t{3 * kBlock});
-  covered.put_bytes(ByteSpan(fake).subspan(8));
-  const uint32_t checksum = crc32c(covered.span());
-  std::memcpy(fake.data() + 4, &checksum, sizeof checksum);
-  const Read read = read_torn_group_with(fake, 0);
-  REQUIRE_OK(read.status);
-  CHECK(read.numbers() == Numbers{1});
+  // Correct magic, epoch, numbers, place and checksum. The user does not know the secret. One wrong
+  // bit in it is enough, and a proof of zeros is wrong too.
+  for (const int guess : {0, 1, 2}) {
+    Bytes fake = raw_group({10, 3 * kBlock}, {1, 3, 91, 1, 90, 1}, bytes_of("fake"));
+    wal::Identity guessed = sample_identity();
+    guessed.secret = guess == 0 ? wal::Id16{} : guessed.secret;
+    guessed.secret[15] ^= guess == 1 ? 0x80 : 0;
+    repair_group({10, 3 * kBlock}, fake, guessed);
+    if (guess == 2) {
+      std::fill_n(fake.begin() + 56, 8, uint8_t{0});
+      const uint32_t checksum = crc32c(ByteSpan(fake).subspan(8));
+      std::memcpy(fake.data() + 4, &checksum, sizeof checksum);
+    }
+    const Read read = read_torn_group_with(fake, 0);
+    REQUIRE_OK(read.status);
+    CHECK(read.numbers() == Numbers{1});
+  }
+  // The same bytes with the right secret are a group, so the test can fail.
+  const Bytes real = raw_group({10, 3 * kBlock}, {1, 3, 91, 1, 90, 1}, bytes_of("fake"));
+  CHECK(read_torn_group_with(real, 0).refused("group 91 in 00000010.wal at byte 12288"));
 }
 
 TEST_CASE("a group that was copied to another block is not valid") {

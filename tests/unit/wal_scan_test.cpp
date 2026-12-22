@@ -68,11 +68,11 @@ std::vector<uint64_t> simple_scan(const Bytes& file, uint64_t from) {
   for (uint64_t at = from; at + 64 <= file.size(); at += kBlock) {
     const ByteSpan rest = ByteSpan(file).subspan(at);
     uint32_t length = 0;
-    uint32_t stored = 0;
     std::memcpy(&length, rest.data() + 8, sizeof length);
-    std::memcpy(&stored, rest.data() + 4, sizeof stored);
     if (as_text(rest.first(4)) != "vwlg" || length > rest.size() - 64) continue;
-    if (raw_checksum({kScanned, at}, rest.subspan(8, 56 + length)) == stored) found.push_back(at);
+    Bytes repaired(rest.begin(), rest.begin() + 64 + length);
+    repair_group({kScanned, at}, repaired);
+    if (std::ranges::equal(repaired, rest.first(64 + length))) found.push_back(at);
   }
   return found;
 }
@@ -154,18 +154,17 @@ TEST_CASE("the search finds a group only in the file that it was written for") {
 }
 
 TEST_CASE("a log full of blocks that claim to be huge groups is read a fixed number of times") {
-  // Every block says: I am a group with 8 MiB. Testing each claim by itself would read 16 GiB.
+  // Every block says: I am a group with 8 MiB, with a correct proof. Only somebody who knows the
+  // secret can write this. Testing each claim by itself would read 16 GiB.
   Image image(10, 3, 1);
   image.group(1, 0);
   Bytes bytes = image.bytes();
   const uint64_t blocks = 4096;
-  Bytes claim = raw_group({10, 2 * kBlock}, {1, 3, 9, 9, 8, 1}, {});
-  const uint32_t length = 8U << 20;
-  std::memcpy(claim.data() + 8, &length, sizeof length);
   const uint64_t start = bytes.size();
   bytes.resize(start + blocks * kBlock);
   for (uint64_t i = 0; i < blocks; ++i) {
-    std::ranges::copy(claim, bytes.begin() + static_cast<std::ptrdiff_t>(start + i * kBlock));
+    const uint64_t at = start + i * kBlock;
+    std::ranges::copy(raw_claim({10, at}, 8U << 20), bytes.begin() + static_cast<std::ptrdiff_t>(at));
   }
   Disk disk;
   disk.put("00000010.wal", bytes);
@@ -177,12 +176,10 @@ TEST_CASE("a log full of blocks that claim to be huge groups is read a fixed num
 }
 
 TEST_CASE("a stored length is never used before it was compared with the limit and the file") {
-  for (const uint64_t length : {uint64_t{UINT32_MAX}, wal::kMaxPayload + 1, wal::kMaxPayload, uint64_t{8192}}) {
+  for (const uint32_t length : {UINT32_MAX, static_cast<uint32_t>(wal::kMaxPayload) + 1, static_cast<uint32_t>(wal::kMaxPayload), 8192U}) {
     CAPTURE(length);
-    Bytes claim = raw_group({10, 2 * kBlock}, {1, 3, 2, 9, 1, 1}, {});
-    std::memcpy(claim.data() + 8, &length, 4);
     Disk disk;
-    disk.put(Image(10, 3, 1).group(1, 0).add(claim));
+    disk.put(Image(10, 3, 1).group(1, 0).add(raw_claim({10, 2 * kBlock}, length)));
     WatchedFs fs(disk.fs);
     const Read read = read_folder(fs, 10, 1, 0);
     REQUIRE_OK(read.status);

@@ -1,10 +1,11 @@
-// How the scan stays linear. A block that looks like a group can claim 65 MiB, and every block of
-// a file can look like that. Reading each claimed group to test its checksum would read 256 MiB
-// of log 16,000 times.
+// How the scan stays linear. The proof of a group rejects everything that was not written for its
+// place by somebody with the secret. But a file can come from somebody who knows the secret. There,
+// every block can hold a correct proof and claim 65 MiB. Reading each claimed group to test its
+// checksum would read 256 MiB of log 16,000 times.
 //
 // CRC32C is a linear function of the bytes. Let P(x) be the register after the bytes from the
-// start of the scan to x, starting from 0. For the bytes a..b and a start value s (the secret and
-// the place of the group) the register is
+// start of the scan to x, starting from 0. For the bytes a..b and the start value s of CRC32C, which
+// is all ones, the register is
 //     P(b) xor skip_zeros(P(a) xor s, b - a).
 // One pass computes P at every position that matters, so each candidate costs one small
 // calculation and no second read.
@@ -23,6 +24,7 @@ namespace {
 constexpr uint64_t kPiece = uint64_t{1} << 20;  // read at once; a multiple of the block size
 constexpr uint32_t kPolynomial = 0x82F63B78U;   // CRC32C, lowest bit first
 constexpr uint32_t kOne = 0x80000000U;          // the polynomial "1" in this bit order
+constexpr uint32_t kStart = 0xFFFFFFFFU;        // the register of CRC32C before the first byte
 
 // a * b modulo the CRC polynomial.
 uint32_t multiply(uint32_t a, uint32_t b) {
@@ -56,7 +58,7 @@ class Scan {
     piece_at_ = position_;
     const uint64_t end = piece_at_ + piece.size();
     for (uint64_t block = piece_at_; block < end; block += kBlockSize) {
-      const auto parsed = parse_group_header(piece.subspan(block - piece_at_), size_ - block);
+      const auto parsed = parse_group_header(piece.subspan(block - piece_at_), size_ - block, identity_, {number_, block});
       if (!parsed.has_value()) continue;
       VW_TRY(pass(block + kGroupChecksumFrom));
       open_.push({{block, parsed->header}, block + kGroupHeaderSize + parsed->length, parsed->checksum, ~run_});
@@ -74,9 +76,8 @@ class Scan {
       const Candidate c = open_.top();
       open_.pop();
       add_bytes(c.end);
-      const uint32_t start = ~checksum_start(identity_, {number_, c.group.at});
       const uint64_t length = c.end - (c.group.at + kGroupChecksumFrom);
-      if (~(~run_ ^ skip_zeros(c.before ^ start, length)) == c.checksum) VW_TRY(found_(c.group));
+      if (~(~run_ ^ skip_zeros(c.before ^ kStart, length)) == c.checksum) VW_TRY(found_(c.group));
     }
     add_bytes(position);
     return {};
@@ -91,7 +92,7 @@ class Scan {
   ByteSpan piece_;
   uint64_t piece_at_ = 0;
   uint64_t position_;           // the running checksum covers everything before it
-  uint32_t run_ = 0xFFFFFFFFU;  // crc32c() inverts at both ends, so ~run_ is P(position_)
+  uint32_t run_ = ~0U;          // crc32c() inverts at both ends, so ~run_ is P(position_)
   const uint64_t size_;
   uint64_t used_end_;
   // Candidates whose end the scan has not reached: at most one for each block of the largest group.
