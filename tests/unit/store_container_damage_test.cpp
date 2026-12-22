@@ -118,6 +118,23 @@ TEST_CASE("damaged bytes never reach the caller's memory") {
   CHECK(mine == Bytes(data.size(), 0));
 }
 
+TEST_CASE("read_into leaves zeros after every error, also for a missing section or a wrong size") {
+  OneFile file(container_bytes({{"a", pattern(3)}}));
+  const auto reader = must(file.open());
+  Bytes mine(3, 0xAA);
+  CHECK_CODE(reader.read_into("b", mine), Code::kDamaged);
+  CHECK(mine == Bytes(3, 0));
+  for (const size_t size : {2U, 4U}) {
+    Bytes wrong(size, 0xAA);
+    CHECK_CODE(reader.read_into("a", wrong), Code::kInvalidArgument);
+    CHECK(wrong == Bytes(size, 0));
+  }
+  file.fs().set_unreadable(file.path(), true);
+  mine.assign(3, 0xAA);
+  CHECK_CODE(reader.read_into("a", mine), Code::kIoError);
+  CHECK(mine == Bytes(3, 0));
+}
+
 TEST_CASE("a file cut at any length is refused") {
   const Bytes good = container_bytes(kSmall);
   for (size_t length = 0; length < good.size(); ++length) {

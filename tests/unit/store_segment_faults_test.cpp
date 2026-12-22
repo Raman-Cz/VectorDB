@@ -1,29 +1,12 @@
 // Segments on a disk that fails or loses power, readers in many threads, and the memory that a
 // hostile file can ask for.
 #include <atomic>
-#include <cstdlib>
 #include <limits>
 #include <map>
-#include <new>
 #include <thread>
 
+#include "store_test_memory.h"
 #include "store_test_segments.h"
-
-namespace {
-std::atomic<uint64_t> g_largest{0};  // the largest piece of memory that was asked for
-}
-
-// The whole test program uses these. They only add the measurement.
-void* operator new(size_t size) {
-  uint64_t seen = g_largest.load(std::memory_order_relaxed);
-  while (size > seen && !g_largest.compare_exchange_weak(seen, size, std::memory_order_relaxed)) {
-  }
-  void* memory = std::malloc(size == 0 ? 1 : size);
-  if (memory == nullptr) throw std::bad_alloc();
-  return memory;
-}
-void operator delete(void* memory) noexcept { std::free(memory); }
-void operator delete(void* memory, size_t) noexcept { std::free(memory); }
 
 using namespace vw;
 using namespace vw::store;
@@ -214,9 +197,9 @@ TEST_CASE("a hostile file cannot ask for more memory than its size") {
   for (size_t i = 0; i < files.size(); ++i) {
     CAPTURE(i);
     OneFile disk(files[i]);
-    g_largest = 0;
+    forget_largest_request();
     const auto reader = open_sample(disk.fs());
-    const uint64_t largest = g_largest;
+    const uint64_t largest = largest_request();
     CHECK(reader.ok() == (i == 0));
     CHECK(largest > 0);
     CHECK(largest <= files[i].size());

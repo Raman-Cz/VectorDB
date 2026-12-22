@@ -55,4 +55,28 @@ inline Bytes raw_file(const Raw& raw, const FileIdentity& identity = sample_iden
   return out.take();
 }
 
+// A whole file as fixed bytes: pairs of a position and bytes in hexadecimal. The rest is zero.
+struct FixedBytes {
+  uint64_t size;
+  std::vector<std::pair<uint64_t, std::string>> parts;
+};
+
+inline Bytes unpack(const FixedBytes& fixed) {
+  Bytes out(fixed.size, 0);
+  for (const auto& [at, hex] : fixed.parts) {
+    REQUIRE(at + hex.size() / 2 <= out.size());
+    for (size_t i = 0; i < hex.size(); i += 2) {
+      out[at + i / 2] = static_cast<uint8_t>(std::stoul(hex.substr(i, 2), nullptr, 16));
+    }
+  }
+  return out;
+}
+
+// The position of the first different byte, so that a failed test says where the form changed.
+inline uint64_t first_difference(const Bytes& a, const Bytes& b) {
+  uint64_t at = 0;
+  while (at < std::min(a.size(), b.size()) && a[at] == b[at]) ++at;
+  return at;
+}
+
 }  // namespace vw::test

@@ -90,6 +90,16 @@ TEST_CASE("texts and vectors larger than several chunks keep their bytes") {
   round_trip(c);
 }
 
+TEST_CASE("numbers of a section above 4 MiB keep their places") {  // written by the reviewer
+  SegmentContent c;
+  c.ids = {"a", "b"};
+  c.metadata.resize(2);
+  c.vectors[1] = {1'100'000, {}, {}};
+  for (uint32_t i = 0; i < 2'200'000; ++i) c.vectors[1].data.push_back(static_cast<float>(i));
+  OneFile disk(segment_bytes(c));
+  check_same_content(*must(open_sample(disk.fs())), c);
+}
+
 TEST_CASE("unusual floats keep their bits") {
   SegmentContent c = rows_with_ids({"a"});
   using Limits = std::numeric_limits<float>;
