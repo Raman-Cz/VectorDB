@@ -89,7 +89,7 @@ File name: `<number>.wal`. Integers are little-endian.
 | Field | Bytes | Meaning |
 |---|---|---|
 | magic | 4 | marks a group |
-| crc | 4 | CRC32C of the database's 16 secret bytes, then everything after this field, without padding |
+| crc | 4 | CRC32C of the database's 16 secret bytes, the file number (8), the position of the group in the file (8), then everything after this field, without padding |
 | length | 4 | payload bytes, at most 64 MiB plus the request headers |
 | count | 4 | requests in the group. 0 means a seal |
 | epoch | 8 | goes up at each open |
@@ -102,6 +102,7 @@ File name: `<number>.wal`. Integers are little-endian.
 
 - A group never shares a block with an earlier group. A torn write then cannot damage confirmed data, if the drive leaves other 4096-byte blocks alone.
 - The secret bytes are in the manifest. No client ever sees them. Without them, stored data could look like a group.
+- The file number and the position are part of the checksum but are not stored. A copy of a group in any other place is then never valid, for example inside a row that holds a copy of a log file.
 - **Seal:** after 200 ms without writes, and at close: sync the log, write one empty group with the new `durable_group`, sync again.
 
 **Rotation** (start of a new file)
