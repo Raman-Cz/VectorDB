@@ -3,6 +3,7 @@
 #pragma once
 
 #include <bit>
+#include <cassert>
 #include <cstdint>
 #include <vector>
 
@@ -14,12 +15,23 @@ class Bitmap {
   explicit Bitmap(uint32_t size, bool value = false);
 
   uint32_t size() const { return size_; }
-  bool test(uint32_t i) const { return ((words_[i / 64] >> (i % 64)) & 1U) != 0; }
-  void set(uint32_t i) { words_[i / 64] |= uint64_t{1} << (i % 64); }
-  void clear(uint32_t i) { words_[i / 64] &= ~(uint64_t{1} << (i % 64)); }
+  // For these three, i must be below size(). They run in the innermost loops, so only debug builds
+  // check it. A function that takes a bitmap from its caller checks size() once at its start.
+  bool test(uint32_t i) const {
+    assert(i < size_);
+    return ((words_[i / 64] >> (i % 64)) & 1U) != 0;
+  }
+  void set(uint32_t i) {
+    assert(i < size_);
+    words_[i / 64] |= uint64_t{1} << (i % 64);
+  }
+  void clear(uint32_t i) {
+    assert(i < size_);
+    words_[i / 64] &= ~(uint64_t{1} << (i % 64));
+  }
   uint32_t count() const;
 
-  // Both sides must have the same size.
+  // Both sides must have the same size. Another size stops the process, in every build.
   Bitmap& operator&=(const Bitmap& other);
   Bitmap& operator|=(const Bitmap& other);
   void flip();

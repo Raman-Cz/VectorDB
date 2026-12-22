@@ -1,4 +1,9 @@
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <atomic>
+#include <csignal>
+#include <cstdlib>
 #include <numeric>
 #include <random>
 #include <set>
@@ -39,6 +44,36 @@ TEST_CASE("a bitmap agrees with a plain set") {
     a.for_each([&](uint32_t i) { seen.push_back(i); });
     CHECK(seen == std::vector<uint32_t>(in_a.begin(), in_a.end()));
     CHECK(Bitmap(size, true).count() == size);
+  }
+}
+
+TEST_CASE("bitmaps of different sizes stop the process instead of leaving their memory") {
+  // Each case runs in a child process, because the right answer is that the process ends.
+  const auto signal_of = [](uint32_t left, uint32_t right, bool use_and) {
+    const pid_t child = ::fork();
+    REQUIRE(child >= 0);
+    if (child == 0) {
+      std::signal(SIGABRT, SIG_DFL);
+      if (std::freopen("/dev/null", "w", stderr) == nullptr) ::_exit(2);
+      Bitmap a(left, true);
+      const Bitmap b(right, true);
+      if (use_and) {
+        a &= b;
+      } else {
+        a |= b;
+      }
+      ::_exit(0);
+    }
+    int state = 0;
+    REQUIRE(::waitpid(child, &state, 0) == child);
+    return WIFSIGNALED(state) ? WTERMSIG(state) : 0;
+  };
+  for (const bool use_and : {true, false}) {
+    CAPTURE(use_and);
+    CHECK(signal_of(1000, 1000, use_and) == 0);
+    CHECK(signal_of(1000, 10, use_and) == SIGABRT);
+    CHECK(signal_of(10, 1000, use_and) == SIGABRT);
+    CHECK(signal_of(65, 66, use_and) == SIGABRT);  // the same number of words
   }
 }
 
