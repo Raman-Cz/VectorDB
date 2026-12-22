@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "base/check.h"
 #include "base/plant.h"
 #include "filter/check.h"
 #include "filter/compare.h"
@@ -85,6 +86,7 @@ FieldIndex FieldIndex::build(FieldType type, const std::vector<std::optional<Val
   const bool ignore_null = VW_PLANT("filter.index_ignores_null");
   for (uint32_t row = 0; row < index.row_count_; ++row) {
     if (!values[row]) continue;
+    VW_CHECK(accepts(type, *values[row]));
     const auto& data = values[row]->data;
     if (std::holds_alternative<std::nullptr_t>(data)) {
       if (!ignore_null) index.null_.set(row);
@@ -231,6 +233,7 @@ void FieldIndex::add_matches(Op op, const Value& wanted, Bitmap& out) const {
 }
 
 Bitmap FieldIndex::find(const Filter& filter) const {
+  VW_CHECK(filter.children.empty());  // only a rule for a field
   if (filter.op == Op::kExists) return present_;
   Bitmap out(row_count_);
   if (filter.op == Op::kContains) return out;  // a declared field never holds a list

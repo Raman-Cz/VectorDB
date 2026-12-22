@@ -1,8 +1,11 @@
 // Reads single values out of stored metadata without copying them.
 // Promise: never reads outside the bytes. Only read_object checks that the bytes are a correct
 // stored object; the functions here rely on that check.
-// Layout: DESIGN.md section 6. An object is a row of entries (key, value) in key order. A value is
-// one tag byte, then its content. Strings, lists and objects start with their length in bytes.
+// Design: docs/API.md section 6 (rules), docs/CODE_RULES.md rule 8 (bytes).
+//
+// Layout: an object is its entries (key, value) in key order. A key is its length in bytes (32 bits)
+// and its text. A value is one tag byte, then its content. Null, true and false have no content.
+// Numbers take 8 bytes. Strings, lists and objects start with their length in bytes (32 bits).
 #pragma once
 
 #include <optional>

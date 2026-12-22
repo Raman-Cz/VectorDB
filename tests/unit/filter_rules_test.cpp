@@ -33,7 +33,7 @@ bool holds(const Filter& filter, const Object& object) {
   const bool expected = matches(filter, object);
   CHECK(matches_stored(filter, bytes) == expected);
   const auto read = [&](uint32_t) { return ByteSpan(bytes); };
-  CHECK(find_rows(filter, 1, {}, read).test(0) == expected);
+  CHECK(test::must(find_rows(filter, 1, {}, read)).test(0) == expected);
   for (FieldType type : {FieldType::kString, FieldType::kInt, FieldType::kFloat, FieldType::kBool}) {
     std::map<std::string, FieldIndex> indexes;
     for (const std::string& field : fields_of(filter)) {
@@ -43,7 +43,7 @@ bool holds(const Filter& filter, const Object& object) {
     }
     std::map<std::string, const FieldIndex*> pointers;
     for (const auto& [field, index] : indexes) pointers[field] = &index;
-    CHECK_MESSAGE(find_rows(filter, 1, pointers, read).test(0) == expected, field_type_name(type));
+    CHECK_MESSAGE(test::must(find_rows(filter, 1, pointers, read)).test(0) == expected, field_type_name(type));
   }
   return expected;
 }

@@ -143,7 +143,8 @@ TEST_CASE("every way to run a random filter gives the answer of matches") {
         for (const auto& [name, index] : table.indexes) {
           if ((choice >> number++ & 1) != 0) indexes[name] = &index;
         }
-        const Bitmap found = find_rows(filter, rows, indexes, [&](uint32_t row) { return ByteSpan(table.stored[row]); });
+        const auto read = [&](uint32_t row) { return ByteSpan(table.stored[row]); };
+        const Bitmap found = test::must(find_rows(filter, rows, indexes, read));
         REQUIRE_MESSAGE(found == expected, "choice of indexed fields: ", choice);
       }
     }
@@ -162,18 +163,43 @@ TEST_CASE("find_rows does not read stored metadata when an index answers alone")
   };
   const Filter not_one = {Op::kNe, "year", {{1}}, {}};
   const Filter two = {Op::kEq, "year", {{2}}, {}};
-  CHECK(find_rows(not_one, 4, {{"year", &index}}, read).count() == 3);
-  CHECK(find_rows({Op::kNot, "", {}, {two}}, 4, {{"year", &index}}, read).count() == 3);
+  CHECK(test::must(find_rows(not_one, 4, {{"year", &index}}, read)).count() == 3);
+  CHECK(test::must(find_rows({Op::kNot, "", {}, {two}}, 4, {{"year", &index}}, read)).count() == 3);
   CHECK(reads == 0);
   // An `and` reads only the rows that the index left over, in whatever order the parts stand.
   const Filter unindexed = {Op::kNe, "other", {{1}}, {}};
-  CHECK(find_rows({Op::kAnd, "", {}, {unindexed, two}}, 4, {{"year", &index}}, read).count() == 1);
+  CHECK(test::must(find_rows({Op::kAnd, "", {}, {unindexed, two}}, 4, {{"year", &index}}, read)).count() == 1);
   CHECK(reads == 1);
 }
 
 TEST_CASE("find_rows works for a table without rows") {
   const FieldIndex index = FieldIndex::build(FieldType::kInt, {});
   const auto read = [](uint32_t) { return ByteSpan(); };
-  CHECK(find_rows({Op::kNe, "a", {{1}}, {}}, 0, {{"a", &index}}, read).count() == 0);
-  CHECK(find_rows({Op::kNe, "b", {{1}}, {}}, 0, {{"a", &index}}, read).count() == 0);
+  CHECK(test::must(find_rows({Op::kNe, "a", {{1}}, {}}, 0, {{"a", &index}}, read)).count() == 0);
+  CHECK(test::must(find_rows({Op::kNe, "b", {{1}}, {}}, 0, {{"a", &index}}, read)).count() == 0);
+}
+
+TEST_CASE("find_rows refuses an index that was made for another number of rows") {
+  const auto values_for = [](uint32_t rows) { return std::vector<std::optional<Value>>(rows, Value{1}); };
+  const Filter rule = {Op::kEq, "a", {{1}}, {}};
+  const auto read = [](uint32_t) { return ByteSpan(); };
+  for (uint32_t rows : {1U, 64U, 65U, 128U}) {  // one row more can need one more word of the bitmap
+    for (uint32_t index_rows : {rows - 1, rows, rows + 1}) {
+      const FieldIndex built = FieldIndex::build(FieldType::kInt, values_for(index_rows));
+      ByteWriter out;
+      built.write(out);
+      const FieldIndex from_bytes = test::must(FieldIndex::read(out.span(), FieldType::kInt, index_rows));
+      for (const FieldIndex* index : {&built, &from_bytes}) {
+        CHECK(index->row_count() == index_rows);
+        const Result<Bitmap> found = find_rows(rule, rows, {{"a", index}}, read);
+        CHECK(found.ok() == (index_rows == rows));
+        if (found.ok()) CHECK(found->count() == rows);
+        if (!found.ok()) CHECK(found.status().code() == Code::kInvalidArgument);
+      }
+      // Also refused when the filter does not use this index.
+      const Result<Bitmap> other = find_rows({Op::kNe, "b", {{1}}, {}}, rows, {{"a", &built}}, read);
+      CHECK(other.ok() == (index_rows == rows));
+    }
+  }
+  CHECK_CODE(find_rows(rule, 1, {{"a", nullptr}}, read).status(), Code::kInvalidArgument);
 }

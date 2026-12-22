@@ -1,3 +1,5 @@
+#include "base/check.h"
+#include "base/plant.h"
 #include "filter/filter.h"
 
 namespace vw::filter {
@@ -22,7 +24,9 @@ class RowFinder {
     switch (filter.op) {
       case Op::kAnd: return find_all(filter, candidates);
       case Op::kOr: return find_any(filter, candidates);
-      case Op::kNot: return without(candidates, find(filter.children.front(), candidates));
+      case Op::kNot:
+        VW_CHECK(filter.children.size() == 1);
+        return without(candidates, find(filter.children.front(), candidates));
       default: break;
     }
     Bitmap rows = indexes_.at(filter.field)->find(filter);
@@ -79,8 +83,14 @@ class RowFinder {
 
 }  // namespace
 
-Bitmap find_rows(const Filter& filter, uint32_t row_count, const std::map<std::string, const FieldIndex*>& indexes,
-                 const std::function<ByteSpan(uint32_t)>& stored_metadata) {
+Result<Bitmap> find_rows(const Filter& filter, uint32_t row_count,
+                         const std::map<std::string, const FieldIndex*>& indexes,
+                         const std::function<ByteSpan(uint32_t)>& stored_metadata) {
+  for (const auto& [field, index] : indexes) {
+    if (index == nullptr) return invalid("filter: the index of '" + field + "' is missing");
+    if (index->row_count() == row_count || VW_PLANT("filter.index_size_not_checked")) continue;
+    return invalid("filter: the index of '" + field + "' has another number of rows");
+  }
   return RowFinder(indexes, stored_metadata).find(filter, Bitmap(row_count, true));
 }
 

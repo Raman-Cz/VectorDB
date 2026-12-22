@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <set>
 
+#include "base/check.h"
 #include "base/plant.h"
 #include "filter/check.h"
 #include "filter/stored_value.h"
@@ -92,6 +93,7 @@ bool has_item(const StoredValue& value, const Value& wanted) {
 // the field. AnyValue is Value or StoredValue.
 template <class AnyValue>
 bool rule_holds(const Filter& rule, const AnyValue* value) {
+  VW_CHECK(rule.op == Op::kExists || !rule.values.empty());
   if (value == nullptr) return rule.op == Op::kNe && !VW_PLANT("filter.ne_missing");
   const auto equals = [&](const Value& wanted) { return equal(*value, wanted); };
   switch (rule.op) {
@@ -119,7 +121,7 @@ bool evaluate(const Filter& filter, const Check& check) {
   switch (filter.op) {
     case Op::kAnd: return std::all_of(filter.children.begin(), filter.children.end(), holds);
     case Op::kOr: return std::any_of(filter.children.begin(), filter.children.end(), holds);
-    case Op::kNot: return !holds(filter.children.front());
+    case Op::kNot: VW_CHECK(filter.children.size() == 1); return !holds(filter.children.front());
     default: return check(filter);
   }
 }

@@ -62,7 +62,7 @@ Status check_filter(const Filter& filter);
 std::vector<std::string> fields_of(const Filter& filter);
 
 // The plain check. It is the definition that every faster path is compared with.
-// Here and below, the filter must have passed check_filter.
+// Here and below, the filter must have passed check_filter. Another filter stops the process.
 bool matches(const Filter& filter, const Object& metadata);
 // The same answer straight from stored bytes, without building the whole object.
 // `metadata` must have passed read_object once.
@@ -76,7 +76,8 @@ bool accepts(FieldType type, const Value& value);
 // Finds the rows of a sealed segment for one declared field.
 class FieldIndex {
  public:
-  // values[row] is empty if the row lacks the field. Each value must pass accepts().
+  // values[row] is empty if the row lacks the field. Each value must pass accepts(); another value
+  // stops the process. So check values that come from a user or a file before this call.
   static FieldIndex build(FieldType type, const std::vector<std::optional<Value>>& values);
   void write(ByteWriter& out) const;
   static Result<FieldIndex> read(ByteSpan bytes, FieldType type, uint32_t row_count);
@@ -85,6 +86,7 @@ class FieldIndex {
   Bitmap find(const Filter& filter) const;
   uint64_t memory_bytes() const;
   FieldType type() const { return type_; }
+  uint32_t row_count() const { return row_count_; }
 
  private:
   FieldType type_ = FieldType::kString;
@@ -113,7 +115,9 @@ class FieldIndex {
 
 // Rows of a segment that pass the filter. Declared fields use `indexes`; for the rest,
 // `stored_metadata(row)` gives the stored object. Both ways may be mixed in one filter.
-Bitmap find_rows(const Filter& filter, uint32_t row_count, const std::map<std::string, const FieldIndex*>& indexes,
-                 const std::function<ByteSpan(uint32_t)>& stored_metadata);
+// kInvalidArgument: an index is null or was made for another number of rows.
+Result<Bitmap> find_rows(const Filter& filter, uint32_t row_count,
+                         const std::map<std::string, const FieldIndex*>& indexes,
+                         const std::function<ByteSpan(uint32_t)>& stored_metadata);
 
 }  // namespace vw::filter
