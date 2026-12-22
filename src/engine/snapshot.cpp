@@ -1,0 +1,126 @@
+#include "engine/snapshot.h"
+
+#include <algorithm>
+
+#include "base/plant.h"
+#include "engine/matching.h"
+
+namespace vw {
+
+Result<const CollectionView*> Snapshot::collection(const std::string& name) const {
+  const auto entry = collections.find(name);
+  if (entry == collections.end()) return Status(Code::kNotFound, "there is no collection " + name);
+  return entry->second.get();
+}
+
+std::optional<RowPlace> find_row(const CollectionView& view, std::string_view id, uint64_t seq) {
+  for (uint32_t i = 0; i < view.sources.size(); ++i) {
+    if (const std::optional<uint32_t> row = view.sources[i]->find(id, seq)) return RowPlace{i, *row};
+  }
+  return std::nullopt;
+}
+
+Result<Row> read_row(const CollectionView& view, RowPlace place, Include include) {
+  const RowSource& source = *view.sources[place.source];
+  Row out;
+  out.id = source.id(place.row);
+  if (include.vectors) {
+    for (const store::VectorField& field : view.schema->vectors) {
+      const std::span<const float> vector = source.vector(field.id, place.row);
+      if (!vector.empty()) out.vectors.emplace(field.name, std::vector<float>(vector.begin(), vector.end()));
+    }
+  }
+  if (include.texts) {
+    for (const store::TextField& field : view.schema->texts) {
+      VW_ASSIGN(auto text, source.text(field.id, place.row));
+      if (text) out.texts.emplace(field.name, *std::move(text));
+    }
+  }
+  if (include.metadata) {
+    VW_ASSIGN(out.metadata, filter::read_object(source.metadata(place.row)));
+  }
+  return out;
+}
+
+Result<GetResult> get_rows(const Snapshot& snapshot, const std::string& collection,
+                           const std::vector<std::string>& ids, Include include) {
+  VW_ASSIGN(const CollectionView* view, snapshot.collection(collection));
+  if (ids.size() > kMaxRowsPerRequest) return Status(Code::kTooLarge, "one request can ask for at most 10,000 ids");
+  GetResult result;
+  result.seq = snapshot.seq;
+  for (const std::string& id : ids) {
+    const std::optional<RowPlace> place = find_row(*view, id, snapshot.seq);
+    if (!place) {
+      result.missing.push_back(id);
+      continue;
+    }
+    VW_ASSIGN(Row row, read_row(*view, *place, include));
+    result.rows.push_back(std::move(row));
+  }
+  return result;
+}
+
+Result<ListResult> list_rows(const Snapshot& snapshot, const std::string& collection, const ListRequest& request) {
+  VW_ASSIGN(const CollectionView* view, snapshot.collection(collection));
+  if (request.limit == 0 || request.limit > kMaxRowsPerRequest) return invalid("limit must be 1 to 10,000");
+  uint32_t missing_vector = 0;
+  if (!request.missing_vector.empty()) {
+    VW_ASSIGN(const store::VectorField* field, vector_field_named(*view->schema, request.missing_vector));
+    missing_vector = field->id;
+  }
+  VW_ASSIGN(Matching rows, match_rows(*view, snapshot.seq, request.filter, {}));
+
+  ListResult result;
+  result.seq = snapshot.seq;
+  // The first ids of this page and one more, which says if there is a next page. The largest id is
+  // in front.
+  using Entry = std::pair<std::string_view, RowPlace>;
+  const auto by_id = [](const Entry& a, const Entry& b) { return a.first < b.first; };
+  std::vector<Entry> page;
+  for (uint32_t i = 0; i < view->sources.size(); ++i) {
+    const RowSource& source = *view->sources[i];
+    Bitmap& matching = rows.sources[i].matching;
+    if (missing_vector != 0) {
+      Bitmap without = source.with_vector(missing_vector, rows.sources[i].rows);
+      without.flip();
+      matching &= without;
+    }
+    result.total += matching.count();
+    matching.for_each([&](uint32_t row) {
+      const std::string_view id = source.id(row);
+      if (id <= request.after) return;
+      if (page.size() > request.limit) {
+        if (id >= page.front().first) return;
+        std::pop_heap(page.begin(), page.end(), by_id);
+        page.pop_back();
+      }
+      page.emplace_back(id, RowPlace{i, row});
+      std::push_heap(page.begin(), page.end(), by_id);
+    });
+  }
+  std::sort_heap(page.begin(), page.end(), by_id);
+  const bool has_next = page.size() > request.limit;
+  if (has_next) page.pop_back();
+  for (const auto& [id, place] : page) {
+    VW_ASSIGN(Row row, read_row(*view, place, request.include));
+    result.rows.push_back(std::move(row));
+  }
+  if (has_next) result.next = result.rows.back().id;
+  return result;
+}
+
+Result<std::vector<RowPlace>> rows_that_match(const CollectionView& view, uint64_t seq, const filter::Filter& filter) {
+  VW_TRY(filter::check_filter(filter));
+  for (const std::string& field : filter::fields_of(filter)) {
+    if (field_named(view.schema->fields, field) != nullptr || VW_PLANT("engine.delete_by_undeclared_field")) continue;
+    return invalid("a delete by filter can use declared fields only, and " + field + " is not declared");
+  }
+  VW_ASSIGN(const Matching rows, match_rows(view, seq, filter, {}));
+  std::vector<RowPlace> places;
+  for (uint32_t i = 0; i < rows.sources.size(); ++i) {
+    rows.sources[i].matching.for_each([&](uint32_t row) { places.push_back({i, row}); });
+  }
+  return places;
+}
+
+}  // namespace vw
