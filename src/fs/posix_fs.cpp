@@ -3,7 +3,6 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
-#include <dirent.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -19,7 +18,9 @@
 #include <stdlib.h>
 #endif
 
+#include "base/plant.h"
 #include "fs/fs.h"
+#include "fs/posix_calls.h"
 
 namespace vw {
 namespace {
@@ -35,6 +36,7 @@ Status os_error(const std::string& what, int error) {
 // A failed sync is never "disk full, try again later": the system may already have dropped the data
 // (delayed allocation reports a full disk here). kIoError makes the engine stop.
 Status sync_error(const std::string& what, int error) {
+  if (VW_PLANT("fs.sync_reports_full_disk")) return os_error("sync " + what, error);
   return {Code::kIoError, "sync " + what + ": " + std::strerror(error)};
 }
 
@@ -50,44 +52,51 @@ auto retry(Call call) {
 
 // There is no fallback to a weaker call. If F_FULLFSYNC fails, a plain fsync could return
 // success after the data was already lost.
-int sync_descriptor(int fd, SyncKind kind) {
+int sync_descriptor(const PosixCalls& calls, int fd, SyncKind kind) {
 #if defined(__APPLE__)
   static_cast<void>(kind);
-  return retry([&] { return ::fcntl(fd, F_FULLFSYNC); });
+  if (VW_PLANT("fs.weaker_sync_call")) return calls.fsync(fd);
+  const bool weaker_after_error = VW_PLANT("fs.weaker_sync_after_error");
+  const int result = retry([&] { return calls.fcntl(fd, F_FULLFSYNC); });
+  return result == -1 && weaker_after_error ? calls.fsync(fd) : result;
 #else
-  if (kind == SyncKind::kData) return retry([&] { return ::fdatasync(fd); });
-  return retry([&] { return ::fsync(fd); });
+  if (kind == SyncKind::kData) return retry([&] { return calls.fdatasync(fd); });
+  return retry([&] { return calls.fsync(fd); });
 #endif
 }
 
 class Descriptor {
  public:
-  explicit Descriptor(int fd) : fd_(fd) {}
-  Descriptor(Descriptor&& other) noexcept : fd_(std::exchange(other.fd_, -1)) {}
+  Descriptor(const PosixCalls& calls, int fd) : calls_(calls), fd_(fd) {}
+  Descriptor(Descriptor&& other) noexcept : calls_(other.calls_), fd_(std::exchange(other.fd_, -1)) {}
   Descriptor& operator=(Descriptor&&) = delete;
   Descriptor(const Descriptor&) = delete;
   Descriptor& operator=(const Descriptor&) = delete;
   ~Descriptor() { reset(); }
   int get() const { return fd_; }
+  // An error of close is not used: only a sync says that data is safe. A second close after an
+  // error could close a file that another thread has just opened.
   void reset() {
-    if (fd_ >= 0) ::close(fd_);
+    if (fd_ >= 0) calls_.close(fd_);
     fd_ = -1;
   }
 
  private:
+  const PosixCalls& calls_;
   int fd_;
 };
 
 class PosixFile final : public File {
  public:
-  PosixFile(Descriptor fd, std::string path) : fd_(std::move(fd)), path_(std::move(path)) {}
+  PosixFile(const PosixCalls& calls, Descriptor fd, std::string path)
+      : calls_(calls), fd_(std::move(fd)), path_(std::move(path)) {}
 
   Result<size_t> read_at(uint64_t offset, std::span<uint8_t> out) override {
     size_t done = 0;
     while (done < out.size()) {
       const auto n = retry([&] {
-        return ::pread(fd_.get(), out.data() + done, std::min(out.size() - done, kMaxPiece),
-                       static_cast<off_t>(offset + done));
+        return calls_.pread(fd_.get(), out.data() + done, std::min(out.size() - done, kMaxPiece),
+                            static_cast<off_t>(offset + done));
       });
       if (n < 0) return os_error("read " + path_, errno);
       if (n == 0) break;
@@ -100,19 +109,21 @@ class PosixFile final : public File {
     size_t done = 0;
     while (done < bytes.size()) {
       const auto n = retry([&] {
-        return ::pwrite(fd_.get(), bytes.data() + done, std::min(bytes.size() - done, kMaxPiece),
-                        static_cast<off_t>(offset + done));
+        return calls_.pwrite(fd_.get(), bytes.data() + done, std::min(bytes.size() - done, kMaxPiece),
+                             static_cast<off_t>(offset + done));
       });
       if (n < 0) return os_error("write " + path_, errno);
       if (n == 0) return {Code::kIoError, "write " + path_ + ": no bytes were accepted"};
       done += static_cast<size_t>(n);
+      if (VW_PLANT("fs.short_write_is_complete")) break;
     }
     return {};
   }
 
   Status sync(SyncKind kind) override {
-    if (sync_descriptor(fd_.get(), kind) == -1) return sync_error(path_, errno);
-    return {};
+    if (sync_descriptor(calls_, fd_.get(), kind) != -1) return {};
+    const Status status = sync_error(path_, errno);
+    return VW_PLANT("fs.sync_error_lost") ? Status() : status;
   }
 
   Result<uint64_t> size() override {
@@ -123,6 +134,7 @@ class PosixFile final : public File {
 
  private:
   static constexpr size_t kMaxPiece = size_t{1} << 30;  // macOS refuses calls above 2 GiB
+  const PosixCalls& calls_;
   Descriptor fd_;
   std::string path_;
 };
@@ -158,21 +170,39 @@ class PosixLock final : public FolderLock {
 
 class PosixFs final : public Fs {
  public:
+  explicit PosixFs(const PosixCalls& calls) : calls_(calls) {}
+
   Result<std::unique_ptr<File>> create(const std::string& path) override {
     return open_file(path, O_RDWR | O_CREAT | O_EXCL, "create ");
   }
+  // The old file is never emptied in place. After a crash in a rename, `path` can be a second name
+  // of the file that it was renamed to, and emptying it would destroy that file.
   Result<std::unique_ptr<File>> create_or_replace(const std::string& path) override {
-    return open_file(path, O_RDWR | O_CREAT | O_TRUNC, "create ");
+    if (VW_PLANT("fs.replace_empties_in_place")) return open_file(path, O_RDWR | O_CREAT | O_TRUNC, "create ");
+    if (calls_.unlink(path.c_str()) != 0 && errno != ENOENT) return os_error("remove " + path, errno);
+    return create(path);
   }
+  // Something else in the place of a file (a pipe, a folder, a link) is kDamaged. kNotFound would be
+  // wrong, because the engine would then start a new database. kIoError would blame the drive.
   Result<std::unique_ptr<File>> open_read(const std::string& path) override {
-    return open_file(path, O_RDONLY, "open ");
+    // Without O_NONBLOCK, the open of a named pipe waits until somebody writes into it. The flag
+    // changes nothing for a normal file.
+    const int wait = VW_PLANT("fs.open_waits_for_a_pipe") ? 0 : O_NONBLOCK;
+    Descriptor fd(calls_, retry([&] { return calls_.open(path.c_str(), O_RDONLY | wait | O_CLOEXEC | O_NOFOLLOW, 0); }));
+    const int error = fd.get() < 0 ? errno : 0;
+    const bool link_or_socket = error == ELOOP || error == EOPNOTSUPP || error == ENXIO;
+    if (error != 0 && !link_or_socket) return os_error("open " + path, error);
+    struct stat info {};
+    if (error == 0 && ::fstat(fd.get(), &info) != 0) return os_error("open " + path, errno);
+    if (error != 0 || !S_ISREG(info.st_mode)) return damaged(path + " is not a normal file");
+    return std::unique_ptr<File>(std::make_unique<PosixFile>(calls_, std::move(fd), path));
   }
   Status rename(const std::string& from, const std::string& to) override {
-    if (::rename(from.c_str(), to.c_str()) != 0) return os_error("rename " + from, errno);
+    if (calls_.rename(from.c_str(), to.c_str()) != 0) return os_error("rename " + from, errno);
     return {};
   }
   Status remove(const std::string& path) override {
-    if (::unlink(path.c_str()) != 0) return os_error("remove " + path, errno);
+    if (calls_.unlink(path.c_str()) != 0) return os_error("remove " + path, errno);
     return {};
   }
 
@@ -181,13 +211,14 @@ class PosixFs final : public Fs {
     if (dir == nullptr) return os_error("list " + folder, errno);
     std::vector<std::string> names;
     while (true) {
-      errno = 0;
-      const dirent* entry = ::readdir(dir.get());
+      errno = 0;  // the end of the folder and an error both give a null pointer
+      const dirent* entry = calls_.readdir(dir.get());
       if (entry == nullptr) break;
       const std::string name = entry->d_name;
       if (name != "." && name != "..") names.push_back(name);
     }
-    if (errno != 0) return os_error("list " + folder, errno);
+    const int error = errno;
+    if (error != 0 && !VW_PLANT("fs.list_error_lost")) return os_error("list " + folder, error);
     std::sort(names.begin(), names.end());
     return names;
   }
@@ -207,9 +238,10 @@ class PosixFs final : public Fs {
   }
 
   Status sync_folder(const std::string& folder) override {
-    const Descriptor fd(retry([&] { return ::open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); }));
+    const Descriptor fd(calls_, retry([&] { return calls_.open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0); }));
     if (fd.get() < 0) return os_error("open folder " + folder, errno);
-    if (sync_descriptor(fd.get(), SyncKind::kFull) == -1) return sync_error("folder " + folder, errno);
+    if (VW_PLANT("fs.folder_sync_left_out")) return {};
+    if (sync_descriptor(calls_, fd.get(), SyncKind::kFull) == -1) return sync_error("folder " + folder, errno);
     return {};
   }
 
@@ -231,7 +263,7 @@ class PosixFs final : public Fs {
         return Status(Code::kLocked, folder + " is already open in this process");
       }
     }
-    Descriptor fd(retry([&] { return ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600); }));
+    Descriptor fd(calls_, retry([&] { return calls_.open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600); }));
     if (fd.get() < 0) return os_error("open " + path, errno);
     struct flock range {};
     range.l_type = F_WRLCK;
@@ -254,12 +286,15 @@ class PosixFs final : public Fs {
   }
 
  private:
-  static Result<std::unique_ptr<File>> open_file(const std::string& path, int flags, const char* what) {
-    Descriptor fd(retry([&] { return ::open(path.c_str(), flags | O_CLOEXEC | O_NOFOLLOW, 0600); }));
+  Result<std::unique_ptr<File>> open_file(const std::string& path, int flags, const char* what) {
+    Descriptor fd(calls_, retry([&] { return calls_.open(path.c_str(), flags | O_CLOEXEC | O_NOFOLLOW, 0600); }));
     if (fd.get() < 0) return os_error(what + path, errno);
-    return std::unique_ptr<File>(std::make_unique<PosixFile>(std::move(fd), path));
+    return std::unique_ptr<File>(std::make_unique<PosixFile>(calls_, std::move(fd), path));
   }
+
+  const PosixCalls& calls_;
 };
+
 
 class RealClock final : public Clock {
  public:
@@ -290,8 +325,29 @@ class RealRandom final : public Random {
 
 }  // namespace
 
+const PosixCalls& real_posix_calls() {
+  static constexpr PosixCalls calls = {
+      .open = [](const char* path, int flags, mode_t mode) { return ::open(path, flags, mode); },
+      .close = ::close,
+      .pread = ::pread,
+      .pwrite = ::pwrite,
+#if defined(__APPLE__)
+      .fcntl = [](int fd, int command) { return ::fcntl(fd, command); },
+#else
+      .fdatasync = ::fdatasync,
+#endif
+      .fsync = ::fsync,
+      .rename = ::rename,
+      .unlink = ::unlink,
+      .readdir = ::readdir,
+  };
+  return calls;
+}
+
+std::unique_ptr<Fs> make_posix_fs(const PosixCalls& calls) { return std::make_unique<PosixFs>(calls); }
+
 Env& real_env() {
-  static PosixFs fs;
+  static PosixFs fs(real_posix_calls());
   static RealClock clock;
   static RealRandom random;
   static Env env{fs, clock, random};

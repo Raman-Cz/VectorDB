@@ -50,22 +50,29 @@ class Fs {
 
   // The file must not exist yet. An existing name is kAlreadyExists.
   virtual Result<std::unique_ptr<File>> create(const std::string& path) = 0;
-  // Only for MANIFEST.tmp: an existing file is emptied.
+  // Only for MANIFEST.tmp: an existing file is removed first, and then a new one is created. The old
+  // file is never emptied in place, because it could be a second name of MANIFEST. After an error or
+  // a crash, the old file can be gone.
   virtual Result<std::unique_ptr<File>> create_or_replace(const std::string& path) = 0;
+  // The file can only be read. A name that is not a normal file (a pipe, a folder, a link) is
+  // kDamaged, and the call never waits for one.
   virtual Result<std::unique_ptr<File>> open_read(const std::string& path) = 0;
-  // Atomic. It replaces `to` if that exists. Not safe from a power cut before sync_folder.
+  // Atomic for everybody who looks at the folder. It replaces `to` if that exists. Not safe from a
+  // power cut before sync_folder: then `to` is the old or the new file, but `from` can be there or
+  // not in both cases. If both names are one file, a rename does nothing and reports success.
   virtual Status rename(const std::string& from, const std::string& to) = 0;
   virtual Status remove(const std::string& path) = 0;
-  // Names of the files in a folder, sorted. A missing folder is kNotFound.
+  // Names of the files and folders in a folder, sorted, with LOCK. A missing folder is kNotFound.
   virtual Result<std::vector<std::string>> list(const std::string& folder) = 0;
   // Creates one folder with mode 0700. An existing folder is fine if it belongs to this user and
-  // nobody else can write to it.
+  // nobody else can write to it. The folder above it must exist.
   virtual Status create_folder(const std::string& folder) = 0;
-  // Makes created, renamed and removed names in this folder safe from a power cut.
+  // Makes created, renamed and removed names in this folder safe from a power cut, and in no other
+  // folder. A failure is kIoError as for File::sync, and it has the same meaning.
   virtual Status sync_folder(const std::string& folder) = 0;
   virtual Result<uint64_t> free_space(const std::string& folder) = 0;
 
-  // Takes <folder>/LOCK and writes `note` into it. If another process holds it, the error is
+  // Takes <folder>/LOCK in an existing folder and writes `note` into it. If another process holds it, the error is
   // kLocked and its message contains that process's note.
   virtual Result<std::unique_ptr<FolderLock>> lock(const std::string& folder, const std::string& note) = 0;
 };

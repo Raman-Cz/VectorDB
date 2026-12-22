@@ -1,6 +1,11 @@
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include <csignal>
+#include <cstring>
 
 #include "fs/fs.h"
 #include "test_util.h"
@@ -38,15 +43,64 @@ TEST_CASE("files are private, and an existing name or a link is refused") {
   CHECK((info.st_mode & 0777) == 0600);
   CHECK_CODE(fs.create(path).status(), Code::kAlreadyExists);
   CHECK_CODE(fs.open_read(join_path(folder.path(), "zz")).status(), Code::kNotFound);
+  // A link is never followed: create refuses it, and create_or_replace removes the link only.
   const std::string link = join_path(folder.path(), "MANIFEST.tmp");
+  REQUIRE_OK(must(fs.create_or_replace(path))->write_at(0, bytes_of("target")));
   REQUIRE(::symlink(path.c_str(), link.c_str()) == 0);
-  CHECK_FALSE(fs.create_or_replace(link).ok());
+  CHECK_CODE(fs.create(link).status(), Code::kAlreadyExists);
+  REQUIRE_OK(must(fs.create_or_replace(link))->write_at(0, bytes_of("new")));
+  CHECK(must(must(fs.open_read(path))->size()) == 6);
+  CHECK(must(must(fs.open_read(link))->size()) == 3);
   const std::string sub = join_path(folder.path(), "sub");
   REQUIRE_OK(fs.create_folder(sub));
   REQUIRE_OK(fs.create_folder(sub));
   REQUIRE(::stat(sub.c_str(), &info) == 0);
   CHECK((info.st_mode & 0777) == 0700);
   CHECK_CODE(fs.create_folder(path), Code::kInvalidArgument);
+}
+
+TEST_CASE("something that is not a normal file is damage, and the call never waits for it") {
+  const test::TempFolder folder;
+  Fs& fs = real_env().fs;
+  const auto path = [&](const char* name) { return join_path(folder.path(), name); };
+  static_cast<void>(must(fs.create(path("file"))));
+  REQUIRE(::mkfifo(path("pipe").c_str(), 0600) == 0);
+  REQUIRE_OK(fs.create_folder(path("folder")));
+  REQUIRE(::symlink(path("file").c_str(), path("link").c_str()) == 0);
+  REQUIRE(::symlink(path("nothing").c_str(), path("dead link").c_str()) == 0);
+  const int socket = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  sockaddr_un address{};
+  address.sun_family = AF_UNIX;
+  REQUIRE(path("socket").size() < sizeof address.sun_path);
+  std::strcpy(address.sun_path, path("socket").c_str());
+  REQUIRE(::bind(socket, reinterpret_cast<const sockaddr*>(&address), sizeof address) == 0);
+  for (const std::string& name : {path("pipe"), path("folder"), path("link"), path("dead link"), path("socket"), std::string("/dev/null")}) {
+    CAPTURE(name);
+    const pid_t child = ::fork();  // a call that waits would stop the whole test program
+    REQUIRE(child >= 0);
+    if (child == 0) {
+      ::signal(SIGALRM, SIG_DFL);
+      ::alarm(5);
+      ::_exit(fs.open_read(name).status().code() == Code::kDamaged ? 0 : 1);
+    }
+    int state = 0;
+    REQUIRE(::waitpid(child, &state, 0) == child);
+    CHECK(WIFEXITED(state));
+    CHECK(WEXITSTATUS(state) == 0);
+  }
+  ::close(socket);
+}
+
+TEST_CASE("a file that was opened to read can not be written") {
+  const test::TempFolder folder;
+  Fs& fs = real_env().fs;
+  const std::string path = join_path(folder.path(), "a");
+  REQUIRE_OK(must(fs.create(path))->write_at(0, bytes_of("old")));
+  auto file = must(fs.open_read(path));
+  CHECK_CODE(file->write_at(0, bytes_of("new")), Code::kIoError);
+  Bytes out(3);
+  REQUIRE_OK(read_exact(*file, 0, out));
+  CHECK(out == bytes_of("old"));
 }
 
 TEST_CASE("a folder that other users can change is refused, and its mode stays as it was") {
