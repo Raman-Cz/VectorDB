@@ -9,14 +9,20 @@ namespace vw {
 
 Status delete_unused(Shared& shared) {
   if (shared.health.read_only()) return shared.health.error();
-  if (shared.unused.empty()) return {};
+  bool tried = false;
   for (std::string& name : shared.unused.take()) {
     if (shared.health.read_only()) return shared.health.error();  // a worker can end the writing
+    if (shared.held->contains(name) && !VW_PLANT("engine.hold_ignored")) {
+      shared.unused.add(std::move(name));
+      continue;
+    }
+    tried = true;
     const Status removed = shared.env.fs.remove(join_path(shared.folder, name));
     if (removed.ok() || removed.code() == Code::kNotFound) continue;
     VW_PROBE("engine.delete_refused");
     if (!VW_PLANT("engine.refused_delete_forgotten")) shared.unused.add(std::move(name));
   }
+  if (!tried) return {};
   // Some file systems give the space back only after this.
   const Status synced = shared.env.fs.sync_folder(shared.folder);
   if (!synced.ok()) shared.health.stop_writing(synced);

@@ -14,6 +14,7 @@
 #include "base/budget.h"
 #include "base/checksum.h"
 #include "base/thread_pool.h"
+#include "engine/file_hold.h"
 #include "engine/types.h"
 #include "fs/fs.h"
 #include "store/container.h"
@@ -46,8 +47,9 @@ class Health {
   std::string reason_;
 };
 
-// Files that no manifest names and nobody reads. A full disk can refuse to delete a file, so a name
-// stays here until its file is gone. That does no harm: the next open deletes such files too.
+// Files that the manifest does not name any more. A full disk can refuse to delete a file, and a
+// FileHold can protect it, so a name stays here until its file is gone. That does no harm: the next
+// open deletes such files too.
 class UnusedFiles {
  public:
   void add(std::string name) {
@@ -94,6 +96,7 @@ struct Shared {
   std::atomic<uint64_t> next_file{1};
   Health health;
   UnusedFiles unused;
+  const std::shared_ptr<HeldNames> held = std::make_shared<HeldNames>();  // a hold can outlive this object
 };
 
 }  // namespace vw

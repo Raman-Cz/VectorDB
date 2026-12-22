@@ -79,6 +79,40 @@ Result<uint64_t> Jobs::flush() {
   return stopping_ ? closed() : last_failure_;
 }
 
+// The committer answers it between two groups. A caller that only took turn_ could wait very long,
+// because a busy committer takes it again at once.
+Result<std::shared_ptr<const FileHold>> Jobs::hold_files() {
+  if (shared_.options.manual) {
+    std::lock_guard turn(turn_);
+    return committer_->hold_files();
+  }
+  std::future<Result<std::shared_ptr<const FileHold>>> answer;
+  {
+    std::lock_guard lock(mutex_);
+    if (stopping_) return closed();
+    answer = hold_calls_.emplace_back().get_future();
+  }
+  wake_committer_.notify_one();
+  return answer.get();
+}
+
+void Jobs::answer_holds() {
+  std::deque<std::promise<Result<std::shared_ptr<const FileHold>>>> calls;
+  bool stopping = false;
+  {
+    std::lock_guard lock(mutex_);
+    calls.swap(hold_calls_);
+    stopping = stopping_;
+  }
+  for (auto& call : calls) {
+    if (stopping) {
+      call.set_value(closed());
+    } else {
+      call.set_value(committer_->hold_files());
+    }
+  }
+}
+
 Status Jobs::flush_in_steps() {
   if (shared_.health.read_only()) return shared_.health.error();
   Stage stage = Stage::kNone;
@@ -101,6 +135,7 @@ void Jobs::refuse_all(std::deque<Waiting*>& taken, const Status& status) {
 void Jobs::take_turn(std::deque<Waiting*>& taken) {
   std::lock_guard turn(turn_);
   if (!shared_.health.read_only()) work(taken);
+  answer_holds();
   if (!shared_.health.read_only()) return;
   // Everybody who still waits gets an answer now. These calls are surely not in the log.
   refuse_all(taken, shared_.health.error());
@@ -142,7 +177,7 @@ bool Jobs::flush_is_asked() const {
 bool Jobs::retry_is_due() const { return shared_.env.clock.steady_ms() >= retry_at_ms_; }
 
 bool Jobs::must_wake(const std::deque<Waiting*>& taken) const {
-  if (stopping_ || !queue_.empty()) return true;
+  if (stopping_ || !queue_.empty() || !hold_calls_.empty()) return true;
   // The flush worker can have ended the writing. Then nothing else is left to do.
   if (shared_.health.read_only()) return !taken.empty();
   if (stage_ == Stage::kBuilt && retry_is_due()) return true;
@@ -169,7 +204,7 @@ void Jobs::run_committer() {
         sizes.push_back(waiting->bytes);
       }
       queue_.clear();
-      if (stopping_) return refuse_all(taken, closed());
+      if (stopping_) break;
     }
     take_turn(taken);
     uint64_t answered = 0;
@@ -181,6 +216,8 @@ void Jobs::run_committer() {
     }
     room_.notify_all();
   }
+  refuse_all(taken, closed());
+  answer_holds();
 }
 
 // --- Flush ---

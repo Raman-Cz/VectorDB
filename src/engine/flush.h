@@ -25,8 +25,8 @@ Result<FlushResult> build_flush(Shared& shared, std::shared_ptr<const SealedSet>
 // Puts the files of a flush that will not be published into Shared::unused.
 void discard(Shared& shared, const FlushResult& flush);
 
-// Deletes the files of Shared::unused and syncs the folder. A file that the disk does not delete
-// stays in the list, and this is not an error. A failed sync ends the writing. Only the thread of
+// Deletes the files of Shared::unused and syncs the folder. A file that is on hold, or that the disk
+// does not delete, stays in the list, and this is not an error. A failed sync ends the writing. Only the thread of
 // the committer calls it.
 Status delete_unused(Shared& shared);
 

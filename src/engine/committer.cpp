@@ -10,9 +10,10 @@
 namespace vw {
 Committer::Committer(Shared& shared, State state, store::Manifest manifest, wal::LogWriter log,
                      std::vector<uint64_t> old_logs)
-    : shared_(shared), state_(std::move(state)), manifest_(std::move(manifest)), log_(std::move(log)),
-      logs_(std::move(old_logs)) {
-  logs_.push_back(log_.number());
+    : shared_(shared), state_(std::move(state)), manifest_(std::move(manifest)), log_(std::move(log)) {
+  // The first publish, which is a part of the open, deletes the old ones. So nobody needs their length.
+  for (const uint64_t number : old_logs) logs_.push_back({number, 0});
+  logs_.push_back({log_.number(), 0});
   view_.durable_seq = view_.flushed_seq = manifest_.flushed_seq;
   view_.purged_seq = manifest_.purge_completed;
 }
@@ -133,6 +134,14 @@ Status Committer::seal_log() {
   return {};
 }
 
+Result<std::shared_ptr<const FileHold>> Committer::hold_files() {
+  // The manifest can hold a mark whose new row is only in the log. So the log belongs to the set.
+  if (!VW_PLANT("engine.hold_without_sync")) VW_TRY(sync_log());
+  std::vector<LogPart> logs = logs_;
+  logs.back().bytes = log_.size();
+  return std::make_shared<const FileHold>(shared_.held, manifest_, std::move(logs), state_.seq());
+}
+
 std::optional<uint64_t> Committer::ms_until_timer() const {
   if (shared_.health.read_only()) return std::nullopt;
   const uint64_t now = shared_.env.clock.steady_ms();
@@ -178,8 +187,9 @@ Status Committer::seal_memtable() {
     return next.status();
   }
   VW_TRY(stop_on(next.status()));
+  logs_.back().bytes = log_.size();
   log_ = std::move(next).value();
-  logs_.push_back(number);
+  logs_.push_back({number, 0});
   groups_since_seal_ = 0;
   first_removal_ms_.reset();
   add_sealed(state_.seal(number, log_.next_group()));
@@ -227,8 +237,8 @@ Status Committer::publish_flush(FlushResult& flush) {
   next.segments = state_.entries(sealed.seq);
   for (const FlushPart& part : flush.parts) next.segments.push_back(State::entry_with_marks(part.segment));
   if (VW_PLANT("engine.old_logs_deleted_first")) {
-    for (const uint64_t number : logs_) {
-      if (number < sealed.next_log) static_cast<void>(shared_.env.fs.remove(join_path(shared_.folder, wal::log_name(number))));
+    for (const LogPart& log : logs_) {
+      if (log.number < sealed.next_log) static_cast<void>(shared_.env.fs.remove(join_path(shared_.folder, wal::log_name(log.number))));
     }
   }
   const Status published = publish_manifest(std::move(next));
@@ -240,10 +250,10 @@ Status Committer::publish_flush(FlushResult& flush) {
   for (std::string& name : state_.install(std::move(flush))) shared_.unused.add(std::move(name));
   view_.flushed_seq = manifest_.flushed_seq;
   publish_view();
-  for (const uint64_t number : logs_) {
-    if (number < manifest_.oldest_log) shared_.unused.add(wal::log_name(number));
+  for (const LogPart& log : logs_) {
+    if (log.number < manifest_.oldest_log) shared_.unused.add(wal::log_name(log.number));
   }
-  std::erase_if(logs_, [&](uint64_t number) { return number < manifest_.oldest_log; });
+  std::erase_if(logs_, [&](const LogPart& log) { return log.number < manifest_.oldest_log; });
   return delete_files();
 }
 

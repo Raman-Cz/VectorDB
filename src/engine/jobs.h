@@ -7,6 +7,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -31,6 +32,8 @@ class Jobs {
   // Returns when the level is reached, or with the error.
   Result<WriteResult> write(Call call, Durability level);
   Result<uint64_t> flush();
+  // See Committer::hold_files(). Any thread may call it.
+  Result<std::shared_ptr<const FileHold>> hold_files();
   // Ends the threads and seals the log. The second call does nothing.
   Status stop();
 
@@ -57,6 +60,7 @@ class Jobs {
   bool retry_is_due() const;
   bool flush_is_asked() const;
   void wake_flush_callers();
+  void answer_holds();
 
   // These run on the committer's thread, or on the caller's in manual mode. They need turn_.
   Status seal_memtable();
@@ -77,6 +81,7 @@ class Jobs {
   std::condition_variable room_;     // the queue has space again
   std::condition_variable flushed_;  // a flush was published or failed
   std::deque<Waiting*> queue_;
+  std::deque<std::promise<Result<std::shared_ptr<const FileHold>>>> hold_calls_;
   uint64_t queued_bytes_ = 0;        // of calls without an answer
   Stage stage_ = Stage::kNone;
   std::shared_ptr<const SealedSet> flushing_;

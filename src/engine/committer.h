@@ -86,6 +86,11 @@ class Committer {
   Status run_timers();
   std::optional<uint64_t> ms_until_timer() const;
 
+  // --- For a reader that is no search. ---
+  // The files that hold the database as it is now, all safe on the disk. Nobody deletes them until
+  // the FileHold ends. After that, the deletes follow within kRetryAfterMs, or with the next publish.
+  Result<std::shared_ptr<const FileHold>> hold_files();
+
   // --- Flush. ---
   // The memtable or the log is full, or the log holds an old delete.
   bool wants_flush() const;
@@ -122,7 +127,7 @@ class Committer {
   State state_;
   store::Manifest manifest_;  // the last one that was published
   wal::LogWriter log_;
-  std::vector<uint64_t> logs_;       // every log in the folder, the current one last
+  std::vector<LogPart> logs_;        // every log in the folder, the current one last. Its length is in log_
   std::deque<std::shared_ptr<const SealedSet>> sealed_;  // from old to new
   uint64_t last_sealed_seq_ = 0;
   uint64_t groups_since_seal_ = 0;   // groups in the current log after its last seal
