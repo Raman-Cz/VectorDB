@@ -1,4 +1,5 @@
 // Graphs are built in a step of their own, after the segment is published.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -45,7 +46,7 @@ bool job_once(Machine& m) {
 
 uint64_t graphs(const Machine& m) { return m.db->stats().collections.at("docs").graphs; }
 
-// Changes the file so that it says "the check of this graph has failed".
+// Changes the file so that it says "this graph finds none of the best rows".
 void make_untrusted(Machine& m, const std::string& name) {
   const store::Manifest manifest = must(store::read_manifest(m.fs, "db"));
   const uint64_t number = store::parse_name(name).number;
@@ -55,7 +56,8 @@ void make_untrusted(Machine& m, const std::string& name) {
     const auto file = must(store::ContainerReader::open(must(m.fs.open_read(path)), {store::FileKind::kGraph, manifest.database_id, number}));
     graph = must(file.read("graph"));
   }
-  graph[1 + 8 + 4 + 1] = 0;
+  constexpr size_t kRecallAt = (1 + 8 + 4) + (1 + 1 + 4 + 4 + 4);  // the header of the engine, then that of the graph
+  std::fill_n(graph.begin() + kRecallAt, sizeof(float), uint8_t{0});
   REQUIRE_OK(m.fs.remove(path));
   must(write_graph_file(m.fs, "db", manifest.database_id, number, graph));
   REQUIRE_OK(m.fs.sync_folder("db"));
