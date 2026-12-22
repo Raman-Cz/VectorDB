@@ -15,52 +15,6 @@ using index::Hit;
 using index::SearchOptions;
 using index::SearchResult;
 
-namespace {
-
-constexpr Metric kMetrics[] = {Metric::kCosine, Metric::kDot, Metric::kL2};
-constexpr uint64_t kNoLimit = ~uint64_t{0};
-
-struct Built {
-  Data data;
-  CodeSet codes;
-  Graph graph;
-  SearchResult search(const std::vector<float>& query, uint32_t effort, const SearchOptions& options = {},
-                      uint64_t limit = kNoLimit) const {
-    return must(index::search_graph(graph, data.set(), codes, query, effort, limit, options));
-  }
-  double recall(uint32_t effort, const SearchOptions& options = {}) const {
-    double sum = 0;
-    for (const std::vector<float>& query : data.queries) {
-      sum += recall_of(data.set(), query, search(query, effort, options).hits, options);
-    }
-    return sum / static_cast<double>(data.queries.size());
-  }
-};
-
-// Small enough for the memory checker, large enough that an effort of 50 is not nearly a scan.
-GraphParams small_params() {
-  GraphParams params;
-  params.links = 8;
-  params.build_effort = 60;
-  params.check_queries = 50;
-  return params;
-}
-
-Built build(Data data, const GraphParams& params, unsigned workers = 0) {
-  ThreadPool pool(workers);
-  CodeSet codes = CodeSet::build(data.set(), pool);
-  Graph graph = must(Graph::build(data.set(), codes, params, pool));
-  return {std::move(data), std::move(codes), std::move(graph)};
-}
-
-Bytes stored(const Graph& graph) {
-  ByteWriter out;
-  graph.write(out);
-  return out.take();
-}
-
-}  // namespace
-
 TEST_CASE("a graph finds nearly all of the best rows for each metric") {
   for (const Metric metric : kMetrics) {
     std::vector<Shape> kinds = {shapes::random};

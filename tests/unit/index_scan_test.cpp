@@ -14,8 +14,6 @@ using index::SearchResult;
 
 namespace {
 
-constexpr Metric kMetrics[] = {Metric::kCosine, Metric::kDot, Metric::kL2};
-
 struct Named {
   const char* name;
   Shape shape;

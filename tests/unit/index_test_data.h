@@ -10,11 +10,15 @@
 #include <vector>
 
 #include "index/index.h"
+#include "index/kernels.h"
 #include "test_util.h"
 
 namespace vw::test {
 
 using index::Metric;
+
+inline constexpr Metric kMetrics[] = {Metric::kCosine, Metric::kDot, Metric::kL2};
+inline constexpr uint64_t kNoLimit = ~uint64_t{0};
 
 // An error alone does not show that the right check refused the input, so the message counts too.
 inline void check_refused(const Status& status, Code code, const std::string& reason) {
@@ -158,6 +162,65 @@ inline bool same_hits(const std::vector<index::Hit>& a, const std::vector<index:
   return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const index::Hit& x, const index::Hit& y) {
     return x.slot == y.slot && x.score == y.score;
   });
+}
+
+// The reference: every row with the same kernel, a full sort, and nothing else from src/index.
+inline std::vector<index::Hit> plain_best(const index::VectorSet& set, const std::vector<float>& query,
+                                          const index::SearchOptions& options) {
+  std::vector<index::Hit> hits;
+  for (uint32_t slot = 0; slot < set.count; ++slot) {
+    if (options.allowed != nullptr && !options.allowed->test(slot)) continue;
+    float score = set.metric == Metric::kL2
+                      ? 0.0F - std::sqrt(index::squared_distance(query.data(), set.at(slot), set.dim))
+                      : index::dot(query.data(), set.at(slot), set.dim);
+    if (set.metric == Metric::kCosine) score = std::min(1.0F, std::max(-1.0F, score));
+    hits.push_back({slot, score});
+  }
+  std::sort(hits.begin(), hits.end(), [&](const index::Hit& a, const index::Hit& b) {
+    if (a.score != b.score) return a.score > b.score;
+    return options.tie_before ? options.tie_before(a.slot, b.slot) : a.slot < b.slot;
+  });
+  if (hits.size() > options.k) hits.resize(options.k);
+  return hits;
+}
+
+struct Built {
+  Data data;
+  index::CodeSet codes;
+  index::Graph graph;
+  index::SearchResult search(const std::vector<float>& query, uint32_t effort, const index::SearchOptions& options = {},
+                      uint64_t limit = kNoLimit) const {
+    return must(index::search_graph(graph, data.set(), codes, query, effort, limit, options));
+  }
+  double recall(uint32_t effort, const index::SearchOptions& options = {}) const {
+    double sum = 0;
+    for (const std::vector<float>& query : data.queries) {
+      sum += recall_of(data.set(), query, search(query, effort, options).hits, options);
+    }
+    return sum / static_cast<double>(data.queries.size());
+  }
+};
+
+// Small enough for the memory checker, large enough that an effort of 50 is not nearly a scan.
+inline index::GraphParams small_params() {
+  index::GraphParams params;
+  params.links = 8;
+  params.build_effort = 60;
+  params.check_queries = 50;
+  return params;
+}
+
+inline Built build(Data data, const index::GraphParams& params, unsigned workers = 0) {
+  ThreadPool pool(workers);
+  index::CodeSet codes = index::CodeSet::build(data.set(), pool);
+  index::Graph graph = must(index::Graph::build(data.set(), codes, params, pool));
+  return {std::move(data), std::move(codes), std::move(graph)};
+}
+
+inline Bytes stored(const index::Graph& graph) {
+  ByteWriter out;
+  graph.write(out);
+  return out.take();
 }
 
 }  // namespace vw::test
