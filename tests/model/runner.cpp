@@ -43,7 +43,10 @@ bool has_level(const Op& op) {
   return op.kind != OpKind::kCreate && op.kind != OpKind::kDrop && op.kind != OpKind::kSchema;
 }
 
-bool is_delete(const Op& op) { return op.kind == OpKind::kRemove || op.kind == OpKind::kRemoveWhere; }
+// It may use the space that is kept for deletes.
+bool frees_space(const Op& op) {
+  return op.kind == OpKind::kRemove || op.kind == OpKind::kRemoveWhere || op.kind == OpKind::kDrop;
+}
 
 }  // namespace
 
@@ -79,22 +82,26 @@ void Runner::add_point(Model next, bool changed) {
 void Runner::write(const Op& op) {
   Model next = now();
   const WriteAnswer want = apply(next, op);
-  const bool full = fs_.full() && !read_only_ && want.errors.empty() && want.changed;
-  const uint64_t free = full ? disk_.free_space(kFolder).value() : 0;
+  const bool legal = !read_only_ && want.errors.empty() && want.changed;
+  const bool two_wait = db_->stats().waiting_memtables >= 2;
+  const Result<uint64_t> space = disk_.free_space(kFolder);
+  const uint64_t free = space.ok() ? space.value() : 0;
   static_cast<void>(fs_.take_free_answer());
   const Result<WriteResult> got = send(*db_, op, last_epoch_);
   const std::optional<uint64_t> engine_saw = fs_.take_free_answer();
   note(got.ok() ? "ok, seq " + std::to_string(got.value().seq) : got.status().to_string());
-  if (full && !disk_.stopped() && !failed_in_this_call()) {  // docs/DESIGN.md section 4, "Full disk"
-    if (!is_delete(op) && op.kind != OpKind::kDrop) {
+  if (legal && !disk_.stopped() && !failed_in_this_call() && !config_.threads) {  // docs/DESIGN.md section 4, "Full disk"
+    if (two_wait) {
+      require(!got.ok(), "a write was accepted although two sealed memtables wait");
+      counters_.add("write refused, two memtables wait");
+    } else if (frees_space(op) && free > options_.min_free_for_deletes + (48 << 10)) {
+      require(got.ok(), "a delete or a drop was refused although its reserved space is free: " + got.status().to_string());
+      if (free < options_.min_free_disk) counters_.add("delete accepted, disk almost full");
+    } else if (!frees_space(op) && fs_.full()) {
       // The space of removed files comes back late, so only the number that the engine got counts.
       require(!got.ok() || engine_saw, "a write did not ask for the free space");
       require(!got.ok() || *engine_saw >= options_.min_free_disk, "the write was accepted although the free space is below the limit");
       if (!got.ok()) counters_.add("write refused, disk almost full");
-    }
-    if (is_delete(op) && free > options_.min_free_for_deletes + (48 << 10) && !was_full_) {
-      require(got.ok(), "a delete was refused although its reserved space is free: " + got.status().to_string());
-      if (free < options_.min_free_disk) counters_.add("delete accepted, disk almost full");
     }
   }
   judge_write(op, want, std::move(next), got);
@@ -102,11 +109,17 @@ void Runner::write(const Op& op) {
 
 void Runner::judge_write(const Op& op, const WriteAnswer& want, Model next, const Result<WriteResult>& got) {
   if (!got.ok()) {
+    // Such a request is refused before anybody looks at the state or at the disk. Only a change of
+    // the schema needs the rows for this.
+    const bool wrong = want.errors.contains(Code::kInvalidArgument) || want.errors.contains(Code::kTooLarge);
+    if (wrong && op.kind != OpKind::kSchema && !want.errors.contains(got.status().code())) {
+      fail("a wrong request answered " + got.status().to_string() + ", but it should answer " + text_of(want.errors));
+    }
     judge_error(got.status(), want.errors, "the write");
     if (got.status().code() == Code::kOutcomeUnknown) {
       require(want.errors.empty(), "an illegal request got outcome_unknown");
       counters_.add("outcome_unknown");
-      unknown_ = std::move(next);  // also without a change, because it may have a seq of its own
+      unknown_ = std::move(next);
       answered_unknown_ = true;
     }
     return;
@@ -126,14 +139,17 @@ void Runner::judge_write(const Op& op, const WriteAnswer& want, Model next, cons
               std::is_permutation(missing.begin(), missing.end(), want.counts.missing.begin()),
           "`missing` is wrong");
   same(last_epoch_, result.epoch, "epoch");
-  require(result.durability == Durability::kDisk || op.durability == Durability::kOs || !has_level(op),
+  // The level of a write that changes nothing is question 43.
+  require(result.durability == Durability::kDisk || op.durability == Durability::kOs || !has_level(op) || !want.changed,
           "a `disk` write reached only `os`");
-  if (!want.changed) {  // it may have a seq of its own, and a crash may then lose it (question 5)
-    require(result.seq >= now().seq, "the seq went down");
-    if (result.seq == now().seq) return;
-    next.seq = result.seq;
-    counters_.add("a write without a change got a seq");
-    return add_point(std::move(next), false);
+  if (!want.changed) {  // docs/API.md section 3
+    require(result.seq == now().seq, "a write without a change got seq " + std::to_string(result.seq) + ", not the current one");
+    const std::vector<DiskEvent> events = fs_.events_since(call_start_);
+    const bool logged = std::any_of(events.begin(), events.end(), [](const DiskEvent& event) {
+      return event.verb == Verb::kWrite && event.offset > 0;  // at 0 it could be the header of a new log
+    });
+    require(!logged || config_.threads, "a write without a change was logged");
+    return counters_.add("a write without a change");
   }
   require(result.seq > now().seq, "seq " + std::to_string(result.seq) + " was given out before");
   next.seq = result.seq;
@@ -150,7 +166,7 @@ void Runner::read(const Op& op) {
       const Result<GetResult> got = db_->get(op.collection, op.ids, op.include);
       Codes want;
       if (collection == nullptr) want.insert(Code::kNotFound);
-      for (const std::string& id : op.ids) check_id(id, want);
+      check_get(op.ids, want);
       if (!got.ok()) return judge_error(got.status(), want, "get");
       require(want.empty(), "get worked, but it should answer " + text_of(want));
       size_t row = 0;
@@ -235,7 +251,8 @@ bool Runner::drain(Dice& dice) {
   for (int count = 0; session == session_ && !read_only_; ++count) {
     std::vector<Step> steps = db_->possible_steps();
     std::erase_if(steps, [](Step step) { return step == Step::kLogSync || step == Step::kSeal; });
-    if (steps.empty()) return !troubled() && !may_be_read_only_ && !read_failed_;
+    if (steps.empty()) return !troubled() && !may_be_read_only_ && !disturbed_;
+    if (count >= 500 && troubled()) return false;  // it tries again until the disk has space
     require(count < 500, "the background work does not end");
     call_start_ = fs_.event_count();
     if (!one_step(dice.from(steps))) return false;
@@ -245,7 +262,7 @@ bool Runner::drain(Dice& dice) {
 
 void Runner::work(const Op& op) {
   Dice dice(op.salt);
-  read_failed_ = false;  // new work must not suffer from an old failed read
+  disturbed_ = false;  // new work must not suffer from an old failure
   const uint64_t session = session_;
   const auto judge = [&](const Status& status, const std::string& what) {
     note(what + ": " + (status.ok() ? "ok" : status.to_string()));
@@ -365,6 +382,8 @@ void Runner::finish() {
   if (config_.crash_at == 0) disk_.crash_at(0);
   if (may_be_read_only_) reopen(dice);
   was_full_ = false;
+  work(Op{.kind = OpKind::kFlush});  // two waiting memtables would refuse the writes
+  after_call();
   Op create{.kind = OpKind::kCreate};
   create.spec.name = "probe";
   create.spec.vectors = {{"v", 2, index::Metric::kL2, ""}};
@@ -373,7 +392,11 @@ void Runner::finish() {
   put.rows = {{"p", {{"v", {1, 2}}}, {{"t", "last words"}}, {{"n", {int64_t{1}}}}}};
   for (const Op& op : {create, put, put}) {
     note("# " + describe(op));
+    const uint64_t before = now().seq;
     write(op);
+    // The planned crash of a short run can still come here, and take the new collection with it.
+    const bool excused = disk_.stopped() || (op.kind == OpKind::kPut && now().find("probe") == nullptr);
+    require(excused || now().seq > before, "the database does not accept new writes: " + answers_.back());
     after_call();
   }
   require_same(difference_in_state(now(), read_state(*db_, false)), "the state after the last write is wrong");

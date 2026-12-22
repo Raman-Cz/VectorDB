@@ -14,7 +14,8 @@ using filter::Object;
 using filter::Op;
 using filter::Value;
 
-const Codes kUnknownField = {Code::kNotFound, Code::kInvalidArgument};
+// The request names no field, but the collection has none that could be meant.
+const Codes kNoFieldToUse = {Code::kNotFound, Code::kInvalidArgument};
 
 void add(Codes& codes, const Codes& more) { codes.insert(more.begin(), more.end()); }
 
@@ -48,7 +49,7 @@ void check_metadata(const CollectionSpec& spec, const Object& metadata, Codes& c
 }
 
 void check_text(const CollectionSpec& spec, const std::string& name, const std::string& text, Codes& codes) {
-  if (!has_text(spec, name)) add(codes, kUnknownField);
+  if (!has_text(spec, name)) codes.insert(Code::kNotFound);
   if (!is_utf8(text)) codes.insert(Code::kInvalidArgument);
 }
 
@@ -121,6 +122,12 @@ void check_id(const std::string& id, Codes& codes) {
   if (id.empty() || control || !is_utf8(id)) codes.insert(Code::kInvalidArgument);
 }
 
+void check_get(const std::vector<std::string>& ids, Codes& codes) {
+  if (ids.empty()) codes.insert(Code::kInvalidArgument);
+  if (ids.size() > kIdsPerGet) codes.insert(Code::kTooLarge);
+  for (const std::string& id : ids) check_id(id, codes);
+}
+
 void check_vector(std::span<const float> vector, const VectorFieldSpec& field, Codes& codes) {
   if (vector.size() != field.dim) codes.insert(Code::kInvalidArgument);
   double squares = 0;
@@ -162,7 +169,7 @@ void check_spec(const CollectionSpec& spec, Codes& codes) {
   if (spec.default_vector.empty()) {
     if (spec.vectors.size() > 1) codes.insert(Code::kInvalidArgument);
   } else if (!vectors.contains(spec.default_vector)) {
-    add(codes, kUnknownField);
+    add(codes, kNoFieldToUse);
   }
 }
 
@@ -185,7 +192,7 @@ void check_rows(const CollectionSpec& spec, const std::vector<Row>& rows, Codes&
     for (const auto& [name, vector] : row.vectors) {
       const VectorFieldSpec* field = find_vector(spec, name);
       if (field == nullptr) {
-        add(codes, kUnknownField);
+        codes.insert(Code::kNotFound);
       } else {
         check_vector(vector, *field, codes);
       }
@@ -209,7 +216,7 @@ void check_changes(const CollectionSpec& spec, const std::vector<RowChange>& cha
       if (vector.has_value()) {
         row.vectors[name] = *vector;
       } else if (find_vector(spec, name) == nullptr) {
-        add(codes, kUnknownField);
+        codes.insert(Code::kNotFound);
       }
     }
     for (const auto& [name, text] : change.texts) row.texts[name] = text.value_or("");
@@ -259,7 +266,7 @@ void check_delete_filter(const CollectionSpec& spec, const Filter& filter, Codes
   std::set<std::string> names;
   add_field_names(filter, names);
   for (const std::string& name : names) {
-    if (find_field(spec, name) == nullptr) add(codes, kUnknownField);
+    if (find_field(spec, name) == nullptr) codes.insert(Code::kNotFound);
   }
 }
 
@@ -273,15 +280,15 @@ void check_search(const CollectionSpec& spec, const SearchRequest& request, Code
     const std::string& name = request.vector_field.empty() ? spec.default_vector : request.vector_field;
     const VectorFieldSpec* field = find_vector(spec, name);
     if (field == nullptr) {
-      add(codes, kUnknownField);
+      add(codes, request.vector_field.empty() ? kNoFieldToUse : Codes{Code::kNotFound});
     } else {
       check_vector(*request.vector, *field, codes);
     }
   }
   if (request.text) {
-    if (spec.texts.empty()) add(codes, kUnknownField);
+    if (spec.texts.empty() && request.text_fields.empty()) add(codes, kNoFieldToUse);
     for (const std::string& name : request.text_fields) {
-      if (!has_text(spec, name)) add(codes, kUnknownField);
+      if (!has_text(spec, name)) codes.insert(Code::kNotFound);
     }
     if (!is_utf8(*request.text) || words_in(*request.text).empty()) codes.insert(Code::kInvalidArgument);
   }
@@ -289,9 +296,10 @@ void check_search(const CollectionSpec& spec, const SearchRequest& request, Code
 
 void check_list(const CollectionSpec& spec, const ListRequest& request, Codes& codes) {
   if (request.limit == 0) codes.insert(Code::kInvalidArgument);
+  if (request.limit > kRowsPerPage) codes.insert(Code::kTooLarge);
   if (request.filter) check_filter(*request.filter, codes);
   if (!request.missing_vector.empty() && find_vector(spec, request.missing_vector) == nullptr) {
-    add(codes, kUnknownField);
+    codes.insert(Code::kNotFound);
   }
 }
 

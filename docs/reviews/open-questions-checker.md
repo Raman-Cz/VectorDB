@@ -24,33 +24,34 @@ If you decide differently, change the documents first, and then the file in the 
 | 2 | What does `durable_seq` promise? | Every request up to `durable_seq` survives a power cut | Strict | `runner.cpp` |
 | 3 | What are `seq` and `durable_seq` right after an open? | Both are the seq of the last recovered request, because the open writes the whole state to synced files | Strict | `recovery.cpp` |
 | 4 | An open loses `os` writes. May their seq numbers be used again? | Yes. The pair (`epoch`, `seq`) is unique, `seq` alone is not. `API.md` should say so, because the HTTP answer has no `epoch` | Lenient: only a second use without an open between fails | `runner.cpp` |
-| 5 | A write changes nothing (missing ids, empty list). Does it get its own seq? | Not needed. The answer is ok with counts of 0. A crash may lose such a seq | Lenient: the same seq or a higher one | `runner.cpp` |
+| 5 | A write changes nothing (missing ids, empty list). Does it get its own seq? | Not needed. The answer is ok with counts of 0. A crash may lose such a seq | Strict since the answer: the current seq, and nothing in the log | `runner.cpp` |
 | 6 | A sync fails, and then the process is killed. Must `os` writes survive? | No. After a failed sync the OS may drop the bytes. `API.md` should name this exception to "`os` survives a killed process" | Lenient | `runner.h` |
 | 7 | Do a flush, merge, purge or seal also confirm earlier `os` writes? | Yes. Section 6, step 4 syncs the log before each manifest | Strict after ok | `runner.cpp` |
 | 8 | May a refused open write to the folder? | No. All checks come before the first write, also the checks of segment bodies. `DESIGN.md` says this for the manifest and the log only | Strict | `recovery.cpp` |
 | 9 | Which code does a refused open give? | Changed bytes: `damaged`. A read error of the disk: `damaged` or `io_error` | Strict | `recovery.cpp` |
 | 10 | Does `check()` report a changed byte in the padding of a segment? | Yes. The checksums cover every byte of the file | Strict | `recovery.cpp` |
-| 39 | The first open creates the folder, and the sync of the parent folder fails. The next open syncs again and gets ok, but the folder name is still not safe | See "The lost folder" below | Lenient: the run ends without a complaint, and a counter shows it | `recovery.cpp` |
+| 39 | The first open creates the folder, and the sync of the parent folder fails. The next open syncs again and gets ok, but the folder name is still not safe | See "The lost folder" below | Strict since the answer. A counter shows the loss by three faults in a row | `recovery.cpp` |
+| 43 | **New, not answered.** Requests 1 to 5 are `os` writes. Then a `disk` write changes nothing. May its answer say `"durability": "disk"` with seq 5, although seq 5 is not synced? | No. It syncs the log first, or it answers `os`. Otherwise a client believes that seq 5 is safe | Lenient: such an answer does not count as a confirmation | `runner.cpp` |
 
 **The lost folder (question 39).** This is a gap in `DESIGN.md` section 7, not only a missing word.
 - The simulated disk shows it in about 1 of 130 runs with mixed faults. A power cut then takes the whole database, with confirmed `disk` writes in it.
 - The second sync says ok, because the system has already dropped the failed change. A new open cannot see that an earlier sync failed.
 - **Proposal:** if this sync fails, `open()` removes `LOCK` and the new folder again, and reports the error. The next open then creates the name again, and its sync covers the new name. This needs a call `remove_folder` in `Fs`.
 - **Rejected: only write it down as a limit.** It costs nothing, but a confirmed write can then be lost.
-- **After the change:** delete `folder_was_never_safe` in `recovery.cpp`. The checker is then strict.
+- **Done:** `judge_new_folder` in `recovery.cpp` is strict. It accepts a folder that stays only after a further fault in the same open.
 
 ## B. Full disk and read-only
 
 | # | Question | Proposal | Checker | Where |
 |---:|---|---|---|---|
 | 11 | `io_error` exists in `status.h`, but not in the code list of `API.md`. What does it mean for a write? | "Nothing changed", as for every code except `outcome_unknown`. Add it to `API.md` | Strict: the write must never appear | `runner.cpp` |
-| 12 | A write or sync fails in the target folder of a backup. Is the database read-only? | It should stay writable. The failure says nothing about its own files, but section 4 says "any file or folder" | Lenient: both | `judge.cpp` |
-| 13 | A change that is not for the log (also create, rename, remove) fails without "disk full". Read-only? | Section 4 names the log only | Lenient: both | `judge.cpp` |
-| 14 | Do changes of the schema count as deletes on an almost full disk? | A drop may use the reserve. Create and change may not | Lenient for drop, strict for the others | `runner.cpp` |
-| 15 | The last flush failed on a full disk. Are deletes still accepted? | They should be, if the reserve is free | Lenient: both | `judge.cpp` |
-| 16 | An illegal request reaches a read-only database. Which code? | Either code | Lenient | `judge.cpp` |
-| 17 | In manual mode, two sealed memtables wait and nobody runs a step. What does a write answer? | `resource_exhausted`. Waiting would never end | Lenient: ok is also accepted | `judge.cpp` |
-| 40 | A read, a list or a question for the free space fails once while the database is open. Read-only? | No. `API.md` gives only one reason for `read_only`: a failed write or sync. The call answers `io_error` or `damaged`, nothing changes, and the next call works | Strict | `judge.cpp` |
+| 12 | A write or sync fails in the target folder of a backup. Is the database read-only? | It should stay writable. The failure says nothing about its own files, but section 4 says "any file or folder" | Strict since the answer: writable | `judge.cpp` |
+| 13 | A change that is not for the log (also create, rename, remove) fails without "disk full". Read-only? | Section 4 names the log only | Strict since the answer for a failed remove (writable) and for a failed create or rename of the manifest (read-only). Lenient for a failed create or write of another file | `judge.cpp` |
+| 14 | Do changes of the schema count as deletes on an almost full disk? | A drop may use the reserve. Create and change may not | Strict since the answer | `runner.cpp` |
+| 15 | The last flush failed on a full disk. Are deletes still accepted? | They should be, if the reserve is free | Strict since the answer: accepted if the reserve is free | `judge.cpp` |
+| 16 | An illegal request reaches a read-only database. Which code? | Either code | Strict since the answer: its own code. Lenient for `not_found` and `already_exists`, and for changes of the schema, because these need the state | `judge.cpp` |
+| 17 | In manual mode, two sealed memtables wait and nobody runs a step. What does a write answer? | `resource_exhausted`. Waiting would never end | Strict since the answer: `resource_exhausted` | `judge.cpp` |
+| 40 | A read, a list or a question for the free space fails once while the database is open. Read-only? | No. `API.md` gives only one reason for `read_only`: a failed write or sync. The call answers `io_error` or `damaged`, nothing changes, and the next call works | Strict: only `io_error` | `judge.cpp` |
 | 41 | A full disk refuses a write that is not for the log. May the answer be `outcome_unknown`? | No. Nothing changed, so the answer is `resource_exhausted`. `outcome_unknown` needs a failed sync, a failed write of the log, or another error than "disk full" | Strict | `judge.cpp` |
 | 42 | Which clock measures the purge age? The log stores the wall clock, and somebody can set it back | The age may be too long after that, but never endless. Time limits of a search use the steady clock only | Lenient for the age: the checker waits longer by the jump. Strict for searches | `runner.cpp` |
 
@@ -59,7 +60,7 @@ If you decide differently, change the documents first, and then the file in the 
 | # | Question | Proposal | Checker | Where |
 |---:|---|---|---|---|
 | 18 | A request has several faults. Which code? | The code of any of them | Lenient | `rules.h` |
-| 19 | A row, filter, delete or search names a vector or text field that is not declared. Which code? | `not_found` fits the table in `API.md`. One code should be chosen | Lenient: also `invalid_argument` | `rules.cpp` |
+| 19 | A row, filter, delete or search names a vector or text field that is not declared. Which code? | `not_found` fits the table in `API.md`. One code should be chosen | Strict since the answer: `not_found`. Lenient if the request names no field and the collection has none | `rules.cpp` |
 | 20 | A number is outside its range. Which code? | Above a limit of section 8: `too_large`. Below the lowest value, or `effort` outside 10 to 4096: `invalid_argument` | Strict | `rules.cpp` |
 | 21 | The same id stands twice in one `put`. What are the counts? | One per different id | Strict | `model.cpp` |
 | 22 | The same id stands twice in one `set`. Do both changes apply? | No. The last one wins completely, as for `put` | Strict | `model.cpp` |
@@ -81,7 +82,7 @@ If you decide differently, change the documents first, and then the file in the 
 | 33 | Which hits of a hybrid search have a `vector_score` or `text_score`? | Only hits in the best `max(100, 4 * k)` of that side. In a search with one side, that score is equal to `score` | Strict | `compare.cpp` |
 | 34 | What is `rows_without_vector` in a search by text only? | 0 | Strict | `model_search.cpp` |
 | 35 | A filter uses the name of a vector or text field. Is it in `unknown_fields`? | Yes, if no row has metadata with this name. Only `fields` declares metadata | Strict | `model_search.cpp` |
-| 36 | `list` with `limit` 0, and with a very large `limit` | 0: `invalid_argument`. The highest value is not defined, so the checker does not test it. `API.md` needs a limit | Strict for 0 | `rules.cpp` |
+| 36 | `list` with `limit` 0, and with a very large `limit` | 0: `invalid_argument`. The highest value is not defined, so the checker does not test it. `API.md` needs a limit | Strict since the answer: 1 to 10,000, also for the ids of a `get` | `rules.cpp` |
 | 37 | When is `next` null? | If no more row matches, also when the page is exactly full | Strict | `model_search.cpp` |
 | 38 | What is a "part" of a filter? | Every node, also `and`, `or` and `not`. 1,024 parts are legal, and 1,025 are `too_large` | Strict | `rules.cpp` |
 

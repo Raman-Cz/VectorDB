@@ -57,6 +57,7 @@ class Runner {
     bool read = false;    // a read failed
     bool change = false;  // something that changes the disk failed
     bool riddle = false;  // and nobody can know if it happened
+    bool copy = false;    // it was in the folder of a backup
   };
   Trouble trouble_in_this_call() const;
   bool troubled() const;  // a fault can excuse an error now
@@ -91,7 +92,7 @@ class Runner {
   void open_through_faults(bool power, Dice& dice);
   void settle(size_t floor, bool damaged, const std::string& what);
   Dump read_state(Database& database, bool damaged);
-  bool folder_was_never_safe();
+  void judge_new_folder(size_t first_event);
   void verify_answers(bool damaged);
   void one_unreadable_file(Dice& dice);
   void read_with_unreadable_file(Dice& dice);
@@ -141,8 +142,10 @@ class Runner {
   bool read_only_ = false;     // what the engine says
   bool sync_failed_ = false;
   bool was_full_ = false;      // since the last open or the last kFreeDisk
-  bool read_failed_ = false;   // since the last open or the last start of background work
+  bool disturbed_ = false;     // something failed since the last open or the last start of background work
   std::set<std::string> broken_logs_;  // their header was never complete
+  bool folder_at_risk_ = false;  // its name is not safe, and no later open can see it
+  bool folder_lost_ = false;     // and then the power failed
   uint64_t turned_back_ms_ = 0;        // all jumps of the wall clock into the past, together
   int calls_while_read_only_ = 0;
   Fault crash_kind_ = Fault::kPowerCut;

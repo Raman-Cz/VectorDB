@@ -17,6 +17,8 @@ namespace vw::model {
 using Codes = std::set<Code>;
 
 inline constexpr size_t kRowsPerRequest = 10'000;
+inline constexpr size_t kIdsPerGet = 10'000;
+inline constexpr uint32_t kRowsPerPage = 10'000;
 inline constexpr size_t kIdBytes = 512;
 inline constexpr size_t kVectorFields = 16;
 inline constexpr uint32_t kNumbersInVector = 8'192;
@@ -36,6 +38,7 @@ bool has_text(const CollectionSpec& spec, const std::string& name);
 
 void check_name(const std::string& name, Codes& codes);
 void check_id(const std::string& id, Codes& codes);
+void check_get(const std::vector<std::string>& ids, Codes& codes);
 void check_vector(std::span<const float> vector, const VectorFieldSpec& field, Codes& codes);
 void check_vector_field(const VectorFieldSpec& field, Codes& codes);
 void check_spec(const CollectionSpec& spec, Codes& codes);

@@ -25,7 +25,7 @@ endforeach()
 # The model test and the crash checker (docs/DESIGN.md section 16). They know the engine only through
 # src/engine/database.h. The same programs run against a toy engine, which tests the checker itself.
 add_library(vw_model_check STATIC
-  model/rules.cpp model/words.cpp model/model.cpp model/model_search.cpp model/workload.cpp model/op_text.cpp
+  model/rules.cpp model/words.cpp model/model.cpp model/model_search.cpp model/workload.cpp model/spoil.cpp model/op_text.cpp
   model/compare.cpp model/watch_fs.cpp model/runner.cpp model/judge.cpp model/recovery.cpp model/purge_check.cpp model/checker.cpp)
 target_include_directories(vw_model_check PUBLIC ${PROJECT_SOURCE_DIR}/tests)
 target_link_libraries(vw_model_check PUBLIC vw_options vw_base vw_fs)

@@ -11,8 +11,11 @@
 namespace vw::model {
 namespace {
 
-constexpr size_t kLastRequests = 14;
-constexpr size_t kLastOperations = 18;
+// A report has at most 60 lines.
+constexpr size_t kLinesOfDifference = 6;
+constexpr size_t kLastRequests = 24;
+constexpr size_t kLastOperations = 14;
+constexpr size_t kLineBytes = 240;
 
 const char* shape_name(Shape shape) {
   switch (shape) {
@@ -28,8 +31,19 @@ std::string last_lines(const std::vector<std::string>& lines, size_t count) {
   std::string text;
   const size_t start = lines.size() > count ? lines.size() - count : 0;
   if (start > 0) text += "  ... " + std::to_string(start) + " earlier lines\n";
-  for (size_t i = start; i < lines.size(); ++i) text += "  " + lines[i] + "\n";
+  for (size_t i = start; i < lines.size(); ++i) text += "  " + printable(lines[i], kLineBytes) + "\n";
   return text;
+}
+
+std::string first_lines(const std::string& text, size_t count) {
+  std::string out;
+  size_t at = 0;
+  for (size_t line = 0; line < count && at < text.size(); ++line) {
+    const size_t end = std::min(text.find('\n', at), text.size());
+    out += printable(text.substr(at, end - at), kLineBytes) + "\n";
+    at = end + 1;
+  }
+  return out;
 }
 
 double seconds_since(std::chrono::steady_clock::time_point start) {
@@ -84,7 +98,8 @@ const std::vector<std::string>& expected_situations() {
       "power cut", "process killed", "crash during an open", "three crashes in a row", "second recovery",
       "failed write", "failed create, rename, remove or lock", "failed sync", "write on a full disk", "open failed on a full disk", "open failed after a failed sync",
       "failed read", "open failed after a failed read", "several faults in one open", "wall clock moved",
-      "a full disk refused to remove a file", "a full disk refused another change",
+      "a full disk refused to remove a file", "a full disk refused another change", "a change of a backup failed",
+      "new folder removed after a failed sync of its parent", "write refused, two memtables wait", "a write without a change",
       "outcome_unknown", "unknown request survived", "unknown request vanished", "unconfirmed write lost",
       "read-only", "reopen of a read-only database", "write refused, disk almost full", "delete accepted, disk almost full",
       "write on disk", "write in the OS cache", "clean reopen", "torn end dropped", "requests replayed", "orphan files removed",
@@ -142,7 +157,7 @@ RunResult Runner::run() {
     result.ok = false;
     std::vector<std::string> operations;
     for (const DiskEvent& event : fs_.events_since(0)) operations.push_back(describe(event));
-    result.report = "BROKEN PROMISE: " + mismatch.text + "\nseed " + std::to_string(config_.seed) + ", workload entry " +
+    result.report = first_lines("BROKEN PROMISE: " + mismatch.text, kLinesOfDifference) + "seed " + std::to_string(config_.seed) + ", workload entry " +
                     std::to_string(done) + " of " + std::to_string(work_.ops.size()) + ", disk operation " +
                     std::to_string(disk_.operations());
     if (config_.crash_at > 0) {
@@ -206,14 +221,13 @@ Shrunk shrink(const RunConfig& config, double seconds) {
 }
 
 std::string explain(const RunConfig& config, const RunResult& result, double seconds_to_shrink) {
-  std::string text = result.report + "Run it again alone:\n  " + command_of(config) + "\n";
-  if (seconds_to_shrink <= 0) return text;
+  const std::string again = "Run it again alone:\n  " + command_of(config) + "\n";
+  if (seconds_to_shrink <= 0) return result.report + again;
   const Shrunk shrunk = shrink(config, seconds_to_shrink);
-  if (shrunk.result.ok) return text + "The second run of the same configuration did not fail.\n";
-  text += "\nThe shortest workload that still fails, " + std::to_string(shrunk.config.keep.size()) + " entries:\n";
-  const Workload all = make_workload(config.seed, config.shape);
-  for (const uint32_t index : shrunk.config.keep) text += "  #" + std::to_string(index) + " " + describe(all.ops[index]) + "\n";
-  return text + shrunk.result.report + "Run the short one:\n  " + command_of(shrunk.config) + "\n";
+  if (shrunk.result.ok) return result.report + again + "The second run of the same configuration did not fail.\n";
+  // The long run breaks the same promise, so its own report would only be longer.
+  return shrunk.result.report + "This is the shortest workload that still fails, with " + std::to_string(shrunk.config.keep.size()) +
+         " entries. Run it again alone:\n  " + command_of(shrunk.config) + "\nThe run that found it:\n  " + command_of(config) + "\n";
 }
 
 }  // namespace vw::model

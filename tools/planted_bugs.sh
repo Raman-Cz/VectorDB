@@ -10,19 +10,22 @@
 set -eu
 cd "$(dirname "$0")/.."
 pattern="${1:-.}"
+test_of() {  # the test program for one bug
+  case "$1" in
+    model.*) echo "test_model_toy" ;;
+    *) echo "test_${1%%.*}" ;;
+  esac
+}
 names="$(grep -rhE 'VW_PLANT' src tests | grep -vE '^ *//' | grep -oE 'VW_PLANT\("[a-z_]+\.[a-z_0-9]+"\)' | sed -E 's/.*"(.*)".*/\1/' | sort -u | grep -E "$pattern" || true)"
 [ -n "$names" ] || { echo "no planted bug has a name like $pattern"; exit 1; }
 # Only the modules of these bugs must pass now. Another module can be in the middle of a change.
-programs="$(for name in $names; do echo "test_${name%%.*}\$"; done | sort -u | paste -sd '|' -)"
+programs="$(for name in $names; do echo "$(test_of "$name")\$"; done | sort -u | paste -sd '|' -)"
 tools/build.sh fast "$programs" > /dev/null || { echo "the tests fail without any planted bug"; exit 1; }
 missed=0
 count=0
 for name in $names; do
   count=$((count + 1))
-  case "$name" in
-    model.*) program="build/fast/tests/test_model_toy" ;;
-    *) program="build/fast/tests/test_${name%%.*}" ;;
-  esac
+  program="build/fast/tests/$(test_of "$name")"
   if [ ! -x "$program" ]; then
     echo "NO TEST PROGRAM  $name"
     missed=$((missed + 1))
