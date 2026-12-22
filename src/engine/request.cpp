@@ -10,8 +10,9 @@
 //   An id and a text are a length (4) and the bytes.
 #include "engine/request.h"
 
+#include <algorithm>
 #include <cmath>
-#include <unordered_set>
+#include <string_view>
 
 #include "base/plant.h"
 
@@ -42,23 +43,22 @@ void write_row(ByteWriter& out, const StoredRow& row) {
   out.put_string(as_text(row.metadata));
 }
 
-// Ids are unique inside a request, because a second row with the same id would have no meaning.
-class IdReader {
- public:
-  std::string next(ByteReader& in) {
-    std::string id(in.get_string(kMaxIdBytes));
-    const bool unique = seen_.insert(id).second || VW_PLANT("engine.repeated_id_accepted");
-    if (id.empty() || !unique) in.fail();
-    return id;
-  }
+std::string read_id(ByteReader& in) {
+  std::string id(in.get_string(kMaxIdBytes));
+  if (id.empty()) in.fail();
+  return id;
+}
 
- private:
-  std::unordered_set<std::string> seen_;
-};
+// A second row with the same id would have no meaning. This sorts instead of using a hash table:
+// clients choose the ids, and could choose many that collide in a hash without a secret.
+bool all_unique(std::vector<std::string_view> ids) {
+  std::sort(ids.begin(), ids.end());
+  return std::adjacent_find(ids.begin(), ids.end()) == ids.end() || VW_PLANT("engine.repeated_id_accepted");
+}
 
-StoredRow read_row(ByteReader& in, IdReader& ids) {
+StoredRow read_row(ByteReader& in) {
   StoredRow row;
-  row.id = ids.next(in);
+  row.id = read_id(in);
   uint32_t last = 0;  // field numbers start at 1 and rise, so none occurs twice
   const auto next_field = [&] {
     const auto field = in.get<uint32_t>();
@@ -98,14 +98,16 @@ Result<Request> read_request(ByteReader& in) {
   }
   const auto collection = in.get<uint64_t>();
   if (collection == 0) in.fail();
-  IdReader ids;
+  std::vector<std::string_view> ids;
   switch (kind) {
     case Kind::kPut: {
       PutRows request;
       request.collection = collection;
       const uint64_t count = in.get_count(kMinRowBytes);
       if (count > kMaxRowsPerRequest) in.fail();
-      for (uint64_t i = 0; i < count && in.ok(); ++i) request.rows.push_back(read_row(in, ids));
+      for (uint64_t i = 0; i < count && in.ok(); ++i) request.rows.push_back(read_row(in));
+      for (const StoredRow& row : request.rows) ids.push_back(row.id);
+      if (!all_unique(std::move(ids))) in.fail();
       return Request(std::move(request));
     }
     case Kind::kDelete: {
@@ -113,7 +115,9 @@ Result<Request> read_request(ByteReader& in) {
       DeleteRows request;
       request.collection = collection;
       const uint64_t count = in.get_count(sizeof(uint32_t) + 1);
-      for (uint64_t i = 0; i < count && in.ok(); ++i) request.ids.push_back(ids.next(in));
+      for (uint64_t i = 0; i < count && in.ok(); ++i) request.ids.push_back(read_id(in));
+      ids.assign(request.ids.begin(), request.ids.end());
+      if (!all_unique(std::move(ids))) in.fail();
       return Request(std::move(request));
     }
     case Kind::kDrop:

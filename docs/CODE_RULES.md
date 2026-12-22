@@ -19,6 +19,7 @@ These rules hold for every person and every agent that writes code here. The bui
    `reinterpret_cast` is allowed in `base`, `fs` and the distance kernels only.
    A public function of a module checks the sizes of what it gets, once, at its start: vector lengths, bitmap sizes, row counts. A mismatch is `kInvalidArgument`.
    `VW_CHECK` is for rules that only our own mistake can break. It stops the process in every build. Never use it on input from a user or a file.
+   **Work is limited too.** For data from a file or a client, the number of steps may grow at most like `n log n`. Clients choose ids and words, so a hash table with such keys uses `siphash` with a secret key, or the code sorts instead.
 9. **Disk, clock, random numbers:** only through the interfaces in `src/fs`. No `std::ofstream`, no `rand`, no direct clock call elsewhere.
 10. **Threads:** only `engine` and `server` start threads. `index` may use a thread pool that the caller passes in. Each mutex has a comment that names the data it protects.
 11. **Integers:** sizes from files are 64-bit. Check for overflow before you multiply or add them.
