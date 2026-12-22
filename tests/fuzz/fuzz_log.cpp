@@ -14,6 +14,7 @@ using namespace vw::fuzz;
 namespace {
 
 constexpr wal::Identity kIdentity = {{1, 2, 3}, {4, 5, 6}};
+constexpr wal::Identity kStranger = {{1, 2, 3}, {4, 5, 7}};  // the same database id, but not its secret
 constexpr size_t kMaxFile = 150'000;  // more bytes cost time and add no new case
 
 // What a writer without faults would write next. Most steps follow it.
@@ -62,7 +63,9 @@ class Writer {
     size_t length = choose_.raw<uint8_t>();
     if (choose_.one_in(8)) length = 4096 - 64 - 2 + choose_.pick(5);  // around the end of a block
     if (choose_.one_in(16)) length = choose_.raw<uint16_t>();
-    Bytes group = second::make_group(kIdentity, next_.number, file().size(), header, Bytes(length, 0x31));
+    // A stranger can write a group where only the proof is wrong.
+    const wal::Identity& author = choose_.one_in(16) ? kStranger : kIdentity;
+    Bytes group = second::make_group(author, next_.number, file().size(), header, Bytes(length, 0x31));
     if (choose_.one_in(16)) hostile_length(group);
     group.resize(second::round_up(group.size()));
     file().insert(file().end(), group.begin(), group.end());

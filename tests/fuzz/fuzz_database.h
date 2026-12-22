@@ -101,6 +101,17 @@ inline void search_all(const Database& database, const CollectionStats& stats, c
   check_hits(found.value(), rows, request.k);
 }
 
+// A vector that a user reads has the dimension of its field. Under cosine it has the length 1.
+inline void check_vectors(const CollectionSpec& spec, const Row& row) {
+  for (const auto& [name, vector] : row.vectors) {
+    const auto field = std::ranges::find(spec.vectors, name, &VectorFieldSpec::name);
+    VW_CHECK(field != spec.vectors.end() && vector.size() == field->dim);
+    double squares = 0;
+    for (const float number : vector) squares += static_cast<double>(number) * static_cast<double>(number);
+    VW_CHECK(std::isfinite(squares) && (field->metric != index::Metric::kCosine || std::abs(squares - 1) < 1e-3));
+  }
+}
+
 // Reads every row in pages, and compares the pages with get, stats and the searches.
 inline Contents read_everything(const Database& database, uint32_t page) {
   Contents contents;
@@ -118,6 +129,7 @@ inline Contents read_everything(const Database& database, uint32_t page) {
       for (Row& row : list->rows) {
         VW_CHECK(ids.empty() || ids.back() < row.id);
         ids.push_back(row.id);
+        check_vectors(collection.spec, row);
         rows[row.id] = std::move(row);
       }
       if (!list->next) break;

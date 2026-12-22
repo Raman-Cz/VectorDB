@@ -4,6 +4,7 @@
 // - a word is valid UTF-8 of 1 to 128 bytes, and is its own only word;
 // - two texts with a space between them give the words of the first, then those of the second;
 // - a zero-width joiner anywhere changes nothing;
+// - a mark belongs to the letter before it, so it starts no new word;
 // - count_words() counts exactly the words of words_of().
 #include <map>
 #include <string>
@@ -76,5 +77,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   joined.insert(joined.end(), rest.begin(), rest.end());
   VW_CHECK(text::words_of(first + " " + second) == joined);
   for (const char* joiner : {"\xE2\x80\x8C", "\xE2\x80\x8D"}) VW_CHECK(text::words_of(first + joiner + second) == words);
+  for (const char* mark : {"\xCC\x81", "\xE0\xA5\x8D", "\xE2\x83\x9D"}) {  // U+0301, U+094D, U+20DD
+    VW_CHECK(text::words_of(first + "a" + mark + "b" + second).size() == text::words_of(first + "ab" + second).size());
+  }
   return 0;
 }
