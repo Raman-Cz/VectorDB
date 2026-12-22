@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "engine/catalog.h"
+#include "engine/check.h"
 #include "engine/jobs.h"
 #include "engine/recovery.h"
 #include "engine/snapshot.h"
@@ -282,7 +283,11 @@ Status Database::run_step(Step step) {
 
 Status Database::merge() { return not_built("merge"); }
 Result<uint64_t> Database::purge() { return not_built("purge"); }
-Status Database::check() const { return not_built("check"); }
+Status Database::check() const {
+  VW_TRY(impl_->usable());
+  VW_ASSIGN(const auto hold, impl_->jobs->hold_files());
+  return check_files(impl_->shared, *hold);
+}
 Status Database::backup(const std::string&) { return not_built("backup"); }
 Result<SalvageReport> salvage(Env&, const std::string&, const std::string&) { return not_built("salvage"); }
 
