@@ -58,7 +58,14 @@ void check_requests(ByteSpan group) {
   }
   VW_CHECK(requests->size() == count);
   ByteWriter again;
-  for (const Request& request : requests.value()) write_request(again, request);
+  for (const Request& request : requests.value()) {
+    write_request(again, request);
+    const auto* put = std::get_if<PutRows>(&request);
+    if (put == nullptr) continue;
+    for (const StoredRow& row : put->rows) {
+      for (const StoredVector& vector : row.vectors) VW_CHECK(std::ranges::all_of(vector.values, [](float x) { return std::isfinite(x); }));
+    }
+  }
   VW_CHECK(std::ranges::equal(again.span(), payload));
 }
 
