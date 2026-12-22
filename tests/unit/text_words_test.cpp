@@ -31,51 +31,30 @@ TEST_CASE("the character tables hold what the script counted") {
   CHECK(kind_of(UINT32_MAX) == table::Kind::kOther);
 }
 
-TEST_CASE("valid_utf8 accepts exactly the encodings of all characters") {
-  // Encodes with plain arithmetic, apart from the code under test.
-  uint32_t accepted = 0;
-  for (uint32_t code = 0; code <= 0x10FFFF; ++code) {
-    std::string text;
-    const auto add = [&](uint32_t byte) { text.push_back(static_cast<char>(static_cast<uint8_t>(byte))); };
-    if (code < 0x80) {
-      add(code);
-    } else if (code < 0x800) {
-      add(0xC0 + code / 64);
-      add(0x80 + code % 64);
-    } else if (code < 0x10000) {
-      add(0xE0 + code / 4096);
-      add(0x80 + code / 64 % 64);
-      add(0x80 + code % 64);
-    } else {
-      add(0xF0 + code / 262144);
-      add(0x80 + code / 4096 % 64);
-      add(0x80 + code / 64 % 64);
-      add(0x80 + code % 64);
-    }
-    const bool surrogate = code >= 0xD800 && code < 0xE000;
-    REQUIRE(valid_utf8(text) == !surrogate);
-    accepted += surrogate ? 0 : 1;
-    if (!surrogate) REQUIRE(character_at(text, 0).code == code);
-  }
-  CHECK(accepted == 0x110000 - 0x800);
+TEST_CASE("the table is the one of Unicode 15.0") {
+  // If this fails because of a new table, stored words of old segments no longer match new queries.
+  // Then the segment files need a new format version.
+  CHECK(std::string_view(table::kUnicodeVersion) == "15.0.0");
+  CHECK(kind_of(0x1DF25) == table::Kind::kLetter);   // new in 15.0
+  CHECK(kind_of(0x1E4D0) == table::Kind::kLetter);   // new in 15.0
+  CHECK(kind_of(0x2EBF0) == table::Kind::kOther);    // new in 15.1
 }
 
-TEST_CASE("valid_utf8 refuses wrong bytes") {
-  CHECK(valid_utf8(""));
-  CHECK(valid_utf8(std::string_view("a\0b", 3)));
-  for (std::string_view bad : {"\x80", "\xBF", "\xC0\x80", "\xC1\xBF", "\xE0\x9F\xBF", "\xF0\x8F\xBF\xBF",
-                               "\xED\xA0\x80", "\xED\xBF\xBF", "\xF4\x90\x80\x80", "\xF5\x80\x80\x80", "\xFF", "\xFE",
-                               "\xC3", "\xE2\x82", "\xF0\x9F\x98", "\xC3(", "\xE2(\xA1", "\xE2\x82(", "a\xC3"}) {
-    CHECK_FALSE_MESSAGE(valid_utf8(bad), std::string(bad));
-    CHECK_FALSE(valid_utf8(std::string(bad) + "abc"));
+TEST_CASE("each block of Chinese, Japanese and Korean writing gives pairs") {
+  // The first three letters of each block or part of a block. Letters outside these blocks would
+  // give one word of three characters.
+  for (const std::string text : {"\u1100\u1101\u1102", "\u3005\u3006\u3007", "\u3031\u3032\u3033", "\u303B\u303C\u303B",
+                                 "\u3041\u3042\u3043", "\u30A1\u30A2\u30A3", "\u3105\u3106\u3107", "\u3131\u3132\u3133",
+                                 "\u31A0\u31A1\u31A2", "\u31F0\u31F1\u31F2", "\u3400\u3401\u3402", "\u4E00\u4E01\u4E02",
+                                 "\uA960\uA961\uA962", "\uAC00\uAC01\uAC02", "\uD7B0\uD7B1\uD7B2", "\uF900\uF901\uF902",
+                                 "\uFF66\uFF67\uFF68", "\uFFA1\uFFA2\uFFA3", "\U0001AFF0\U0001AFF1\U0001AFF2",
+                                 "\U0001B000\U0001B001\U0001B002", "\U0001B150\U0001B151\U0001B152",
+                                 "\U00020000\U00020001\U00020002", "\U0002F800\U0002F801\U0002F802",
+                                 "\U00030000\U00030001\U00030002", "\U00031350\U00031351\U00031352"}) {
+    CAPTURE(text);
+    const size_t size = text.size() / 3;  // of one character
+    CHECK(words_of(text) == Words{text.substr(0, 2 * size), text.substr(size)});
   }
-  // The number of valid texts of two bytes: 128 * 128 plain pairs and U+0080 to U+07FF.
-  uint32_t valid_pairs = 0;
-  for (uint32_t pair = 0; pair < 0x10000; ++pair) {
-    const std::string text = {static_cast<char>(pair >> 8), static_cast<char>(pair & 0xFF)};
-    if (valid_utf8(text)) ++valid_pairs;
-  }
-  CHECK(valid_pairs == 128 * 128 + 0x800 - 0x80);
 }
 
 TEST_CASE("words are lower-case runs of letters, marks and digits") {
@@ -107,6 +86,18 @@ TEST_CASE("vowel signs and accents stay inside their word") {
   // One character and two characters are different words: there is no normalization.
   CHECK(words_of("CAF\u00C9") == Words{"caf\u00E9"});
   CHECK(words_of("CAFE\u0301") == Words{"cafe\u0301"});
+}
+
+TEST_CASE("a zero-width joiner or non-joiner changes no word") {
+  const std::string joiner = "\u200D";
+  const std::string non_joiner = "\u200C";
+  // Hindi: the joiner asks for a half form. Persian: the non-joiner keeps two letters apart.
+  CHECK(words_of("क्" + joiner + "षमा करें") == Words{"क्षमा", "करें"});
+  CHECK(words_of("می" + non_joiner + "خواهم بروم") == Words{"میخواهم", "بروم"});
+  CHECK(words_of("a" + joiner + " " + non_joiner + "b" + joiner) == Words{"a", "b"});
+  CHECK(words_of("東" + joiner + "京" + non_joiner + "都") == Words{"東京", "京都"});
+  CHECK(words_of("👩" + joiner + "💻").empty());
+  CHECK(words_of(joiner + non_joiner).empty());
 }
 
 TEST_CASE("Chinese, Japanese and Korean runs become pairs of characters") {

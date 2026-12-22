@@ -10,6 +10,8 @@ using namespace vw::text;
 
 namespace {
 
+const HashKey kKey = {1, 2, 3};
+
 using Lists = std::map<std::string, std::vector<std::pair<uint32_t, uint32_t>>>;
 
 Lists lists_of(const Source& source, const std::vector<std::string>& words) {
@@ -43,9 +45,9 @@ TEST_CASE("count_words sorts the words and counts copies") {
 }
 
 TEST_CASE("the growing and the sealed index give the same lists") {
-  GrowingText growing;
+  GrowingText growing(kKey);
   for (const Counted& row : kSample) growing.add_row(row);
-  const SealedText built = SealedText::build(kSample);
+  const SealedText built = SealedText::build(kSample, kKey);
   const SealedText read = test::must(SealedText::read(stored(built), 4));
   const Lists expected = {{"404", {{2, 1}}}, {"and", {{0, 1}}}, {"cat", {{0, 1}}}, {"dog", {{0, 1}}},
                           {"end", {{3, 1}}}, {"error", {{2, 1}}}, {"the", {{0, 2}, {3, 3}}}, {"北京", {{2, 1}}}};
@@ -67,7 +69,7 @@ TEST_CASE("random texts give the same lists in both forms") {
   std::mt19937_64 random(seed);
   std::vector<std::string> words;
   for (int i = 0; i < 300; ++i) words.push_back("w" + std::to_string(i));
-  GrowingText growing;
+  GrowingText growing(kKey);
   std::vector<Counted> rows;
   for (int row = 0; row < 2000; ++row) {
     std::string text;
@@ -75,21 +77,21 @@ TEST_CASE("random texts give the same lists in both forms") {
     rows.push_back(count_words(text));
     growing.add_row(rows.back());
   }
-  const SealedText sealed = test::must(SealedText::read(stored(SealedText::build(rows)), 2000));
+  const SealedText sealed = test::must(SealedText::read(stored(SealedText::build(rows, kKey)), 2000));
   CHECK(lists_of(sealed, words) == lists_of(growing, words));
   for (uint32_t row = 0; row < 2000; ++row) REQUIRE(sealed.length_of(row) == growing.length_of(row));
   CHECK(sealed.memory_bytes() < growing.memory_bytes());
 }
 
 TEST_CASE("an index without rows or without words survives a round trip") {
-  CHECK(SealedText::read(stored(SealedText::build({})), 0).ok());
-  const SealedText empty = test::must(SealedText::read(stored(SealedText::build(std::vector<Counted>(3))), 3));
+  CHECK(SealedText::read(stored(SealedText::build({}, kKey)), 0).ok());
+  const SealedText empty = test::must(SealedText::read(stored(SealedText::build(std::vector<Counted>(3), kKey)), 3));
   CHECK(empty.row_count() == 3);
   CHECK(lists_of(empty, {"a"}).empty());
 }
 
 TEST_CASE("memory_bytes grows with the postings and with long words") {
-  GrowingText text;
+  GrowingText text(kKey);
   const uint64_t empty = text.memory_bytes();
   text.add_row(count_words(std::string(100, 'x')));
   const uint64_t one = text.memory_bytes();
@@ -162,7 +164,7 @@ TEST_CASE("a row count above the bytes is refused before memory is reserved") {
 TEST_CASE("a damaged sealed index never breaks a reader") {
   const uint64_t seed = test::seed_or(31);
   CAPTURE(seed);
-  const Bytes good = stored(SealedText::build(kSample));
+  const Bytes good = stored(SealedText::build(kSample, kKey));
   uint64_t accepted = 0;
   const auto check = [&](const Bytes& bytes) {
     const Result<SealedText> text = SealedText::read(bytes, 4);

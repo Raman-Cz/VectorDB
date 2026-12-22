@@ -15,17 +15,18 @@
 #include "base/bytes.h"
 #include "base/checksum.h"
 #include "base/status.h"
+#include "base/utf8.h"
 
 namespace vw::text {
 
-// Valid UTF-8 without surrogates or overlong forms.
-bool valid_utf8(std::string_view text);
+using vw::valid_utf8;
 
 inline constexpr uint32_t kMaxWordBytes = 128;
 
 // Lower-case runs of letters, marks and digits. Chinese, Japanese and Korean runs become pairs of
 // characters (a single character stays one word). A mark belongs to the character before it, so a
 // word never starts with a mark. Digits are the Unicode decimal digits: `²` is not one of them.
+// The zero-width joiner and non-joiner (U+200D, U+200C) are left out, as if they were not there.
 // Words above 128 bytes are cut after a whole character; the rest is dropped. The input must be
 // valid UTF-8.
 std::vector<std::string> words_of(std::string_view text);
@@ -57,18 +58,22 @@ class Source {
   virtual uint32_t row_count() const = 0;
 };
 
-// Spreads words over a hash table. If the key is secret, nobody can choose words that all land in
-// one place and make every write slow.
-struct WordHash {
+// Spreads words over a hash table. Clients choose the words. The key must be secret: then nobody
+// can choose words that all land in one place and make every write slow.
+class WordHash {
+ public:
   using is_transparent = void;  // a string_view finds a string
-  HashKey key{};
-  size_t operator()(std::string_view word) const { return siphash(as_bytes(word), key); }
+  explicit WordHash(const HashKey& key) : key_(key) {}
+  size_t operator()(std::string_view word) const { return siphash(as_bytes(word), key_); }
+
+ private:
+  HashKey key_;
 };
 
 // Grows by one row at a time, in row order. The caller provides the locking.
 class GrowingText final : public Source {
  public:
-  explicit GrowingText(const HashKey& key = {}) : lists_(0, WordHash{key}) {}
+  explicit GrowingText(const HashKey& key) : lists_(0, WordHash(key)) {}
   void add_row(const Counted& text);  // an empty Counted for a row without text
   void visit(std::string_view word, const std::function<void(const Posting&)>& visit) const override;
   uint32_t length_of(uint32_t row) const override;
@@ -85,7 +90,7 @@ class GrowingText final : public Source {
 class SealedText final : public Source {
  public:
   // rows[i] is the text of row i, as count_words returned it.
-  static SealedText build(const std::vector<Counted>& rows, const HashKey& key = {});
+  static SealedText build(const std::vector<Counted>& rows, const HashKey& key);
   void write(ByteWriter& out) const;
   static Result<SealedText> read(ByteSpan bytes, uint32_t row_count);
   void visit(std::string_view word, const std::function<void(const Posting&)>& visit) const override;

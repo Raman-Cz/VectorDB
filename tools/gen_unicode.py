@@ -121,6 +121,9 @@ struct LowerRange {{
   int32_t distance;  // lower case minus upper case
 }};
 
+// Words are stored in segments. Another version can give other words for the same text.
+inline constexpr char kUnicodeVersion[] = "{unicodedata.unidata_version}";
+
 // How many characters the tables hold. A test counts them again through the lookup functions.
 inline constexpr uint32_t kLetters = {totals["kLetter"]};
 inline constexpr uint32_t kMarks = {totals["kMark"]};

@@ -13,6 +13,8 @@ using namespace vw::text;
 
 namespace {
 
+const HashKey kKey = {1, 2, 3};
+
 // Runs `call` in a child process, because the right answer is that the process ends.
 template <class Call>
 bool stops(const Call& call) {
@@ -32,7 +34,7 @@ bool stops(const Call& call) {
 }  // namespace
 
 TEST_CASE("a sealed index is built only from what count_words returns") {
-  const auto build = [](const Counted& row) { return stops([&] { static_cast<void>(SealedText::build({row})); }); };
+  const auto build = [](const Counted& row) { return stops([&] { static_cast<void>(SealedText::build({row}, kKey)); }); };
   CHECK_FALSE(build({{{"a", 2}, {"b", 1}}, 3}));
   CHECK(build({{{"a", 2}, {"b", 1}}, 4}));  // a wrong length
   CHECK(build({{{"a", 1}, {"a", 1}}, 2}));  // the same word twice

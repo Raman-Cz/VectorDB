@@ -72,7 +72,7 @@ uint64_t GrowingText::memory_bytes() const {
 
 SealedText SealedText::build(const std::vector<Counted>& rows, const HashKey& key) {
   // The views point into `rows`. Lists grow in stored form, so a build needs little extra memory.
-  std::unordered_map<std::string_view, ListBuilder, WordHash, std::equal_to<>> builders(0, WordHash{key});
+  std::unordered_map<std::string_view, ListBuilder, WordHash, std::equal_to<>> builders(0, WordHash(key));
   SealedText text;
   text.lengths_.reserve(rows.size());
   for (uint32_t row = 0; row < rows.size(); ++row) {

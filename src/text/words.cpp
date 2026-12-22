@@ -1,6 +1,7 @@
 #include <algorithm>
 
 #include "base/plant.h"
+#include "base/utf8.h"
 #include "text/characters.h"
 #include "text/text.h"
 
@@ -8,6 +9,10 @@ namespace vw::text {
 namespace {
 
 using table::Kind;
+
+// They choose how the letters beside them are drawn, and many texts leave them out.
+constexpr uint32_t kZeroWidthNonJoiner = 0x200C;
+constexpr uint32_t kZeroWidthJoiner = 0x200D;
 
 void append_character(std::string& out, uint32_t code) {
   const auto put = [&](uint32_t byte) { out.push_back(static_cast<char>(static_cast<uint8_t>(byte))); };
@@ -68,11 +73,7 @@ class WordSplitter {
   }
 
   void emit(std::string word) {
-    if (word.size() > kMaxWordBytes) {
-      size_t end = kMaxWordBytes;
-      while ((static_cast<uint8_t>(word[end]) & 0xC0) == 0x80) --end;
-      word.resize(end);
-    }
+    word.resize(utf8_prefix(word, kMaxWordBytes).size());
     words_.push_back(std::move(word));
   }
 
@@ -98,25 +99,19 @@ class WordSplitter {
 
 }  // namespace
 
-bool valid_utf8(std::string_view text) {
-  for (size_t at = 0; at < text.size();) {
-    const Character character = character_at(text, at);
-    if (character.bytes == 0) return false;
-    at += character.bytes;
-  }
-  return true;
-}
-
 std::vector<std::string> words_of(std::string_view text) {
   const bool drop_digits = VW_PLANT("text.digits_dropped");
   const bool drop_marks = VW_PLANT("text.marks_split_words");
+  const bool joiners_split = VW_PLANT("text.joiners_split_words");
   WordSplitter splitter;
   for (size_t at = 0; at < text.size();) {
-    const Character character = character_at(text, at);
+    const Utf8Character character = utf8_character_at(text, at);
+    at += std::max(character.bytes, 1U);
+    const bool is_joiner = character.code == kZeroWidthNonJoiner || character.code == kZeroWidthJoiner;
+    if (is_joiner && !joiners_split) continue;
     Kind kind = character.bytes == 0 ? Kind::kOther : kind_of(character.code);
     if ((drop_digits && kind == Kind::kDigit) || (drop_marks && kind == Kind::kMark)) kind = Kind::kOther;
     splitter.add(character.code, kind);
-    at += std::max(character.bytes, 1U);
   }
   return splitter.finish();
 }

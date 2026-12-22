@@ -14,6 +14,8 @@ using namespace vw::text;
 
 namespace {
 
+const HashKey kKey = {1, 2, 3};
+
 const auto kNeverStop = [] { return false; };
 const auto kLowerRowFirst = [](const Hit& a, const Hit& b) { return std::tie(a.part, a.row) < std::tie(b.part, b.row); };
 
@@ -32,10 +34,10 @@ struct Ranked {
 std::unique_ptr<Source> make_source(const std::vector<Counted>& texts, bool sealed) {
   if (sealed) {
     ByteWriter out;
-    SealedText::build(texts).write(out);
+    SealedText::build(texts, kKey).write(out);
     return std::make_unique<SealedText>(test::must(SealedText::read(out.span(), static_cast<uint32_t>(texts.size()))));
   }
-  auto growing = std::make_unique<GrowingText>();
+  auto growing = std::make_unique<GrowingText>(kKey);
   for (const Counted& text : texts) growing->add_row(text);
   return growing;
 }
@@ -276,7 +278,7 @@ TEST_CASE("search refuses a bitmap of another size than its source, and a part w
 }
 
 TEST_CASE("an allowed row that is not visible is not returned") {
-  const SealedText text = SealedText::build(std::vector<Counted>(3, count_words("cat")));
+  const SealedText text = SealedText::build(std::vector<Counted>(3, count_words("cat")), kKey);
   Bitmap visible(3, true);
   visible.clear(1);
   const Part part = {&text, visible, Bitmap(3, true)};
@@ -288,7 +290,7 @@ TEST_CASE("an allowed row that is not visible is not returned") {
 }
 
 TEST_CASE("rows that a memtable receives after the snapshot change nothing") {
-  GrowingText text;
+  GrowingText text(kKey);
   text.add_row(count_words("cat"));
   text.add_row(count_words("dog"));
   const auto search_snapshot = [&] {  // the snapshot shows rows 0 and 1; newer rows are not visible
@@ -307,7 +309,7 @@ TEST_CASE("rows that a memtable receives after the snapshot change nothing") {
 }
 
 TEST_CASE("a search without any text gives no hits") {
-  const GrowingText empty;
+  const GrowingText empty(kKey);
   CHECK(test::must(search({}, {}, {"cat"}, 10, kLowerRowFirst, kNeverStop)).hits.empty());
   const auto result = test::must(search({{&empty, {}, {}}}, {}, {"cat"}, 10, kLowerRowFirst, kNeverStop));
   CHECK(result.hits.empty());
@@ -316,7 +318,7 @@ TEST_CASE("a search without any text gives no hits") {
 
 TEST_CASE("a stopped search keeps only the words that it finished") {
   const std::vector<Counted> texts = {count_words("cat"), count_words("cat dog"), count_words("dog")};
-  const SealedText text = SealedText::build(texts);
+  const SealedText text = SealedText::build(texts, kKey);
   const std::vector<Part> parts(2, {&text, Bitmap(3, true), Bitmap(3, true)});
   const auto stop_at = [&](int allowed_calls) {
     const auto stop = [&] { return allowed_calls-- == 0; };
