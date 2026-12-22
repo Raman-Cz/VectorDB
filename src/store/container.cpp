@@ -54,7 +54,6 @@
 
 #include <algorithm>
 #include <charconv>
-#include <set>
 #include <string_view>
 
 #include "base/check.h"
@@ -69,6 +68,7 @@ constexpr std::string_view kTailMagic = "vecwellE";
 constexpr uint64_t kHeaderSize = 4096;
 constexpr uint64_t kChecksumAt = kHeaderSize - 4;
 constexpr uint64_t kUsedHeader = 52;
+constexpr uint64_t kDatabaseIdAt = 24;
 constexpr uint64_t kTailSize = 28;
 constexpr uint64_t kAlignment = 64;
 constexpr uint64_t kMaxSectionList = 4 + kMaxSections * (4 + kMaxSectionName + 8 + 8);
@@ -240,6 +240,11 @@ Status ContainerWriter::add_section(const std::string& name, ByteSpan bytes) {
   return append(bytes);
 }
 
+Status ContainerWriter::sync_file() {
+  if (identity_.kind == FileKind::kManifest && VW_PLANT("store.manifest_not_synced")) return {};
+  return file_->sync(SyncKind::kFull);
+}
+
 Status ContainerWriter::write_end() {
   const uint64_t footer_at = offset_;
   ByteWriter out;
@@ -259,7 +264,7 @@ Status ContainerWriter::write_end() {
   offset_ += out.size();
 
   Status status = file_->write_at(footer_at, out.span());
-  if (status.ok() && !VW_PLANT("store.last_sync_skipped")) status = file_->sync(SyncKind::kFull);
+  if (status.ok() && !VW_PLANT("store.last_sync_skipped")) status = sync_file();
   if (!status.ok() && !VW_PLANT("store.tail_left_after_error")) {
     // The tail may be in the file although it is not safe. This write takes the claim back. If it
     // fails too, the caller still has the first error, and nothing more can be done.
@@ -274,7 +279,7 @@ Status ContainerWriter::finish() {
   if (!buffer_.empty()) VW_TRY(keep(write_chunks(buffer_)));
   buffer_.clear();
   VW_TRY(keep(file_->write_at(0, make_header(identity_))));
-  if (!VW_PLANT("store.tail_before_body_is_safe")) VW_TRY(keep(file_->sync(SyncKind::kFull)));
+  if (!VW_PLANT("store.tail_before_body_is_safe")) VW_TRY(keep(sync_file()));
   VW_TRY(keep(write_end()));
   finished_ = true;
   return {};
@@ -288,6 +293,14 @@ Result<ContainerReader> ContainerReader::open(std::unique_ptr<File> file, const 
   VW_TRY(reader.with_name(load(*file, expected, reader)));
   reader.file_ = std::move(file);
   return reader;
+}
+
+Result<ContainerReader> ContainerReader::open_manifest(std::unique_ptr<File> file) {
+  FileIdentity expected{FileKind::kManifest, {}, 0};
+  Bytes start(kUsedHeader);
+  VW_TRY(read_exact(*file, 0, start).with_context(file_name(expected.kind, expected.number)));
+  std::ranges::copy(ByteSpan(start).subspan(kDatabaseIdAt, expected.database_id.size()), expected.database_id.begin());
+  return open(std::move(file), expected);
 }
 
 // Puts the name of the file in front of an error message.
@@ -337,13 +350,12 @@ Status ContainerReader::parse_footer(ByteSpan footer, uint64_t footer_at) {
   // Each section has exactly one valid position. No two can then share bytes, so the memory for
   // all sections together is never larger than the file.
   uint64_t next = kHeaderSize;
-  std::set<std::string_view> names;
   for (uint32_t i = 0; i < count; ++i) {
     const std::string_view name = in.get_string(kMaxSectionName);
     const auto offset = in.get<uint64_t>();
     const auto length = in.get<uint64_t>();
     if (!in.ok() || name.empty()) return damaged("the section list in the footer is broken");
-    if (!names.insert(name).second) return damaged("the footer lists two sections with one name");
+    if (!by_name_.emplace(name, i).second) return damaged("the footer lists two sections with one name");
     sections_.push_back({std::string(name), offset, length});
     if (VW_PLANT("store.section_offset_not_checked")) continue;
     uint64_t end = 0;
@@ -362,9 +374,9 @@ Status ContainerReader::parse_footer(ByteSpan footer, uint64_t footer_at) {
 }
 
 Result<const ContainerReader::Section*> ContainerReader::find(const std::string& name) const {
-  const auto it = std::ranges::find(sections_, name, &Section::name);
-  if (it == sections_.end()) return with_name(damaged("the section " + name + " is missing"));
-  return &*it;
+  const auto it = by_name_.find(name);
+  if (it == by_name_.end()) return with_name(damaged("the section " + name + " is missing"));
+  return &sections_[it->second];
 }
 
 bool ContainerReader::has(const std::string& name) const { return find(name).ok(); }

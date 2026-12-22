@@ -34,8 +34,8 @@ struct SegmentContent {
   std::map<std::string, Bytes> extra;  // named index bytes, for example "codes.3"; 1 to 122 bytes
 };
 
-// Creates the file, writes and syncs it. Returns its size. The key spreads ids in the id table.
-// Content that breaks a rule above is kInvalidArgument, and no file is created. After any other
+// Creates the file, writes and syncs it. Returns its size. The key spreads the ids in the table
+// that finds repeated ones. The table is not stored. Content that breaks a rule above is kInvalidArgument, and no file is created. After any other
 // error the file may exist, but it does not open. This function never deletes it: only the caller
 // knows if deleting is still allowed (after a failed sync it is not).
 Result<uint64_t> write_segment(Fs& fs, const std::string& folder, const Id16& database_id, uint64_t number,
@@ -44,8 +44,7 @@ Result<uint64_t> write_segment(Fs& fs, const std::string& folder, const Id16& da
 // Holds ids, metadata and vectors in memory. Text stays in the file and is read when needed.
 class SegmentReader {
  public:
-  // Reads and checks everything except the text bodies. A key that differs from the key of
-  // write_segment is kDamaged, because the ids are then not where the search looks.
+  // Reads and checks everything except the text bodies, and builds the id table with the key.
   static Result<std::unique_ptr<SegmentReader>> open(Fs& fs, const std::string& folder, const Id16& database_id,
                                                      uint64_t number, const HashKey& key);
   uint32_t row_count() const { return row_count_; }

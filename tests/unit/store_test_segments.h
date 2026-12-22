@@ -51,8 +51,8 @@ inline SegmentContent sample_content(uint32_t rows, uint64_t seed = 1) {
   return c;
 }
 
-// Stops the program if the test runs longer. A search without an end is then a failed test with a
-// name, and not a program that hangs.
+// Stops the program if the test runs longer. Work without an end is then a failed test with a name,
+// and not a program that hangs.
 class Watchdog {
  public:
   explicit Watchdog(unsigned seconds) {

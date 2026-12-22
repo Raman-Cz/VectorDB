@@ -1,4 +1,5 @@
 // Damaged and hostile segment files. A hostile file has correct checksums and wrong numbers.
+#include <bit>
 #include <limits>
 
 #include "store_test_segments.h"
@@ -50,7 +51,24 @@ std::function<void(Bytes&)> put(uint64_t index, T value) {
   return [=](Bytes& bytes) { put_at(bytes, index * sizeof(T), value); };
 }
 
-const std::vector<std::string> kNumberSections = {"rows", "ids.starts", "ids.table", "metadata.starts", "text.2.starts", "text.2.present",
+std::string eight_digits(uint64_t number) {
+  const std::string digits = std::to_string(number);
+  return std::string(8 - digits.size(), '0') + digits;
+}
+
+// Ids whose search starts at place 0 of the table for `count` rows, found by trying numbers. The
+// place is computed here from the rule in D28 and not with the code under test.
+std::vector<std::string> colliding_ids(uint32_t count) {
+  const uint64_t places = std::bit_ceil(uint64_t{2} * count);
+  std::vector<std::string> ids;
+  for (uint64_t number = 0; ids.size() < count; ++number) {
+    std::string id = eight_digits(number);
+    if (siphash(as_bytes(id), kKey) % places == 0) ids.push_back(std::move(id));
+  }
+  return ids;
+}
+
+const std::vector<std::string> kNumberSections = {"rows", "ids.starts", "metadata.starts", "text.2.starts", "text.2.present",
                                                   "text.9.starts", "text.9.present", "vectors.1.rows", "vectors.4.rows"};
 
 }  // namespace
@@ -82,34 +100,13 @@ TEST_CASE("a segment cut at any length is refused") {
   }
 }
 
-TEST_CASE("a segment of another number, database or key is refused") {
+TEST_CASE("a segment of another number or database is refused") {
   OneFile disk(segment_bytes(sample_content(4)));
   CHECK_CODE(SegmentReader::open(disk.fs(), "db", id16(2), 34, kKey).status(), Code::kDamaged);
   REQUIRE_OK(disk.fs().rename("db/00000034.seg", "db/00000035.seg"));
   CHECK_CODE(SegmentReader::open(disk.fs(), "db", id16(1), 35, kKey).status(), Code::kDamaged);
   REQUIRE_OK(disk.fs().rename("db/00000035.seg", "db/00000034.seg"));
-  HashKey other = kKey;
-  other[0] ^= 1;
-  CHECK_CODE(open_sample(disk.fs(), other).status(), Code::kDamaged);
   REQUIRE_OK(open_sample(disk.fs()).status());
-}
-
-TEST_CASE("the search for an id ends although a hostile file fills every place") {
-  const Watchdog watchdog(20);
-  const SegmentContent content = sample_content(5);
-  const Bytes bad = with_section(segment_bytes(content), "ids.table", [](Bytes& bytes) {
-    std::vector<uint32_t> places(bytes.size() / 4);
-    std::memcpy(places.data(), bytes.data(), bytes.size());
-    for (uint32_t& place : places) {
-      if (place == 0) place = 1;  // every row is still found, but no place is empty
-    }
-    std::memcpy(bytes.data(), places.data(), bytes.size());
-  });
-  OneFile disk(bad);
-  const auto reader = open_sample(disk.fs());
-  REQUIRE_OK(reader.status());
-  for (int i = 0; i < 100; ++i) CHECK_FALSE(reader.value()->find("missing " + std::to_string(i)).has_value());
-  use_everything(*reader.value());
 }
 
 TEST_CASE("every number of a segment can be replaced by any other without a crash") {
@@ -168,7 +165,7 @@ TEST_CASE("a section that is too short, too long or missing is refused") {
 }
 
 TEST_CASE("wrong numbers with right checksums are refused") {
-  const Bytes good = segment_bytes(sample_content(5));  // 5 rows, 16 places in the id table
+  const Bytes good = segment_bytes(sample_content(5));  // 5 rows
   const auto refused = [&](const std::string& name, const std::string& words, const std::function<void(Bytes&)>& change) {
     CAPTURE(name);
     expect_refused(with_section(good, name, change), words);
@@ -219,30 +216,37 @@ TEST_CASE("text bytes for a row without a text are refused") {
                  "bytes for a row without a text");
 }
 
-TEST_CASE("an id table that does not lead to every row is refused") {
-  const Watchdog watchdog(20);
-  const Bytes good = segment_bytes(sample_content(5));
-  const auto table = [&](const std::function<void(std::vector<uint32_t>&)>& change) {
-    return with_section(good, "ids.table", [&](Bytes& bytes) {
-      std::vector<uint32_t> places(bytes.size() / 4);
-      std::memcpy(places.data(), bytes.data(), bytes.size());
-      change(places);
-      std::memcpy(bytes.data(), places.data(), bytes.size());
-    });
-  };
-  expect_refused(table([](auto& places) { std::ranges::fill(places, 0U); }), "does not lead to row");
-  expect_refused(table([](auto& places) { std::ranges::fill(places, 1U); }), "does not lead to row");
-  expect_refused(table([](auto& places) { std::ranges::fill(places, 6U); }), "names a row that does not exist");
-  expect_refused(table([](auto& places) { *std::ranges::find(places, 3U) = 0; }), "does not lead to row");
-  expect_refused(table([](auto& places) { *std::ranges::find(places, 3U) = 2; }), "does not lead to row");
-}
-
 TEST_CASE("two rows with one id are refused") {
   SegmentContent c;
   c.ids = {"aa", "bb"};
   c.metadata.resize(2);
   expect_refused(with_section(segment_bytes(c), "ids.bytes", [](Bytes& b) { b = bytes_of("aaaa"); }),
-                 "does not lead to row");
+                 "the rows 0 and 1 have the same id");
+}
+
+TEST_CASE("ids that all start at the same place are refused, and the work stays small") {
+  constexpr uint32_t kIds = 400;
+  const std::vector<std::string> colliding = colliding_ids(kIds);
+  std::string all;
+  for (const std::string& id : colliding) all += id;
+  SegmentContent c;
+  for (uint32_t row = 0; row < kIds; ++row) c.ids.push_back(eight_digits(row));  // the same lengths, normal places
+  c.metadata.resize(kIds);
+  expect_refused(with_section(segment_bytes(c), "ids.bytes", [&](Bytes& b) { b = bytes_of(all); }), "collide on purpose");
+  // The writer refuses what no reader would accept.
+  c.ids = colliding;
+  SimFs fs(1);
+  REQUIRE_OK(fs.create_folder("db"));
+  const Status refused = write_sample(fs, c).status();
+  CHECK_CODE(refused, Code::kInvalidArgument);
+  CHECK(refused.message().find("collide on purpose") != std::string::npos);
+  // A few collisions are normal. All of these ids and no other are found.
+  c.ids.resize(40);
+  c.metadata.resize(40);
+  OneFile disk(segment_bytes(c));
+  const auto reader = must(open_sample(disk.fs()));
+  check_same_content(*reader, c);
+  for (uint32_t row = 40; row < kIds; ++row) CHECK_FALSE(reader->find(colliding[row]).has_value());
 }
 
 TEST_CASE("random changes of a segment with right checksums never crash the reader") {

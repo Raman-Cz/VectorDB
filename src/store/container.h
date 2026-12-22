@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -69,6 +70,7 @@ class ContainerWriter {
   Status pad_body();
   Status write_chunks(ByteSpan bytes);
   Status write_end();
+  Status sync_file();
   std::unique_ptr<File> file_;
   FileIdentity identity_;
   Status first_error_;
@@ -83,6 +85,10 @@ class ContainerReader {
  public:
   // Reads and checks header, tail and footer. Does not read the sections.
   static Result<ContainerReader> open(std::unique_ptr<File> file, const FileIdentity& expected);
+  // For the manifest only. It is the file that says which database this is, so its id cannot be
+  // compared with anything. All other checks are the same.
+  static Result<ContainerReader> open_manifest(std::unique_ptr<File> file);
+  const Id16& database_id() const { return identity_.database_id; }
 
   bool has(const std::string& name) const;
   std::vector<std::string> names() const;
@@ -116,7 +122,8 @@ class ContainerReader {
   uint64_t chunk_length(uint64_t index) const;
   std::unique_ptr<File> file_;
   FileIdentity identity_{};
-  std::vector<Section> sections_;
+  std::vector<Section> sections_;           // in the order of the file
+  std::map<std::string, size_t> by_name_;  // position in sections_
   std::vector<uint32_t> chunk_checksums_;
   uint64_t body_size_ = 0;
   uint64_t file_size_ = 0;

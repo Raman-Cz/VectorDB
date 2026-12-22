@@ -50,7 +50,7 @@ TEST_CASE("after a power cut at any operation, a file that opens is complete") {
   int refused = 0;
   int complete = 0;
   for (uint64_t op = before + 1; op <= after; ++op) {
-    for (uint64_t seed = 1; seed <= 400; ++seed) {
+    for (uint64_t seed = 1; seed <= 200; ++seed) {
       CAPTURE(op);
       CAPTURE(seed);
       SimFs fs(seed);

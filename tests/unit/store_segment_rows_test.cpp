@@ -59,6 +59,14 @@ TEST_CASE("ids with every byte value, an empty id and long ids are found") {
   CHECK_FALSE(reader->find(std::string(99999, 'x')).has_value());
 }
 
+TEST_CASE("the key only spreads the ids, so a segment opens with any key") {
+  const SegmentContent content = sample_content(200);
+  OneFile disk(segment_bytes(content));
+  HashKey other = kKey;
+  other[0] ^= 1;
+  check_same_content(*must(open_sample(disk.fs(), other)), content);
+}
+
 TEST_CASE("an empty text and no text are two different things") {
   SegmentContent c = rows_with_ids({"a", "b", "c", "d"});
   c.texts[5] = {"", std::nullopt, "words", ""};
@@ -118,7 +126,7 @@ TEST_CASE("the file holds field numbers and no other names") {
   OneFile disk(segment_bytes(c));
   const auto reader = must(disk.open());
   const std::vector<std::string> expected = {
-      "rows", "ids.starts", "ids.bytes", "ids.table", "metadata.starts", "metadata.bytes", "text.2.starts", "text.2.present",
+      "rows", "ids.starts", "ids.bytes", "metadata.starts", "metadata.bytes", "text.2.starts", "text.2.present",
       "text.2.bytes", "text.9.starts", "text.9.present", "text.9.bytes", "vectors.1.rows", "vectors.1.data", "vectors.4.rows",
       "vectors.4.data", "extra.codes.1", "extra.empty"};
   CHECK(reader.names() == expected);
@@ -129,7 +137,8 @@ TEST_CASE("memory_bytes counts what the segment holds in memory, without the tex
   c.texts[1] = {std::string(100000, 'x'), "", "", ""};
   c.vectors[1] = {2, {0, 3}, {1, 2, 3, 4}};
   OneFile disk(segment_bytes(c));
-  // Two lists of starts, 4 id bytes, 8 places, one list of text starts, one word of bits, 2 rows, 4 floats.
+  // Two lists of starts, 4 id bytes, 8 places of the id table, one list of text starts, one word of bits,
+  // 2 rows, 4 floats.
   CHECK(must(open_sample(disk.fs()))->memory_bytes() == 40 + 4 + 32 + 40 + 40 + 8 + 8 + 16);
 }
 

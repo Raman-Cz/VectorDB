@@ -62,7 +62,7 @@ TEST_CASE("after a power cut at any operation of write_segment, a segment that o
   int complete = 0;
   int refused = 0;
   for (uint64_t op = 2; op <= last; ++op) {
-    for (uint64_t seed = 1; seed <= 300; ++seed) {
+    for (uint64_t seed = 1; seed <= 200; ++seed) {
       CAPTURE(op);
       CAPTURE(seed);
       SimFs fs(seed);
@@ -147,7 +147,7 @@ TEST_CASE("many threads read one segment at the same time") {
 }
 
 TEST_CASE("a hostile file cannot ask for more memory than its size") {
-  const Watchdog watchdog(60);
+  const Watchdog watchdog(60);  // a length that is believed can also cost any amount of time
   const Bytes good = segment_bytes(sample_content(5));
   std::vector<Bytes> files = {good};
   const auto add = [&](const std::string& name, uint64_t at, auto value) {

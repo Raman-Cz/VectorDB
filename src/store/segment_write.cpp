@@ -50,24 +50,6 @@ Status check_content(const SegmentContent& content) {
   return {};
 }
 
-// Also finds repeated ids, because two equal ids meet in the table.
-Result<std::vector<uint32_t>> build_id_table(const std::vector<std::string>& ids, const HashKey& key) {
-  const uint64_t places = format::id_table_places(ids.size());
-  std::vector<uint32_t> table(places, 0);
-  for (uint32_t row = 0; row < ids.size(); ++row) {
-    uint64_t place = format::first_place(ids[row], key, places);
-    // At least half of the places stay empty, so this loop ends.
-    for (; table[place] != 0; place = (place + 1) & (places - 1)) {
-      const uint32_t other = table[place] - 1;
-      if (ids[other] == ids[row] && !VW_PLANT("store.repeated_id_accepted")) {
-        return invalid("the rows " + std::to_string(other) + " and " + std::to_string(row) + " have the same id");
-      }
-    }
-    table[place] = row + 1;
-  }
-  return table;
-}
-
 // Copies numbers through a small buffer, because a file takes bytes only.
 template <class T>
 Status append_numbers(ContainerWriter& out, const std::vector<T>& numbers) {
@@ -131,15 +113,15 @@ Result<uint64_t> write_segment(Fs& fs, const std::string& folder, const Id16& da
                                const HashKey& key, const SegmentContent& content) {
   if (number == 0) return invalid("0 is not a file number");
   VW_TRY(check_content(content));
-  VW_ASSIGN(const std::vector<uint32_t> id_table, build_id_table(content.ids, key));
+  // The table is not stored. Building it finds repeated ids, and ids that no reader would accept.
+  const auto id_of = [&](uint32_t row) { return std::string_view(content.ids[row]); };
+  VW_TRY(format::build_id_table(static_cast<uint32_t>(content.ids.size()), id_of, key).status());
 
   VW_ASSIGN(auto file, fs.create(join_path(folder, file_name(FileKind::kSegment, number))));
   ContainerWriter out(std::move(file), {FileKind::kSegment, database_id, number});
   VW_TRY(out.add_section(format::kRows, rows_section(content)));
   VW_TRY(write_starts(out, format::kIdStarts, content.ids));
   VW_TRY(write_bytes(out, format::kIdBytes, content.ids));
-  VW_TRY(out.begin_section(format::kIdTable));
-  VW_TRY(append_numbers(out, id_table));
   VW_TRY(write_starts(out, format::kMetadataStarts, content.metadata));
   VW_TRY(write_bytes(out, format::kMetadataBytes, content.metadata));
   for (const auto& [field, texts] : content.texts) VW_TRY(write_text(out, field, texts));

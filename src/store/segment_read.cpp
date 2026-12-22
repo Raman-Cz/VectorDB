@@ -87,17 +87,9 @@ Status SegmentReader::load_starts(const std::string& name, uint64_t end, std::ve
 Status SegmentReader::load_ids() {
   VW_ASSIGN(id_bytes_, file_.read(format::kIdBytes));
   VW_TRY(load_starts(format::kIdStarts, id_bytes_.size(), id_starts_));
-  VW_TRY(read_numbers(file_, format::kIdTable, format::id_table_places(row_count_), id_table_));
-  if (!VW_PLANT("store.id_table_row_not_checked") && std::ranges::max(id_table_) > row_count_) {
-    return damaged("the id table names a row that does not exist");
-  }
-  // An id that the table does not find is a row that nobody can delete. This loop also finds two
-  // rows with one id, and a wrong key.
-  for (uint32_t row = 0; row < row_count_; ++row) {
-    if (find(id(row)) != row && !VW_PLANT("store.id_table_not_searched")) {
-      return damaged("the id table does not lead to row " + std::to_string(row) + " (or the key is wrong)");
-    }
-  }
+  auto table = format::build_id_table(row_count_, [this](uint32_t row) { return id(row); }, key_);
+  if (!table.ok()) return damaged(table.status().message());
+  id_table_ = std::move(table).value();
   return {};
 }
 
@@ -157,10 +149,10 @@ ByteSpan SegmentReader::metadata(uint32_t row) const {
 
 std::optional<uint32_t> SegmentReader::find(std::string_view wanted) const {
   const uint64_t places = id_table_.size();
-  // A hostile file can fill every place. The search then ends after one round.
-  const uint64_t limit = VW_PLANT("store.id_search_without_end") ? UINT64_MAX : places;
   uint64_t place = format::first_place(wanted, key_, places);
-  for (uint64_t step = 0; step < limit; ++step) {
+  // At least half of the places are empty, so the search ends early. The limit of one round holds
+  // even if that were wrong.
+  for (uint64_t step = 0; step < places; ++step) {
     const uint32_t entry = id_table_[place];
     if (entry == 0) return std::nullopt;
     if (id(entry - 1) == wanted) return entry - 1;
