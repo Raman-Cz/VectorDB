@@ -102,6 +102,22 @@ class RowsReader {
   const store::SegmentEntry& entry_;
 };
 
+// The fields that both schemas know are the same. The one in the segment can be older than the one
+// in the manifest. It can also be newer: a merge can run after a change that no flush has stored yet.
+Status check_origin(const sections::Origin& origin, const sections::FieldList& fields, const store::Schema& schema) {
+  const store::Schema& own = origin.schema;
+  if (own.collection != schema.collection || own.name != schema.name) return damaged("the origin names another collection");
+  if (sections::FieldList::of(own) != fields) return damaged("the origin and the field list name different fields");
+  const auto same = [](const auto& a, const auto& b) {
+    return std::ranges::all_of(a, [&](const auto& field) {
+      const auto other = std::ranges::find(b, field.id, [](const auto& f) { return f.id; });
+      return other == b.end() || *other == field;
+    });
+  };
+  if (same(own.vectors, schema.vectors) && same(own.texts, schema.texts) && same(own.fields, schema.fields)) return {};
+  return damaged("the origin describes a field in another way than the schema");
+}
+
 uint64_t memory_of(const store::SegmentReader& file, const std::map<uint32_t, SegmentVectors>& vectors,
                    const std::map<uint32_t, SegmentWords>& texts, const std::map<uint32_t, filter::FieldIndex>& indexes) {
   const auto bits = [](const Bitmap& rows) { return uint64_t{rows.words().capacity()} * sizeof(uint64_t); };
@@ -145,6 +161,10 @@ Result<std::shared_ptr<const Segment::Rows>> Segment::read_rows(Fs& fs, const st
     if (!index.ok()) return index.status().with_context("metadata field " + field.name);
     rows->indexes.emplace(field.id, std::move(index).value());
   }
+  VW_ASSIGN(const Bytes origin_bytes, file.extra(sections::kOrigin));
+  VW_ASSIGN(const sections::Origin origin, sections::Origin::read(origin_bytes));
+  if (!VW_PLANT("engine.origin_not_checked")) VW_TRY(check_origin(origin, rows->fields, schema));
+  rows->newest_seq = origin.newest_seq;
   rows->memory = memory_of(file, rows->vectors, rows->texts, rows->indexes);
   return std::shared_ptr<const Rows>(std::move(rows));
 }

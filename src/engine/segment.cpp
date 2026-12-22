@@ -78,6 +78,8 @@ bool Segment::has_text(uint32_t field, uint32_t row) const {
   return words != rows_->texts.end() && row < row_count() && words->second.present.test(row);
 }
 
+uint64_t Segment::written_seq(uint32_t) const { return rows_->newest_seq; }
+
 bool Segment::visible(uint32_t row, uint64_t seq) const { return seq < deleted_seq(row); }
 
 Bitmap Segment::visible_rows(uint64_t seq, uint32_t rows) const {

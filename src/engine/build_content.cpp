@@ -21,7 +21,7 @@ class ContentBuilder {
     for (const store::VectorField& field : schema_.vectors) VW_TRY(add_vectors(field));
     for (const store::TextField& field : schema_.texts) VW_TRY(add_text(field.id));
     VW_TRY(add_indexes());
-    add_field_list();
+    add_descriptions();
     return std::move(content_);
   }
 
@@ -53,6 +53,7 @@ class ContentBuilder {
       content_.ids.emplace_back(source.id(row));
       const ByteSpan metadata = source.metadata(row);
       content_.metadata.emplace_back(metadata.begin(), metadata.end());
+      newest_seq_ = std::max(newest_seq_, source.written_seq(row));
       return {};
     });
   }
@@ -134,15 +135,13 @@ class ContentBuilder {
     return {};
   }
 
-  void add_field_list() {
-    sections::FieldList fields;
-    for (const store::VectorField& field : schema_.vectors) fields.vectors.push_back(field.id);
-    for (const store::TextField& field : schema_.texts) fields.texts.push_back(field.id);
-    for (const store::IndexedField& field : schema_.fields) fields.indexed.push_back(field.id);
-    for (auto* list : {&fields.vectors, &fields.texts, &fields.indexed}) std::sort(list->begin(), list->end());
-    ByteWriter out;
-    fields.write(out);
-    content_.extra[sections::kFields] = out.take();
+  void add_descriptions() {
+    ByteWriter fields;
+    sections::FieldList::of(schema_).write(fields);
+    content_.extra[sections::kFields] = fields.take();
+    ByteWriter origin;
+    sections::Origin{schema_, VW_PLANT("engine.newest_seq_not_stored") ? 0 : newest_seq_}.write(origin);
+    content_.extra[sections::kOrigin] = origin.take();
   }
 
   const store::Schema& schema_;
@@ -150,6 +149,7 @@ class ContentBuilder {
   const HashKey& key_;
   ThreadPool& pool_;
   store::SegmentContent content_;
+  uint64_t newest_seq_ = 0;
 };
 
 }  // namespace
