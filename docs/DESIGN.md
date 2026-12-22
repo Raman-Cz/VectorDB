@@ -89,7 +89,7 @@ File name: `<number>.wal`. Integers are little-endian.
 | Field | Bytes | Meaning |
 |---|---|---|
 | magic | 4 | marks a group |
-| crc | 4 | CRC32C of the database's 16 secret bytes, then everything after this field, without padding |
+| crc | 4 | CRC32C of the database's 16 secret bytes, the file number (8), the position of the group in the file (8), then everything after this field, without padding |
 | length | 4 | payload bytes, at most 64 MiB plus the request headers |
 | count | 4 | requests in the group. 0 means a seal |
 | epoch | 8 | goes up at each open |
@@ -102,7 +102,10 @@ File name: `<number>.wal`. Integers are little-endian.
 
 - A group never shares a block with an earlier group. A torn write then cannot damage confirmed data, if the drive leaves other 4096-byte blocks alone.
 - The secret bytes are in the manifest. No client ever sees them. Without them, stored data could look like a group.
+- The file number and the position are part of the checksum but are not stored. A copy of a group in any other place is then never valid, for example inside a row that holds a copy of a log file.
 - **Seal:** after 200 ms without writes, and at close: sync the log, write one empty group with the new `durable_group`, sync again.
+
+- **The checksum is not a signature.** A client that cannot read the folder could guess a valid checksum with a chance of 1 in 2^32 for each block that it stores: about 4 in a million for a full 64 MiB request. A right guess matters only if a power cut tears exactly that request. The database then refuses to open, and `salvage` reads it. Nothing is lost or shown.
 
 **Rotation** (start of a new file)
 1. If the old file has groups that are not synced, sync it.
@@ -139,7 +142,7 @@ MANIFEST             the list of live files and marks
 00000035.graph       graph of one vector field in one segment
 ```
 
-- Files are created with "must be new" and "do not follow links". `MANIFEST.tmp` is the only name that is overwritten.
+- Files are created with "must be new" and "do not follow links". `MANIFEST.tmp` is the only name that is used again: the old file is removed first, and then a new one is created. The old file is never emptied in place, because it could be a second name of `MANIFEST`.
 - **File numbers are never reused.** The next number is one above the highest number in the manifest **and** in the folder.
 
 **Container** for segments, graphs and the manifest:
@@ -147,6 +150,9 @@ MANIFEST             the list of live files and marks
 - sections that start on 64-byte boundaries;
 - a footer that lists each section (type, name, offset, length) and one CRC32C for each 64 KiB of the file body;
 - a tail of fixed size: footer position, footer length, footer CRC32C, magic.
+
+A file is synced once, after its tail. The manifest names it only after that. A file that no manifest names can have a valid tail and a torn body, and the checksums then find it.
+A container has at most 16 GiB, and `MANIFEST` at most 64 MiB. The reader refuses more before it takes any memory.
 
 Every byte is checked before use. **After the checksum passes, every offset, length, count and row number is still checked against its limit.** An unknown reader flag means "refuse to open".
 
@@ -253,6 +259,8 @@ If a graph finds fewer than `min(k, matches)` rows, scan that segment.
 
 - **Words:** runs of letters, marks and digits, in lower case. `E1234` and `404` are words. Chinese, Japanese and Korean text is split into pairs of characters. The Unicode tables are generated from Unicode data and stored in the code.
 - **Not done in v0.1:** Unicode normalization and word stems. `é` as one character and `é` as two characters are different words.
+  Thai, Lao, Khmer and Burmese are written without spaces. Such a text becomes one long word, cut at 128 bytes, so keyword search does not work for them.
+- An invisible joiner (U+200C, U+200D) inside a word is left out. Hindi and Persian words then stay whole.
 - **Score:** BM25 with `k1 = 1.2`, `b = 0.75`. Row count, average length and word counts use **only rows visible in the snapshot**, over all segments, without the filter. A merge then never changes a score.
 - A text query without any word is an error.
 - **Hybrid:** each side gives its best `max(100, 4 × k)` rows, after all segments are joined. Ranks start at 1. A row scores `1 / (60 + rank)` on each side.
@@ -261,6 +269,7 @@ If a graph finds fewer than `min(k, matches)` rows, scan that segment.
 
 The rules are in `API.md` section 6. Each rule gives true or false for a row, and `not` flips it.
 Declared fields use the field index. Other fields are read row by row. Both must give the same answer, and a test compares them.
+A filter asks the time limit while it runs. After a stop, only rows that were checked completely can be in the answer, and `stopped_early` is true. A delete by filter has no time limit, and it may use declared fields only.
 
 ## 12. Purge, backup, check, salvage
 
@@ -306,6 +315,8 @@ A backup needs no flush. It costs up to 256 MiB of log for each live log.
 - After a bulk load, a search visits several segments. The review measured 2.0 times the time of one graph at equal recall.
 - macOS ARM64 is tested. Linux has build files, but nothing has run there yet. Windows is not supported.
 - We cannot test a real power cut. We test a simulated one.
+- After a power cut, some drives report a read error for a block that they were writing. The database then refuses to open, because a read error can also hide confirmed data. `salvage` reads the rest.
+- A file that somebody else wrote with correct checksums can hold an index that does not fit its rows. This can give wrong answers, but no access outside of memory. The check command compares the index with the rows.
 - If other programs fill the disk, an open can fail, because it must write the rows of the log. No data is lost. Free some space and open again.
 - A backup has the same database id and file numbers as the original. Do not copy single files from one folder to the other.
 - Do not place the folder in a synced or network folder.
@@ -327,7 +338,7 @@ A backup needs no flush. It costs up to 256 MiB of log for each live log.
 
 **After every crash, the checker requires:** all confirmed writes are present; the state equals the first `k` requests for one `k`; no deleted row returns; a second recovery changes nothing; every listed file is valid; every live row is found by an exact search; the database accepts new writes.
 
-**A pure crash must never cause a refusal to open.** A bit flip may cause one, but never a wrong answer, except for damage in the last log group (section 5).
+**A pure crash must never cause a refusal to open.** (A drive that reports a read error after the crash is the exception, see section 15.) A bit flip may cause one, but never a wrong answer, except for damage in the last log group (section 5).
 
 **Planted bugs:** all 17 findings of review A, all findings of review A2 that concern the engine, findings S1, S2, S5, S6, S8, S10 and S13 of review B, and the list in report 07.
 Three of them need care, because a second rule hides them or because they are rare:

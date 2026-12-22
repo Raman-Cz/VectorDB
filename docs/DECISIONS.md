@@ -169,6 +169,16 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 - **Rejected: keep the table and limit the steps.** It keeps a part of the file that costs more than it saves.
 - **Change our mind if** ids no longer fit in memory. Then a table on disk is needed.
 
+### D29. Memtables and segments look the same to a reader
+- **Choice:** one interface (`RowSource`) for every place that holds rows. A search, a flush, a merge, a purge and `salvage` use only this interface. One function builds the content of every new segment.
+- **Why:** each rule then exists once. A row that is wrong in a merge would also be wrong in a flush, where the model test finds it sooner.
+- **Rejected: a special path for each case.** It can be faster, for example by copying whole sections in a merge. It doubles the places where a row can get lost.
+- **Cost:** a merge computes codes and keyword lists again.
+
+### D30. Several text fields: the scores are added
+- **Why:** it is the simplest rule that a user can check by hand, and each field keeps its own statistics.
+- **Rejected: one common statistic over all fields (BM25F).** It ranks titles against long bodies better, but it needs a weight for each field, and nobody has asked for weights yet.
+
 ## Process
 
 ### D24. Tests are checked too
@@ -177,3 +187,4 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 
 ### D25. We publish results that make us look bad
 - **Choice:** benchmark scripts, raw output, and a "when to use something else" page ship with the code. The label is `v0.1 alpha`, and the README says that AI agents wrote the code, and which parts the owner has reviewed.
+- **Rule for hnswlib:** it has fast distance code for Intel processors only. On ARM we compare with a version that uses NEON distance code (`bench/baseline/hnswlib_neon.cpp`), and we show both. With NEON code, hnswlib answered 1.2 to 1.5 times more queries per second on GloVe (100,000 rows, 50 numbers).
