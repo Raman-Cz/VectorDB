@@ -71,7 +71,7 @@ TEST_CASE("a delete by filter may use declared fields only, on every level of th
   const filter::Filter declared{filter::Op::kEq, "tenant", {value("t")}, {}};
   const filter::Filter undeclared{filter::Op::kEq, "lang", {value("en")}, {}};
   CHECK(must(rows(declared)).size() == 1);
-  CHECK_CODE(rows(undeclared).status(), Code::kInvalidArgument);
-  CHECK_CODE(rows({filter::Op::kOr, "", {}, {declared, {filter::Op::kNot, "", {}, {undeclared}}}}).status(), Code::kInvalidArgument);
+  CHECK_CODE(rows(undeclared).status(), Code::kNotFound);
+  CHECK_CODE(rows({filter::Op::kOr, "", {}, {declared, {filter::Op::kNot, "", {}, {undeclared}}}}).status(), Code::kNotFound);
   CHECK_CODE(rows({filter::Op::kNot, "", {}, {}}).status(), Code::kInvalidArgument);
 }
