@@ -152,7 +152,8 @@ TEST_CASE("words of random text are never empty, never too long and always valid
   const uint64_t seed = test::seed_or(3);
   CAPTURE(seed);
   std::mt19937_64 random(seed);
-  const std::vector<std::string> pieces = {"a", "Z", "7", "é", "\u0301", "北", "か", "\u3099", "한", " ", "-", "😀", "ि", "क", "𠀀"};
+  const std::vector<std::string> pieces = {"a", "Z", "7", "é", "\u0301", "北", "か", "\u3099",
+                                           "한", " ", "-", "😀", "ि", "क", "𠀀"};
   for (int round = 0; round < 3000; ++round) {
     std::string text;
     for (uint64_t i = random() % 120; i > 0; --i) text += pieces[random() % (round % 2 == 0 ? pieces.size() : 5)];
