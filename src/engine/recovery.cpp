@@ -118,6 +118,7 @@ class Opening {
     const auto apply = [&](const wal::GroupHeader& header, ByteSpan payload) { return apply_group(header, payload); };
     const auto report = wal::read_logs(fs_, shared_.folder, {manifest_.database_id, manifest_.secret}, manifest_.oldest_log,
                                        manifest_.first_group, manifest_.durable_group, apply);
+    if (!report.ok() && VW_PLANT("engine.log_error_is_the_end")) return {};
     if (!report.ok()) return report.status().with_context("read the log");
     next_group_ = report->next_group;
     epoch_ = std::max(epoch_, report->last_epoch);
@@ -144,6 +145,9 @@ class Opening {
                      ", expected " + std::to_string(state_.seq() + 1));
     }
     VW_ASSIGN(std::vector<Request> requests, read_requests(payload, header.count));
+    if (VW_PLANT("engine.replay_deletes_first")) {
+      std::ranges::stable_partition(requests, [](const Request& r) { return std::holds_alternative<DeleteRows>(r); });
+    }
     for (Request& request : requests) {
       auto change = state_.check_logged(std::move(request));
       if (!change.ok()) return change.status().with_context("request " + std::to_string(state_.seq() + 1));
@@ -171,7 +175,8 @@ class Opening {
   // it must be safe. It stays what it was: its marks and schemas belong to its flushed_seq.
   Status write_manifest_again() {
     shared_.next_file = std::max(manifest_.next_file_number, VW_PLANT("engine.file_number_from_manifest") ? 1 : files_.highest + 1);
-    manifest_.epoch = epoch_ + 1;
+    manifest_.epoch = epoch_ + (VW_PLANT("engine.epoch_not_raised") ? 0 : 1);
+    if (VW_PLANT("engine.new_marks_in_old_manifest")) manifest_.segments = state_.entries(manifest_.flushed_seq);
     ++manifest_.generation;
     manifest_.next_file_number = shared_.next_file.load();
     if (VW_PLANT("engine.no_empty_manifest_first")) return {};  // planted together, see DESIGN.md section 16

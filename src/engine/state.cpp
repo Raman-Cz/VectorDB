@@ -71,8 +71,10 @@ Result<Change> State::check_logged(Request request) const {
   }, request);
   const Collection* collection = find(number);
   if (collection == nullptr) return damaged("the log changes collection " + std::to_string(number) + ", which does not exist");
-  if (const auto* removed = std::get_if<DeleteRows>(&request)) {
-    for (const std::string& id : removed->ids) {
+  // A deleted row may be missing here: the manifest holds every mark that was known when it was
+  // written, also marks of requests that are only in the log.
+  if (VW_PLANT("engine.replayed_delete_must_find_its_row") && std::holds_alternative<DeleteRows>(request)) {
+    for (const std::string& id : std::get<DeleteRows>(request).ids) {
       if (!locate(*collection, id).has_value()) return damaged("the log deletes the row " + id + ", which does not exist");
     }
   }
@@ -104,6 +106,14 @@ const Collection* State::find(const std::string& name) const {
 const Collection* State::find(uint64_t collection) const {
   const auto it = collections_.find(collection);
   return it == collections_.end() || it->second.dropped_at != 0 ? nullptr : &it->second;
+}
+
+std::vector<std::shared_ptr<const store::Schema>> State::schemas() const {
+  std::vector<std::shared_ptr<const store::Schema>> out;
+  for (const auto& [number, collection] : collections_) {
+    if (collection.dropped_at == 0) out.push_back(collection.schema);
+  }
+  return out;
 }
 
 std::optional<State::Place> State::locate(const Collection& collection, std::string_view id) {
@@ -201,7 +211,7 @@ Applied State::remove(const DeleteRows& request, uint64_t time_ms) {
   Applied applied;
   for (const std::string& id : request.ids) {
     const auto place = locate(collection, id);
-    VW_CHECK(place.has_value());
+    if (!place.has_value()) continue;  // only in a replay, see check_logged()
     remove_row(collection, *place, time_ms);
     ++applied.deleted;
   }
@@ -249,8 +259,8 @@ std::shared_ptr<const SealedSet> State::seal(uint64_t next_log, uint64_t first_g
   sealed->next_collection = next_collection_;
   sealed->next_log = next_log;
   sealed->first_group = first_group;
+  sealed->schemas = schemas();
   for (auto& [number, collection] : collections_) {
-    if (collection.dropped_at == 0) sealed->schemas.push_back(collection.schema);
     if (collection.growing == nullptr) continue;
     const std::shared_ptr<Table> table = std::exchange(collection.growing, nullptr);
     table->oldest_mark_ms = 0;  // rows that are marked already do not reach the segment
@@ -283,7 +293,7 @@ store::SegmentEntry State::entry_with_marks(const LiveSegment& segment) {
 std::vector<store::SegmentEntry> State::entries(uint64_t flushed_seq) const {
   std::vector<store::SegmentEntry> out;
   for (const auto& [number, collection] : collections_) {
-    const bool gone = collection.dropped_at != 0 && collection.dropped_at <= flushed_seq;
+    const bool gone = collection.dropped_at != 0 && collection.dropped_at <= flushed_seq && !VW_PLANT("engine.dropped_segments_stay");
     if (gone) continue;
     for (const LiveSegment& segment : collection.segments) out.push_back(entry_with_marks(segment));
   }

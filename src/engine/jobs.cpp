@@ -104,6 +104,12 @@ void Jobs::take_turn(std::deque<Waiting*>& taken) {
   if (!shared_.health.read_only()) return;
   // Everybody who still waits gets an answer now. These calls are surely not in the log.
   refuse_all(taken, shared_.health.error());
+  wake_flush_callers();
+}
+
+void Jobs::wake_flush_callers() {
+  // The lock closes the moment between their last look and their sleep.
+  { std::lock_guard lock(mutex_); }
   flushed_.notify_all();
 }
 
@@ -130,14 +136,15 @@ void Jobs::work(std::deque<Waiting*>& taken) {
 }
 
 bool Jobs::flush_is_asked() const {
-  return flush_target_ > view().flushed_seq.load() && committer_->has_unsealed() && committer_->sealed_count() < kMaxSealed &&
-         !shared_.health.read_only();
+  return flush_target_ > committer_->sealed_seq() && committer_->sealed_count() < kMaxSealed && !shared_.health.read_only();
 }
 
 bool Jobs::retry_is_due() const { return shared_.env.clock.steady_ms() >= retry_at_ms_; }
 
 bool Jobs::must_wake(const std::deque<Waiting*>& taken) const {
   if (stopping_ || !queue_.empty()) return true;
+  // The flush worker can have ended the writing. Then nothing else is left to do.
+  if (shared_.health.read_only()) return !taken.empty();
   if (stage_ == Stage::kBuilt && retry_is_due()) return true;
   if (!taken.empty() && !(committer_->puts_must_wait() && !is_delete(taken.front()->call))) return true;
   return flush_is_asked() && retry_is_due();
@@ -220,6 +227,7 @@ Status Jobs::build_ready() {
     stage_ = Stage::kBuilt;
   }
   wake_committer_.notify_one();
+  if (shared_.health.read_only()) wake_flush_callers();
   if (status.ok() || !shared_.options.manual) return status;
   std::lock_guard turn(turn_);
   return publish_built();

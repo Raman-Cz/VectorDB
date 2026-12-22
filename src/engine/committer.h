@@ -91,6 +91,7 @@ class Committer {
   bool wants_flush() const;
   // Requests that no sealed memtable holds yet.
   bool has_unsealed() const { return state_.seq() > last_sealed_seq_; }
+  uint64_t sealed_seq() const { return last_sealed_seq_; }
   size_t sealed_count() const { return sealed_.size(); }
   std::shared_ptr<const SealedSet> oldest_sealed() const { return sealed_.empty() ? nullptr : sealed_.front(); }
   // Starts a new log and ends the memtable. kResourceExhausted: nothing changed.

@@ -117,6 +117,7 @@ class State {
   size_t collection_count() const { return names_.size(); }
   const Collection* find(const std::string& name) const;  // null: it does not exist
   const Collection* find(uint64_t collection) const;      // null also after a drop
+  std::vector<std::shared_ptr<const store::Schema>> schemas() const;  // of the collections that exist
   // The place of a row that is visible now.
   struct Place {
     const RowSource* source = nullptr;

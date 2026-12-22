@@ -2,6 +2,7 @@
 
 #include <unistd.h>
 
+#include <atomic>
 #include <condition_variable>
 #include <map>
 #include <mutex>
@@ -104,7 +105,7 @@ class Database::Impl {
   std::unique_ptr<FolderLock> lock;
   RecoveryReport report;
   std::unique_ptr<Jobs> jobs;
-  bool closed = false;
+  std::atomic<bool> closed{false};
 };
 
 Database::Database(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -147,7 +148,7 @@ Result<std::shared_ptr<Database>> Database::open(Env& env, const std::string& fo
 
 Status Database::close() {
   if (impl_->forked()) return impl_->usable();
-  if (std::exchange(impl_->closed, true)) return {};
+  if (impl_->closed.exchange(true)) return {};
   OpenFolders::instance().set(impl_->key, nullptr);
   const Status status = impl_->jobs->stop();
   impl_->lock.reset();

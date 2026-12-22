@@ -56,6 +56,7 @@ class Jobs {
   std::chrono::milliseconds wait_time() const;
   bool retry_is_due() const;
   bool flush_is_asked() const;
+  void wake_flush_callers();
 
   // These run on the committer's thread, or on the caller's in manual mode. They need turn_.
   Status seal_memtable();

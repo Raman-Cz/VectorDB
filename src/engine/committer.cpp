@@ -23,6 +23,7 @@ Committer::Committer(Shared& shared, State state, store::Manifest manifest, wal:
 }
 
 Status Committer::stop_on(const Status& error) {
+  if (VW_PLANT("engine.goes_on_after_an_error")) return error;
   if (!error.ok()) shared_.health.stop_writing(error);
   return error;
 }
@@ -109,7 +110,7 @@ void Committer::publish_view() {
 
 Status Committer::sync_log() {
   VW_TRY(check_health());
-  VW_TRY(stop_on(log_.sync()));
+  if (!VW_PLANT("engine.timed_sync_does_nothing")) VW_TRY(stop_on(log_.sync()));
   view_.durable_seq = state_.seq();
   return {};
 }
@@ -163,7 +164,10 @@ Status Committer::seal_memtable() {
   if (!VW_PLANT("engine.old_log_not_synced")) VW_TRY(sync_log());
   const uint64_t number = shared_.take_file_number();
   auto next = wal::LogWriter::create(shared_.env.fs, shared_.folder, identity_of(manifest_), number, manifest_.epoch, log_.next_group());
-  if (next.status().code() == Code::kResourceExhausted) return next.status();
+  if (next.status().code() == Code::kResourceExhausted) {
+    disk_full_ = true;  // a flush that cannot begin has failed too
+    return next.status();
+  }
   VW_TRY(stop_on(next.status()));
   log_ = std::move(next).value();
   logs_.push_back(number);
@@ -203,13 +207,21 @@ Status Committer::publish_flush(FlushResult& flush) {
   State::copy_new_marks(flush);
   store::Manifest next = manifest_;
   next.flushed_seq = VW_PLANT("engine.flushed_seq_is_the_newest") ? state_.seq() : sealed.seq;
+  if (VW_PLANT("engine.flushed_seq_plus_one")) ++next.flushed_seq;
   next.next_collection = VW_PLANT("engine.next_collection_not_stored") ? manifest_.next_collection : sealed.next_collection;
   next.oldest_log = sealed.next_log;
   next.first_group = sealed.first_group;
   next.schemas.clear();
-  for (const auto& schema : sealed.schemas) next.schemas.push_back(*schema);
+  for (const auto& schema : VW_PLANT("engine.newest_schemas_stored") ? state_.schemas() : sealed.schemas) {
+    next.schemas.push_back(*schema);
+  }
   next.segments = state_.entries(sealed.seq);
   for (const FlushPart& part : flush.parts) next.segments.push_back(State::entry_with_marks(part.segment));
+  if (VW_PLANT("engine.old_logs_deleted_first")) {
+    for (const uint64_t number : logs_) {
+      if (number < sealed.next_log) static_cast<void>(shared_.env.fs.remove(join_path(shared_.folder, wal::log_name(number))));
+    }
+  }
   const Status published = publish_manifest(std::move(next));
   if (published.code() == Code::kResourceExhausted) disk_full_ = true;
   VW_TRY(published);
