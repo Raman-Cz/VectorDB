@@ -4,16 +4,12 @@
 #include <utility>
 
 #include "engine_test_bench.h"
+#include "engine_test_secret.h"
 
 using namespace vw;
 using namespace vw::test;
 
 namespace {
-
-bool possible(const Database& db, Step step) {
-  const std::vector<Step> steps = db.possible_steps();
-  return std::ranges::find(steps, step) != steps.end();
-}
 
 void flush(Machine& m) { must(m.db->flush()); }
 

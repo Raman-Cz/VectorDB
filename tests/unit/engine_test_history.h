@@ -26,6 +26,7 @@ struct Known {
   uint64_t written = 0;    // the highest seq that was confirmed at all
   uint64_t possible = 0;   // one more than `written` if a request ended with kOutcomeUnknown
   uint64_t epoch = 0;
+  uint64_t purged = 0;     // the highest purged_seq that somebody has seen
   std::string failed_action;  // empty: all of them worked
   Status failure;
 };
@@ -77,6 +78,7 @@ class History {
     CHECK_FALSE(stats.read_only);
     CHECK(stats.durable_seq == stats.seq);
     CHECK(stats.flushed_seq == stats.seq);
+    CHECK(stats.purged_seq >= known.purged);
     check_files(m);
   }
 
@@ -97,6 +99,8 @@ class History {
     known.safe = stats.durable_seq;
     known.written = known.possible = stats.seq;
     known.epoch = stats.epoch;
+    CHECK(stats.purged_seq >= known.purged);
+    known.purged = stats.purged_seq;
     if (!record) return;
     const auto [state, is_new] = states_.emplace(stats.seq, contents(*m.db));
     CHECK(state->second == contents(*m.db));  // background work changes nothing that a user sees
@@ -136,6 +140,9 @@ inline Action step_action(const std::string& name, Step step) {
 }
 inline Action flush_action() {
   return {"flush", [](Machine& m) { return m.db->flush().status(); }};
+}
+inline Action purge_action() {
+  return {"purge", [](Machine& m) { return m.db->purge().status(); }};
 }
 inline Action reopen_action() {
   return {"close and open", [](Machine& m) {

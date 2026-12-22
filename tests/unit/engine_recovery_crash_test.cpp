@@ -202,7 +202,7 @@ TEST_CASE("random workloads: a crash at a random operation, and another one duri
         case 0: case 1: case 2: actions.push_back(put_action(id, i, level)); break;
         case 3: actions.push_back(set_action(id, i, level)); break;
         case 4: actions.push_back(remove_action(id, level)); break;
-        case 5: actions.push_back(flush_action()); break;
+        case 5: actions.push_back(pick(3) == 0 ? purge_action() : flush_action()); break;
         case 6: if (pick(4) == 0) actions.push_back(reopen_action()); break;
         case 7:
           if (pick(4) == 0) {

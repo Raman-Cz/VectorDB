@@ -1,68 +1,15 @@
 // A purge promises that no file in the folder holds a row that was deleted up to its seq.
-#include <algorithm>
-#include <functional>
-#include <map>
 #include <utility>
 
 #include "engine_test_bench.h"
+#include "engine_test_secret.h"
 
 using namespace vw;
 using namespace vw::test;
 
 namespace {
 
-bool possible(const Database& db, Step step) {
-  const std::vector<Step> steps = db.possible_steps();
-  return std::ranges::find(steps, step) != steps.end();
-}
-
-std::vector<std::string> files_with(SimFs& fs, const Bytes& needle) {
-  std::vector<std::string> out;
-  for (const std::string& name : must(fs.list("db"))) {
-    const Bytes content = fs.content("db/" + name).value();
-    if (!std::ranges::search(content, needle).empty()) out.push_back(name);
-  }
-  return out;
-}
-Bytes bytes_of(const std::string& text) { return {text.begin(), text.end()}; }
-Bytes bytes_of(const std::vector<float>& numbers) {
-  ByteWriter out;
-  for (const float number : numbers) out.put(number);
-  return out.take();
-}
-
-// What a deleted row must not leave behind.
-const std::vector<float> kVector = {0.123456F, 0.654321F};
-Row secret_row(const std::string& id = "secretid") {
-  return {id, {{"v", kVector}}, {{"body", "secretword and more"}}, {{"n", value(1)}, {"free", value("secretvalue")}}};
-}
-std::map<std::string, Bytes> secrets() {
-  return {{"id", bytes_of(std::string("secretid"))}, {"vector", bytes_of(kVector)}, {"text", bytes_of(std::string("secretword and more"))},
-          {"word", bytes_of(std::string("secretword"))}, {"metadata", bytes_of(std::string("secretvalue"))}};
-}
-void check_gone(SimFs& fs) {
-  for (const auto& [what, needle] : secrets()) {
-    CAPTURE(what);
-    CHECK(files_with(fs, needle).empty());
-  }
-}
-
-// Runs every step that is possible, and `between` before each, until the purge has reached its target.
-void run_purge(Machine& m, uint64_t target, const std::function<void()>& between = [] {}) {
-  for (int i = 0; m.db->stats().purged_seq < target; ++i) {
-    REQUIRE(i < 100);
-    between();
-    bool ran = false;
-    for (const Step step : {Step::kMergePublish, Step::kFlushPublish, Step::kMergeBuild, Step::kFlushBuild}) {
-      if (ran || !possible(*m.db, step)) continue;
-      REQUIRE_OK(m.db->run_step(step));
-      ran = true;
-    }
-    REQUIRE(ran);
-  }
-}
-
-// The same for a bench: only the committer and the build of a rewrite.
+// Every rewrite of a purge, without a Database.
 void run_parts(Bench& bench) {
   while (auto work = bench.committer().next_job()) {
     REQUIRE_OK(bench.committer().publish_job(must(build_rewrite(bench.shared, *std::move(work)))));
