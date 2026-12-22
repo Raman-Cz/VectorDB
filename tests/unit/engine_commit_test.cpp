@@ -111,6 +111,26 @@ TEST_CASE("a `disk` write that changes nothing makes safe what it has seen") {
   }
 }
 
+TEST_CASE("question 43: the sync for a `disk` write that changes nothing counts like every other one") {
+  for (const bool fails : {false, true}) {
+    CAPTURE(fails);
+    DocsMachine m;
+    m.put("a", 1, Durability::kOs);
+    CHECK(m.db->stats().durable_seq == 1);
+    if (fails) m.fs.fail_sync_at(m.fs.operations() + 1);
+    const auto removed = m.db->remove("docs", {"zz"});
+    if (fails) {
+      CHECK_CODE(removed.status(), Code::kOutcomeUnknown);
+      CHECK(m.db->stats().read_only);
+      CHECK(m.db->stats().durable_seq == 1);
+    } else {
+      CHECK(must(removed).seq == 2);
+      CHECK(removed->durability == Durability::kDisk);
+      CHECK(m.db->stats().durable_seq == 2);
+    }
+  }
+}
+
 TEST_CASE("a purge age is reached although somebody sets the wall clock back") {
   struct TwoClocks : Clock {
     uint64_t wall_ms() override { return wall; }
