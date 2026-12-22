@@ -1,0 +1,181 @@
+// Helpers for the tests of the log. The bytes of headers and groups are written here a second
+// time, from the format table and with the plain checksum, so that a change of the format by
+// accident fails a test. The forged groups of the hostile tests come from here too.
+#pragma once
+
+#include <algorithm>
+#include <optional>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "base/checksum.h"
+#include "fs/sim_fs.h"
+#include "test_util.h"
+#include "wal/wal.h"
+
+namespace vw::test {
+
+inline constexpr uint64_t kBlock = 4096;
+
+inline wal::Identity sample_identity() {
+  wal::Identity identity{};
+  for (size_t i = 0; i < 16; ++i) {
+    identity.database_id[i] = static_cast<uint8_t>(i + 1);
+    identity.secret[i] = static_cast<uint8_t>(200 - i);
+  }
+  return identity;
+}
+
+// Bytes that differ from place to place, so that a wrong position is seen.
+inline Bytes pattern(size_t size, uint64_t seed) {
+  std::mt19937_64 random(seed);
+  Bytes out(size);
+  for (uint8_t& byte : out) byte = static_cast<uint8_t>(random());
+  return out;
+}
+
+inline Bytes raw_header(uint64_t number, uint64_t epoch, uint64_t first_group,
+                        const wal::Identity& identity = sample_identity()) {
+  ByteWriter out;
+  out.put_bytes(as_bytes("vecwellL"));
+  out.put(uint32_t{1});
+  out.put(uint32_t{0});
+  out.put(uint32_t{0});
+  out.put(uint32_t{0});
+  out.put_bytes(identity.database_id);
+  out.put(number);
+  out.put(epoch);
+  out.put(first_group);
+  out.pad_to(kBlock);
+  out.patch(kBlock - 4, crc32c_portable(out.span().first(kBlock - 4)));
+  return out.take();
+}
+// Writes a correct checksum again after a test has changed a field of the file header.
+inline void repair_header(Bytes& file) {
+  const uint32_t checksum = crc32c_portable(ByteSpan(file).first(kBlock - 4));
+  std::memcpy(file.data() + kBlock - 4, &checksum, sizeof checksum);
+}
+
+// The group without the zeros behind it.
+inline Bytes raw_group(const wal::GroupHeader& header, ByteSpan payload, const wal::Id16& secret = sample_identity().secret) {
+  ByteWriter out;
+  out.put_bytes(secret);
+  out.put(static_cast<uint32_t>(payload.size()));
+  out.put(header.count);
+  out.put(header.epoch);
+  out.put(header.group);
+  out.put(header.first_seq);
+  out.put(header.durable_group);
+  out.put(header.time_ms);
+  out.put(uint64_t{0});
+  out.put_bytes(payload);
+  const uint32_t checksum = crc32c_portable(out.span());
+  ByteWriter group;
+  group.put_bytes(as_bytes("vwlg"));
+  group.put(checksum);
+  group.put_bytes(out.span().subspan(secret.size()));
+  return group.take();
+}
+
+// A log file that a test builds by hand, with any numbers it likes.
+class Image {
+ public:
+  Image(uint64_t number, uint64_t epoch, uint64_t first_group)
+      : number_(number), epoch_(epoch), bytes_(raw_header(number, epoch, first_group)) {}
+  Image& group(uint64_t group, uint64_t durable, const Bytes& payload = bytes_of("payload")) {
+    return group_of_epoch(epoch_, group, durable, payload);
+  }
+  Image& group_of_epoch(uint64_t epoch, uint64_t group, uint64_t durable, const Bytes& payload = bytes_of("payload")) {
+    return add(raw_group({1, epoch, group, group * 10, durable, 5}, payload));
+  }
+  // Any bytes, and zeros up to the next block.
+  Image& add(const Bytes& bytes) {
+    starts_.push_back(bytes_.size());
+    bytes_.insert(bytes_.end(), bytes.begin(), bytes.end());
+    bytes_.resize((bytes_.size() + kBlock - 1) / kBlock * kBlock);
+    return *this;
+  }
+  // Damages the first block of the group with this index.
+  Image& damage(size_t index) {
+    bytes_[starts_.at(index) + 20] ^= 1;
+    return *this;
+  }
+  Image& damage_header() {
+    bytes_[100] ^= 1;
+    return *this;
+  }
+  Image& cut(uint64_t size) {
+    bytes_.resize(size);
+    return *this;
+  }
+  uint64_t number() const { return number_; }
+  uint64_t start(size_t index) const { return starts_.at(index); }
+  const Bytes& bytes() const { return bytes_; }
+
+ private:
+  uint64_t number_;
+  uint64_t epoch_;
+  Bytes bytes_;
+  std::vector<uint64_t> starts_;
+};
+
+struct Read {
+  Status status;
+  wal::LogReport report;
+  std::vector<wal::GroupHeader> headers;
+  std::vector<Bytes> payloads;
+  std::vector<uint64_t> numbers() const {
+    std::vector<uint64_t> out;
+    for (const auto& h : headers) out.push_back(h.group);
+    return out;
+  }
+  // The reason is part of the check. A test that only expects "damaged" can pass for a wrong reason.
+  bool refused(const std::string& reason) const {
+    return status.code() == Code::kDamaged && status.message().find(reason) != std::string::npos;
+  }
+};
+
+inline Read read_folder(Fs& fs, uint64_t oldest, uint64_t first_group, uint64_t safe_group,
+                        const std::string& folder = "db", const wal::Identity& identity = sample_identity()) {
+  Read read;
+  auto result = wal::read_logs(fs, folder, identity, oldest, first_group, safe_group,
+                               [&](const wal::GroupHeader& header, ByteSpan payload) {
+                                 read.headers.push_back(header);
+                                 read.payloads.emplace_back(payload.begin(), payload.end());
+                                 return Status();
+                               });
+  read.status = result.status();
+  if (result.ok()) read.report = std::move(result).value();
+  return read;
+}
+
+// A simulated disk with the folder "db".
+class Disk {
+ public:
+  explicit Disk(uint64_t seed = 1) : fs(seed) {
+    REQUIRE_OK(fs.create_folder("db"));
+    REQUIRE_OK(fs.sync_folder("."));
+  }
+  void put(const std::string& name, const Bytes& bytes) {
+    auto file = must(fs.create("db/" + name));
+    REQUIRE_OK(file->write_at(0, bytes));
+    REQUIRE_OK(file->sync(SyncKind::kData));
+    REQUIRE_OK(fs.sync_folder("db"));
+  }
+  void put(const Image& image) { put(wal::log_name(image.number()), image.bytes()); }
+  Read read(uint64_t oldest, uint64_t first_group = 1, uint64_t safe_group = 0) {
+    return read_folder(fs, oldest, first_group, safe_group);
+  }
+  SimFs fs;
+};
+
+inline Read read_images(const std::vector<Image>& images, uint64_t first_group = 1, uint64_t safe_group = 0) {
+  Disk disk;
+  for (const Image& image : images) disk.put(image);
+  return disk.read(images.front().number(), first_group, safe_group);
+}
+
+using Numbers = std::vector<uint64_t>;
+
+}  // namespace vw::test

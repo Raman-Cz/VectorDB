@@ -53,8 +53,9 @@ class LogWriter {
                                   uint64_t epoch, uint64_t first_group);
 
   // Writes one group on a block boundary. It is safe only after sync(). Returns its number.
+  // `count` is at least 1. A full disk gives kIoError, because a part of the group can be written.
   Result<uint64_t> append(uint32_t count, uint64_t first_seq, uint64_t time_ms, ByteSpan payload);
-  // Makes every appended group safe.
+  // Makes every appended group safe. Does nothing if all of them are safe.
   Status sync();
   // Sync, one empty group, sync. Does nothing if the last group is already a seal.
   Status seal(uint64_t next_seq, uint64_t time_ms);
@@ -67,6 +68,8 @@ class LogWriter {
 
  private:
   LogWriter() = default;
+  Status usable() const;
+  Result<uint64_t> write_group(GroupHeader header, ByteSpan payload);
   std::unique_ptr<File> file_;
   Identity identity_{};
   uint64_t number_ = 0;
@@ -81,7 +84,7 @@ class LogWriter {
 struct LogReport {
   uint64_t groups = 0;         // valid groups, seals included
   uint64_t next_group = 0;     // one above the last valid group
-  uint64_t last_epoch = 0;
+  uint64_t last_epoch = 0;     // highest epoch in a valid file header, dropped files included
   uint64_t last_number = 0;    // highest log number that was seen, valid or not
   // A torn end that was dropped. Empty name: nothing was dropped.
   std::string dropped_file;
@@ -90,6 +93,8 @@ struct LogReport {
 };
 
 // Reads all logs from `oldest_number` on, in order, and calls `apply` for each valid group.
+// The proof of damage can come after `apply` has seen the groups before it. After an error the
+// caller must throw away everything that `apply` has built.
 // `safe_group` comes from the manifest: every group up to it was synced once.
 // Error kDamaged: confirmed data is damaged, the oldest log is missing, or groups are missing.
 // Error kIoError: a read failed. An unreadable log is never treated as a short log.
