@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <map>
 #include <set>
 #include <utility>
@@ -186,11 +187,22 @@ class Opening {
     return bytes;
   }
 
+  // A backup has the secret and the file numbers of its original. With steps of 1, both would reach
+  // the same epochs, and old groups of the original could look valid in a new log of the backup.
+  uint64_t epoch_step() {
+    std::array<uint8_t, 4> random{};
+    shared_.env.random.fill(random);
+    const uint32_t number = ByteReader(random).get<uint32_t>();
+    return VW_PLANT("engine.epoch_rises_by_one") ? 1 : 1 + number % 1'048'576;
+  }
+
   // The manifest that was read may exist only in the cache of the OS. Before anything is deleted,
   // it must be safe. It stays what it was: its marks and schemas belong to its flushed_seq.
   Status write_manifest_again() {
     shared_.next_file = std::max(manifest_.next_file_number, VW_PLANT("engine.file_number_from_manifest") ? 1 : files_.highest + 1);
-    manifest_.epoch = epoch_ + (VW_PLANT("engine.epoch_not_raised") ? 0 : 1);
+    const uint64_t step = epoch_step();
+    if (epoch_ > UINT64_MAX - step) return damaged("the epoch " + std::to_string(epoch_) + " is not possible");
+    manifest_.epoch = epoch_ + (VW_PLANT("engine.epoch_not_raised") ? 0 : step);
     if (VW_PLANT("engine.new_marks_in_old_manifest")) manifest_.segments = state_.entries(manifest_.flushed_seq);
     ++manifest_.generation;
     manifest_.next_file_number = shared_.next_file.load();
