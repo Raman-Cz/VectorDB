@@ -182,6 +182,12 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 - **Why:** it is the simplest rule that a user can check by hand, and each field keeps its own statistics.
 - **Rejected: one common statistic over all fields (BM25F).** It ranks titles against long bodies better, but it needs a weight for each field, and nobody has asked for weights yet.
 
+### D31. Each log group carries a keyed proof of its place
+- **Choice:** 8 bytes for each group, computed with SipHash from the header, the file number and the position. The key is secret.
+- **Why:** after a power cut, the reader searches the damaged part for later groups. A client could store bytes that look like such a group. Our first version mixed the secret into the 32-bit checksum. The review showed that one 32-bit number is then enough for every place, and that guesses add up over several crashes.
+- **Rejected: a cryptographic signature of the whole group.** It costs time for each byte, and only the header can prove something.
+- **Limit:** somebody who can read the folder can read the secret.
+
 ## Process
 
 ### D24. Tests are checked too
