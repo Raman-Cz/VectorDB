@@ -35,9 +35,11 @@ struct SegmentContent {
 };
 
 // Creates the file, writes and syncs it. Returns its size. The key spreads the ids in the table
-// that finds repeated ones. The table is not stored. Content that breaks a rule above is kInvalidArgument, and no file is created. After any other
-// error the file may exist, but it does not open. This function never deletes it: only the caller
-// knows if deleting is still allowed (after a failed sync it is not).
+// that finds repeated ones. The table is not stored.
+// Content that breaks a rule above is kInvalidArgument, and no file is created. After any other
+// error the file may exist. It then does not open, or it is complete but not safe from a power cut.
+// This function never deletes it: only the caller knows if deleting is still allowed (after a
+// failed sync it is not).
 Result<uint64_t> write_segment(Fs& fs, const std::string& folder, const Id16& database_id, uint64_t number,
                                const HashKey& key, const SegmentContent& content);
 
