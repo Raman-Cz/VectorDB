@@ -142,7 +142,7 @@ MANIFEST             the list of live files and marks
 00000035.graph       graph of one vector field in one segment
 ```
 
-- Files are created with "must be new" and "do not follow links". `MANIFEST.tmp` is the only name that is overwritten.
+- Files are created with "must be new" and "do not follow links". `MANIFEST.tmp` is the only name that is used again: the old file is removed first, and then a new one is created. The old file is never emptied in place, because it could be a second name of `MANIFEST`.
 - **File numbers are never reused.** The next number is one above the highest number in the manifest **and** in the folder.
 
 **Container** for segments, graphs and the manifest:
@@ -150,6 +150,9 @@ MANIFEST             the list of live files and marks
 - sections that start on 64-byte boundaries;
 - a footer that lists each section (type, name, offset, length) and one CRC32C for each 64 KiB of the file body;
 - a tail of fixed size: footer position, footer length, footer CRC32C, magic.
+
+A file is synced once, after its tail. The manifest names it only after that. A file that no manifest names can have a valid tail and a torn body, and the checksums then find it.
+A container has at most 16 GiB, and `MANIFEST` at most 64 MiB. The reader refuses more before it takes any memory.
 
 Every byte is checked before use. **After the checksum passes, every offset, length, count and row number is still checked against its limit.** An unknown reader flag means "refuse to open".
 
@@ -312,6 +315,7 @@ A backup needs no flush. It costs up to 256 MiB of log for each live log.
 - After a bulk load, a search visits several segments. The review measured 2.0 times the time of one graph at equal recall.
 - macOS ARM64 is tested. Linux has build files, but nothing has run there yet. Windows is not supported.
 - We cannot test a real power cut. We test a simulated one.
+- After a power cut, some drives report a read error for a block that they were writing. The database then refuses to open, because a read error can also hide confirmed data. `salvage` reads the rest.
 - A file that somebody else wrote with correct checksums can hold an index that does not fit its rows. This can give wrong answers, but no access outside of memory. The check command compares the index with the rows.
 - If other programs fill the disk, an open can fail, because it must write the rows of the log. No data is lost. Free some space and open again.
 - A backup has the same database id and file numbers as the original. Do not copy single files from one folder to the other.
@@ -334,7 +338,7 @@ A backup needs no flush. It costs up to 256 MiB of log for each live log.
 
 **After every crash, the checker requires:** all confirmed writes are present; the state equals the first `k` requests for one `k`; no deleted row returns; a second recovery changes nothing; every listed file is valid; every live row is found by an exact search; the database accepts new writes.
 
-**A pure crash must never cause a refusal to open.** A bit flip may cause one, but never a wrong answer, except for damage in the last log group (section 5).
+**A pure crash must never cause a refusal to open.** (A drive that reports a read error after the crash is the exception, see section 15.) A bit flip may cause one, but never a wrong answer, except for damage in the last log group (section 5).
 
 **Planted bugs:** all 17 findings of review A, all findings of review A2 that concern the engine, findings S1, S2, S5, S6, S8, S10 and S13 of review B, and the list in report 07.
 Three of them need care, because a second rule hides them or because they are rare:
