@@ -102,7 +102,7 @@ TEST_CASE("a segment opens only if every value in it is allowed and fits schema 
   using Change = std::function<void(Case&)>;
   const std::vector<std::tuple<std::string, std::string, Change>> faults = {
       {"another row count", "but the manifest says", [](Case& c) { c.more_rows = 1; }},
-      {"another size", "but the manifest says", [](Case& c) { c.more_bytes = 1; }},
+      {"another size", "and the manifest says", [](Case& c) { c.more_bytes = 1; }},
       {"a mark of no row", "marks", [](Case& c) { c.marks = {1, kRows}; }},
       {"marks that fall", "marks", [](Case& c) { c.marks = {2, 1}; }},
       {"a mark twice", "marks", [](Case& c) { c.marks = {2, 2}; }},

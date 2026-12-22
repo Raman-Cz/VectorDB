@@ -32,11 +32,9 @@ class RowsReader {
       : file_(file), schema_(schema), entry_(entry) {}
 
   Status check_entry() const {
-    if ((file_.row_count() != entry_.row_count || file_.file_size() != entry_.bytes) &&
-        !VW_PLANT("engine.segment_size_not_compared")) {
-      return damaged("the segment has " + std::to_string(file_.row_count()) + " rows in " +
-                     std::to_string(file_.file_size()) + " bytes, but the manifest says " +
-                     std::to_string(entry_.row_count) + " rows in " + std::to_string(entry_.bytes));
+    if (file_.row_count() != entry_.row_count && !VW_PLANT("engine.segment_rows_not_compared")) {
+      return damaged("the segment has " + std::to_string(file_.row_count()) + " rows, but the manifest says " +
+                     std::to_string(entry_.row_count));
     }
     const std::vector<uint32_t>& marks = entry_.marks;
     const bool rising = std::adjacent_find(marks.begin(), marks.end(), std::greater_equal<>()) == marks.end();
@@ -121,7 +119,7 @@ Result<std::shared_ptr<const Segment::Rows>> Segment::read_rows(Fs& fs, const st
                                                                 const store::SegmentEntry& entry,
                                                                 const store::Schema& schema, const HashKey& key) {
   auto rows = std::make_shared<Rows>();
-  VW_ASSIGN(rows->file, store::SegmentReader::open(fs, folder, database_id, entry.number, key));
+  VW_ASSIGN(rows->file, store::SegmentReader::open(fs, folder, database_id, entry.number, key, entry.bytes));
   rows->database_id = database_id;
   rows->number = entry.number;
   rows->key = key;

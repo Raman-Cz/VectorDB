@@ -174,7 +174,7 @@ TEST_CASE("fields that were dropped or added after the file was made give no wro
   const auto merged = disk.segment(schema, {{segment.get(), all_rows(*segment)}});
   CHECK_FALSE(merged->has_dropped_field(schema));
   CHECK(merged->field_index(9) != nullptr);
-  CHECK(must(store::SegmentReader::open(disk.fs, "db", kDatabase, merged->number(), kKey))->vectors(2) == nullptr);
+  CHECK(must(store::SegmentReader::open(disk.fs, "db", kDatabase, merged->number(), kKey, std::nullopt))->vectors(2) == nullptr);
 }
 
 TEST_CASE("a wrong pick and a row that breaks the schema give an error and no segment") {
