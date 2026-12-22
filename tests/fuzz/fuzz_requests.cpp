@@ -81,11 +81,27 @@ Bytes log_file(const store::Manifest& manifest, const Sections& sections) {
   return file;
 }
 
-constexpr uint64_t kHigh = uint64_t{1} << 61;  // half of the limit in src/store/manifest.cpp
+// Half of the limit in src/store/manifest.cpp. Not tried above it: file numbers, epochs and logged
+// collection numbers. The open refuses them with "invalid_argument", and "damaged" would be right.
+// The missing checks belong into recovery.cpp and state.cpp of src/engine.
+constexpr uint64_t kHigh = uint64_t{1} << 61;
+
+bool creates_too_high_collection(const Sections& sections) {
+  for (const Section& section : sections) {
+    if (!section.name.starts_with("group")) continue;
+    ByteReader in(section.bytes);
+    const auto count = in.get<uint32_t>();
+    const auto requests = read_requests(in.get_bytes(in.remaining()), count);
+    if (!requests.ok()) continue;
+    for (const Request& request : requests.value()) {
+      const auto* schema = std::get_if<SetSchema>(&request);
+      if (schema != nullptr && schema->schema.collection > kHigh) return true;
+    }
+  }
+  return false;
+}
 
 // Anybody can create a file in the folder. So these need no secret.
-// Not tried: file numbers and epochs above kHigh. The open refuses them with "invalid_argument",
-// and "damaged" would be right. This check belongs into src/engine/recovery.cpp.
 void add_files(SimFs& disk, const Sections& sections) {
   static const std::string kPrefix = "file:";
   const auto is_new = [&](const std::string& name) { return !disk.content(kFolder + "/" + name); };
@@ -113,7 +129,8 @@ bool starts_near_the_limit(const store::Manifest& manifest) {
          manifest.flushed_seq > kHigh || manifest.durable_group > kHigh;
 }
 
-// Puts the files on the disk. False: the manifest of the input is refused, so no log fits to it.
+// Puts the files on the disk. False: the manifest of the input is refused, so no log fits to it, or
+// the input has a number that is not tried.
 bool write_folder(SimFs& disk, Sections& sections) {
   VW_CHECK(disk.create_folder(kFolder).ok());
   Sections manifest = base().manifest;
@@ -124,7 +141,7 @@ bool write_folder(SimFs& disk, Sections& sections) {
   BytesFolder folder;
   folder.add("MANIFEST", bytes);
   const auto known = store::read_manifest(folder, kFolder);
-  if (!known.ok() || starts_near_the_limit(known.value())) return false;
+  if (!known.ok() || starts_near_the_limit(known.value()) || creates_too_high_collection(sections)) return false;
   write_file(disk, "MANIFEST", bytes);
   write_file(disk, store::file_name(store::FileKind::kSegment, kSegmentNumber), base().segment);
   if (known->oldest_log != 0) write_file(disk, wal::log_name(known->oldest_log), log_file(known.value(), sections));

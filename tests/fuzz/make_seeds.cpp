@@ -200,9 +200,9 @@ void request_seeds() {
   add("requests", pack({group_of({rows(38, 44)})}));
   add("requests", pack({group_of({rows(0, 1), DeleteRows{1, {"row-0", "row-7"}}}), group_of({rows(0, 1)})}));
   add("requests", pack({group_of({DeleteRows{1, {"row-2"}}, SetSchema{second}, SetSchema{changed}}), group_of({other})}));
-  add("requests", pack({group_of({rows(50, 51), DropCollection{1}}), {"file:00000060.wal", {}}, {"file:00000050.seg", {}}}));
+  add("requests", pack({group_of({rows(50, 51), DropCollection{1}}), {"file:00000092.wal", {}}, {"file:00000050.seg", {}}}));
   ByteWriter header;  // a new log that an open left behind: number, epoch, first group
-  for (const uint64_t number : {61U, 9U, 5U}) header.put(number);
+  for (const uint64_t number : {91U, 9U, 5U}) header.put(number);
   add("requests", pack({group_of({rows(0, 1)}), {"header", header.take()}}));
   SimFs disk(1);
   VW_CHECK(disk.create_folder("db").ok());
