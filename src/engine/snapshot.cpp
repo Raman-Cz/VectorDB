@@ -42,8 +42,19 @@ Result<Row> read_row(const CollectionView& view, RowPlace place, Include include
   return out;
 }
 
+namespace {
+
+// False means that the caller wants no further row.
+bool hand_over(Row row, const TakeRow& take, std::vector<Row>& rows) {
+  if (take) return take(std::move(row));
+  rows.push_back(std::move(row));
+  return true;
+}
+
+}  // namespace
+
 Result<GetResult> get_rows(const Snapshot& snapshot, const std::string& collection,
-                           const std::vector<std::string>& ids, Include include) {
+                           const std::vector<std::string>& ids, Include include, const TakeRow& take) {
   VW_ASSIGN(const CollectionView* view, snapshot.collection(collection));
   if (ids.size() > kMaxRowsPerRequest) return Status(Code::kTooLarge, "one request can ask for at most 10,000 ids");
   for (const std::string& id : ids) VW_TRY(check_id(id));
@@ -56,12 +67,13 @@ Result<GetResult> get_rows(const Snapshot& snapshot, const std::string& collecti
       continue;
     }
     VW_ASSIGN(Row row, read_row(*view, *place, include));
-    result.rows.push_back(std::move(row));
+    if (!hand_over(std::move(row), take, result.rows)) break;
   }
   return result;
 }
 
-Result<ListResult> list_rows(const Snapshot& snapshot, const std::string& collection, const ListRequest& request) {
+Result<ListResult> list_rows(const Snapshot& snapshot, const std::string& collection, const ListRequest& request,
+                             const TakeRow& take) {
   VW_ASSIGN(const CollectionView* view, snapshot.collection(collection));
   if (request.limit == 0) return invalid("limit must be at least 1");
   if (request.limit > kMaxRowsPerRequest) return Status(Code::kTooLarge, "limit can be at most 10,000");
@@ -102,13 +114,17 @@ Result<ListResult> list_rows(const Snapshot& snapshot, const std::string& collec
     });
   }
   std::sort_heap(page.begin(), page.end(), by_id);
-  const bool has_next = page.size() > request.limit;
+  bool has_next = page.size() > request.limit;
   if (has_next) page.pop_back();
-  for (const auto& [id, place] : page) {
+  for (size_t i = 0; i < page.size(); ++i) {
+    const auto& [id, place] = page[i];
     VW_ASSIGN(Row row, read_row(*view, place, request.include));
-    result.rows.push_back(std::move(row));
+    const bool more = hand_over(std::move(row), take, result.rows);
+    const bool is_last = i + 1 == page.size();
+    if (!more && !is_last && !VW_PLANT("engine.short_page_is_the_last")) has_next = true;
+    if ((!more || is_last) && has_next) result.next = std::string(id);
+    if (!more) break;
   }
-  if (has_next) result.next = result.rows.back().id;
   return result;
 }
 

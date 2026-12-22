@@ -38,15 +38,18 @@ std::optional<RowPlace> find_row(const CollectionView& view, std::string_view id
 // cannot be read. set() also uses it.
 Result<Row> read_row(const CollectionView& view, RowPlace place, Include include);
 
+// The three calls below put their rows into the result, or give them to `take` if there is one.
+//
 // One answer for each id, also if an id is repeated. An id that no row can have is just missing.
 // At most 10,000 ids (else kTooLarge).
 Result<GetResult> get_rows(const Snapshot& snapshot, const std::string& collection,
-                           const std::vector<std::string>& ids, Include include);
-// `limit` is 1 to 10,000. It has no time limit.
-Result<ListResult> list_rows(const Snapshot& snapshot, const std::string& collection, const ListRequest& request);
+                           const std::vector<std::string>& ids, Include include, const TakeRow& take = {});
+// `limit` is 1 to 10,000. It has no time limit. If `take` ends the page early, `next` still is right.
+Result<ListResult> list_rows(const Snapshot& snapshot, const std::string& collection, const ListRequest& request,
+                             const TakeRow& take = {});
 // The clock is asked only if the request has a time limit.
 Result<SearchResponse> search_rows(const Snapshot& snapshot, const std::string& collection,
-                                   const SearchRequest& request, Clock& clock);
+                                   const SearchRequest& request, Clock& clock, const TakeHit& take = {});
 
 // For a delete by filter and its dry run: declared fields only (else kInvalidArgument), no time
 // limit. In no special order.
