@@ -91,6 +91,16 @@ TEST_CASE("something that is not a normal file is damage, and the call never wai
   ::close(socket);
 }
 
+TEST_CASE("a rename between two names of one file does nothing and says ok") {
+  const test::TempFolder folder;
+  Fs& fs = real_env().fs;
+  const auto path = [&](const char* name) { return join_path(folder.path(), name); };
+  static_cast<void>(must(fs.create(path("a"))));
+  REQUIRE(::link(path("a").c_str(), path("b").c_str()) == 0);
+  REQUIRE_OK(fs.rename(path("a"), path("b")));
+  CHECK(must(fs.list(folder.path())) == std::vector<std::string>{"a", "b"});
+}
+
 TEST_CASE("a file that was opened to read can not be written") {
   const test::TempFolder folder;
   Fs& fs = real_env().fs;
