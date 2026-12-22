@@ -85,6 +85,23 @@ TEST_CASE("cosine vectors get length one, also when a float length would be zero
   CHECK(kept == std::vector<float>{3, 4});
 }
 
+TEST_CASE("a vector that was prepared before stays the same to the last bit") {
+  std::mt19937_64 random(1);
+  std::uniform_real_distribution<float> number(-1, 1);
+  for (const uint32_t dim : {1U, 2U, 3U, 4U, 8U, 100U}) {
+    CAPTURE(dim);
+    for (int i = 0; i < 2000; ++i) {
+      std::vector<float> vector(dim);
+      for (float& value : vector) value = number(random);
+      const auto once = prepare_vector(vector, dim, Metric::kCosine);
+      REQUIRE(once.ok());
+      const auto twice = prepare_vector(once.value(), dim, Metric::kCosine);
+      REQUIRE(twice.ok());
+      REQUIRE(once.value() == twice.value());
+    }
+  }
+}
+
 TEST_CASE("prepare_vector names both numbers when the dimension is wrong") {
   for (const size_t size : {size_t{0}, size_t{2}, size_t{4}, size_t{30}}) {
     const Status status = index::prepare_vector(std::vector<float>(size, 1.0F), 3, Metric::kDot).status();

@@ -95,7 +95,7 @@ class Committer {
   // --- For a reader that is no search. ---
   // The files that hold the database as it is now, all safe on the disk. Nobody deletes them until
   // the FileHold ends. After that, the deletes follow within kRetryAfterMs, or with the next publish.
-  Result<std::shared_ptr<const FileHold>> hold_files();
+  Result<std::shared_ptr<const FileHold>> hold_files(HoldLog log = HoldLog::kSynced);
 
   // --- Flush. ---
   // The memtable or the log is full, or the log holds an old delete.

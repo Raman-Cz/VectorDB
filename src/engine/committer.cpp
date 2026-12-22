@@ -136,11 +136,11 @@ Status Committer::seal_log() {
   return {};
 }
 
-Result<std::shared_ptr<const FileHold>> Committer::hold_files() {
+Result<std::shared_ptr<const FileHold>> Committer::hold_files(HoldLog log) {
   // The manifest can hold a mark whose new row is only in the log. So the log belongs to the set.
-  if (!VW_PLANT("engine.hold_without_sync")) VW_TRY(sync_log());
+  if (log == HoldLog::kSynced && !VW_PLANT("engine.hold_without_sync")) VW_TRY(sync_log());
   std::vector<LogPart> logs = logs_;
-  logs.back().bytes = log_.size();
+  logs.back().bytes = log_.complete_size();
   return std::make_shared<const FileHold>(shared_.held, manifest_, std::move(logs), state_.seq());
 }
 

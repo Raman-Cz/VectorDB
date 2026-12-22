@@ -70,7 +70,11 @@ class Database {
   std::unique_ptr<Impl> impl_;
 };
 
-// Reads what is valid in a damaged folder and writes it to a new one. The source never changes.
+// Reads what is valid in a damaged folder and writes it to a new database. The source never changes,
+// and nobody can open it during that time. `target` is a new or an empty folder.
+// Another owner has the source open: kLocked. After any error, the new files are deleted. Only a
+// returned report means that the new database is complete: if the process is stopped before, the
+// target can hold a part of the rows.
 struct SalvageReport {
   uint64_t rows = 0;
   std::vector<std::string> problems;  // one line for each thing that could not be read

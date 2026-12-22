@@ -40,7 +40,7 @@ class Jobs {
   Result<WriteResult> write(Call call, Durability level);
   Result<uint64_t> flush();
   // See Committer::hold_files(). Any thread may call it.
-  Result<std::shared_ptr<const FileHold>> hold_files();
+  Result<std::shared_ptr<const FileHold>> hold_files(HoldLog log = HoldLog::kSynced);
   // Looks for merges now. It also tries those again that wait after an error.
   Status merge();
   // Starts a purge and returns its target.
@@ -111,7 +111,11 @@ class Jobs {
   std::condition_variable room_;     // the queue has space again
   std::condition_variable flushed_;  // a flush was published or failed
   std::deque<Waiting*> queue_;
-  std::deque<std::promise<Result<std::shared_ptr<const FileHold>>>> hold_calls_;
+  struct HoldCall {
+    HoldLog log = HoldLog::kSynced;
+    std::promise<Result<std::shared_ptr<const FileHold>>> answer;
+  };
+  std::deque<HoldCall> hold_calls_;
   uint64_t queued_bytes_ = 0;        // of calls without an answer
   Stage stage_ = Stage::kNone;
   std::shared_ptr<const SealedSet> flushing_;

@@ -20,12 +20,12 @@ struct Shape {
 };
 
 // The heap that one object takes. The allocator sometimes reuses a freed block that is much larger
-// than needed (seen: 4,144 KiB for 2,578 KiB). So this makes four objects, keeps all of them, and
-// takes the smallest growth.
+// than needed (seen: 4,144 KiB for 2,578 KiB). Other tests of this program leave such blocks. So this
+// makes twelve objects, keeps all of them, and takes the smallest growth.
 double heap_of(const std::function<std::shared_ptr<Segment>()>& make) {
   std::vector<std::shared_ptr<Segment>> kept;
   uint64_t smallest = UINT64_MAX;
-  for (int i = 0; i < 4; ++i) {
+  for (int i = 0; i < 12; ++i) {
     const uint64_t before = heap_in_use();
     std::shared_ptr<Segment> made = make();
     smallest = std::min(smallest, heap_in_use() - before);

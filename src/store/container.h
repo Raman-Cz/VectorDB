@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -44,6 +45,9 @@ struct ParsedName {
   uint64_t number;
 };
 ParsedName parse_name(const std::string& name);
+
+// The database that wrote this file, if its header is whole.
+std::optional<Id16> database_id_of_file(File& file);
 
 // Writes sections one after the other, so a large file never has to be in memory as a whole.
 // After the first error every later call returns that error, and the disk is not touched again. The
@@ -112,6 +116,28 @@ class ContainerReader {
   Status check_all() const;
   uint64_t file_size() const { return file_size_; }
 
+  // --- For salvage only. The code is in container_remains.cpp. ---
+  // Opens also if header, tail or footer fail their checks, as long as the list of the sections can
+  // be read. Each fault adds a text to `faults`. Every read still checks the chunks, so damaged bytes
+  // are never given out. kDamaged: there is no usable list, or the header is whole and says that this
+  // is another file.
+  static Result<ContainerReader> open_damaged(std::unique_ptr<File> file, const FileIdentity& expected,
+                                              std::vector<std::string>& faults);
+  struct BadPart {
+    uint64_t at = 0;  // position in the file
+    uint64_t bytes = 0;
+    std::vector<std::string> sections;  // that have bytes in this part
+  };
+  // Reads every chunk. Neighbours are one part. The parts rise by position.
+  std::vector<BadPart> find_bad_parts() const;
+  // The bytes around `offset` that share its chunk: a read of them checks one chunk once.
+  struct Range {
+    uint64_t offset = 0;  // in the section
+    uint64_t bytes = 0;
+  };
+  Result<Range> chunk_around(const std::string& section, uint64_t offset) const;
+  Result<uint64_t> position_of(const std::string& section) const;  // in the file
+
  private:
   struct Section {
     std::string name;
@@ -122,6 +148,7 @@ class ContainerReader {
   ContainerReader() = default;
   // Reads and checks header, tail and footer of `file` into `into`.
   static Status load(File& file, const FileIdentity& expected, ContainerReader& into);
+  static Result<ContainerReader> load_damaged(File& file, const FileIdentity& expected, std::vector<std::string>& faults);
   Status parse_footer(ByteSpan footer, uint64_t footer_at);
   Status with_name(const Status& status) const;
   Result<const Section*> find(const std::string& name) const;

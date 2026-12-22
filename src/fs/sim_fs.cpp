@@ -251,6 +251,12 @@ Result<std::unique_ptr<FolderLock>> SimFs::lock(const std::string& folder, const
     const std::string owner(as_text(names_now_.at(path)->cache));
     return Status(Code::kLocked, folder + " is open in another process (" + owner + ")");
   }
+  if (note.empty() && !VW_PLANT("fs.look_lock_writes")) {  // see posix_fs.cpp: it changes nothing
+    if (!names_now_.contains(path)) return Status(Code::kNotFound, path + " does not exist");
+    const NodePtr node = names_now_.at(path);
+    locks_.insert(node);
+    return std::unique_ptr<FolderLock>(std::make_unique<SimLock>(*this, life_, node));
+  }
   // Two steps: create the file if it is missing, then write the note.
   const Step step = begin_name_change("lock " + folder);
   if (step != Step::kGo && coin()) return error_of(step, "lock " + folder);

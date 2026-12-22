@@ -8,10 +8,13 @@
 #include <mutex>
 #include <utility>
 
+#include "engine/backup.h"
 #include "engine/catalog.h"
+#include "engine/check.h"
 #include "engine/jobs.h"
 #include "engine/recovery.h"
 #include "engine/snapshot.h"
+#include "engine/target_folder.h"
 
 namespace vw {
 namespace {
@@ -65,13 +68,6 @@ class OpenFolders {
   std::condition_variable changed_;
   std::map<Key, Entry> entries_;
 };
-
-std::string without_last_slashes(std::string folder) {
-  while (folder.size() > 1 && folder.back() == '/') folder.pop_back();
-  return folder;
-}
-
-Status not_built(const char* what) { return invalid(std::string(what) + " is not in this version yet"); }
 
 }  // namespace
 
@@ -290,8 +286,15 @@ Result<uint64_t> Database::purge() {
   VW_TRY(impl_->usable());
   return impl_->jobs->purge();
 }
-Status Database::check() const { return not_built("check"); }
-Status Database::backup(const std::string&) { return not_built("backup"); }
-Result<SalvageReport> salvage(Env&, const std::string&, const std::string&) { return not_built("salvage"); }
+Status Database::check() const {
+  VW_TRY(impl_->usable());
+  VW_ASSIGN(const auto hold, impl_->jobs->hold_files(HoldLog::kAsItIs));
+  return check_files(impl_->shared, *hold);
+}
+Status Database::backup(const std::string& target_folder) {
+  VW_TRY(impl_->usable());
+  VW_ASSIGN(auto hold, impl_->jobs->hold_files());
+  return backup_files(impl_->shared, std::move(hold), target_folder);
+}
 
 }  // namespace vw

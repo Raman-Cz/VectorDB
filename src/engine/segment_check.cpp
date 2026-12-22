@@ -37,7 +37,8 @@ Status Segment::check_all(const store::Schema& schema) const {
   const auto check_part = [&](const store::Schema& part) -> Status {
     VW_ASSIGN(const store::SegmentContent content, build_content(part, {all}, rows_->key, pool));
     for (const auto& [section, built] : content.extra) {
-      if (section == sections::kFields) continue;  // it names all fields, and this is a part of them
+      // These name all fields, and this is a part of them. The open has checked them.
+      if (section == sections::kFields || section == sections::kOrigin) continue;
       VW_ASSIGN(const Bytes stored, rows_->file->extra(section));
       if (stored != built) return damaged("section " + section + " does not fit the rows");
     }

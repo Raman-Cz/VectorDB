@@ -85,34 +85,36 @@ Result<uint64_t> Jobs::flush() {
 
 // The committer answers it between two groups. A caller that only took turn_ could wait very long,
 // because a busy committer takes it again at once.
-Result<std::shared_ptr<const FileHold>> Jobs::hold_files() {
+Result<std::shared_ptr<const FileHold>> Jobs::hold_files(HoldLog log) {
   if (shared_.options.manual) {
     std::lock_guard turn(turn_);
-    return committer_->hold_files();
+    return committer_->hold_files(log);
   }
   std::future<Result<std::shared_ptr<const FileHold>>> answer;
   {
     std::lock_guard lock(mutex_);
     if (stopping_) return closed();
-    answer = hold_calls_.emplace_back().get_future();
+    HoldCall& call = hold_calls_.emplace_back();
+    call.log = log;
+    answer = call.answer.get_future();
   }
   wake_committer_.notify_one();
   return answer.get();
 }
 
 void Jobs::answer_holds() {
-  std::deque<std::promise<Result<std::shared_ptr<const FileHold>>>> calls;
+  std::deque<HoldCall> calls;
   bool stopping = false;
   {
     std::lock_guard lock(mutex_);
     calls.swap(hold_calls_);
     stopping = stopping_;
   }
-  for (auto& call : calls) {
+  for (HoldCall& call : calls) {
     if (stopping) {
-      call.set_value(closed());
+      call.answer.set_value(closed());
     } else {
-      call.set_value(committer_->hold_files());
+      call.answer.set_value(committer_->hold_files(call.log));
     }
   }
 }

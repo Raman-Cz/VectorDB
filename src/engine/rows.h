@@ -82,6 +82,9 @@ class RowSource {
   virtual Result<std::optional<std::string>> text(uint32_t field, uint32_t row) const = 0;
   virtual bool has_text(uint32_t field, uint32_t row) const = 0;  // never reads a file
 
+  // The request that wrote the row. A segment knows this only for all its rows together: there it is
+  // the newest request that wrote one of them, so it is never too low.
+  virtual uint64_t written_seq(uint32_t row) const = 0;
   virtual bool visible(uint32_t row, uint64_t seq) const = 0;
   // `rows` bits, for the rows 0 .. rows - 1.
   virtual Bitmap visible_rows(uint64_t seq, uint32_t rows) const = 0;
