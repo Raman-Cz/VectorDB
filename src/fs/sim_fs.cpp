@@ -93,8 +93,10 @@ void SimFs::set_name(const std::string& path, const NodePtr& node) {
   const NodePtr old = it == names_now_.end() ? nullptr : it->second;
   changes_.push_back({path, node});
   apply(names_now_, changes_.back());
-  if (old == nullptr || VW_PLANT("fs.sim_space_back_at_once")) return;
+  if (old == nullptr) return;
   if (std::ranges::any_of(names_now_, [&](const auto& item) { return item.second == old; })) return;
+  if (!old->cache.empty()) removed_ = old;
+  if (VW_PLANT("fs.sim_space_back_at_once")) return;
   const auto blocks = static_cast<uint64_t>(std::ranges::count(old->blocks, true));
   freed_.push_back({parent_folder(path), blocks, UINT64_MAX});
 }

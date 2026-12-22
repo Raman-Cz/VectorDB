@@ -1,4 +1,6 @@
 // The simulated disk after a power cut or a crash in the middle of a call: blocks and names.
+#include <algorithm>
+
 #include "fs_test_disk.h"
 
 using namespace vw;
@@ -30,6 +32,20 @@ TEST_CASE("for some seeds an unsynced write damages the safe bytes of its 4096-b
     return value_of_sector(after, 0) == 1 ? "safe" : after[0] == 1 && after[1] == 1 ? "half damaged" : "damaged";
   });
   CHECK_SEEN(seen, 10, "safe", "half damaged", "damaged");
+}
+
+TEST_CASE("an unsynced block can show the bytes of a removed file") {
+  const auto seen = outcomes(1000, [](SimFs& fs) {
+    REQUIRE_OK(new_file(fs, "db/old", block(7, 2 * kBlockSize))->sync(SyncKind::kFull));
+    REQUIRE_OK(fs.remove("db/old"));
+    auto file = must(fs.create("db/new"));
+    REQUIRE_OK(fs.sync_folder("db"));
+    REQUIRE_OK(file->write_at(0, block(2, 2 * kBlockSize)));
+    fs.power_cut();
+    const Bytes after = *fs.content("db/new");
+    return std::ranges::count(after, uint8_t{7}) >= 512 ? "old file" : "other";
+  });
+  CHECK_SEEN(seen, 30, "old file", "other");
 }
 
 TEST_CASE("for other seeds each sector of 512 bytes has its own fate") {

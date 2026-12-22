@@ -74,12 +74,18 @@ void SimFs::drop_cache(Node& node, bool is_open) {
 
 // One block of the drive after a power cut, in which `writes` were not synced.
 void SimFs::damage_block(std::span<uint8_t> block, uint64_t begin, const std::vector<const Write*>& writes) {
-  const auto garbage = [&](std::span<uint8_t> part) {
-    for (uint8_t& byte : part) byte = static_cast<uint8_t>(random_());
+  const auto garbage = [&](uint64_t from) {
+    // A block that a removed file has used before can still hold its bytes, for example a complete
+    // group of an old log. This is worse than noise, because it looks right.
+    const bool stale = removed_ != nullptr && removed_->cache.size() >= begin + block.size() && coin();
+    for (uint64_t i = from; i < block.size(); ++i) {
+      block[i] = stale ? removed_->cache[begin + i] : static_cast<uint8_t>(random_());
+    }
+    if (stale) VW_PROBE("fs.sim_bytes_of_a_removed_file");
     if (tear_size_ == kBlockSize) VW_PROBE("fs.sim_garbage_in_a_4096_block");
     VW_PROBE("fs.sim_garbage");
   };
-  if (pick(16) == 0) return garbage(block);
+  if (pick(16) == 0) return garbage(0);
   const uint64_t arrived = pick(writes.size() + 1);
   for (uint64_t i = 0; i < arrived; ++i) copy_overlap(block, begin, writes[i]->offset, writes[i]->bytes);
   if (arrived == writes.size() || pick(4) != 0) return;
@@ -87,7 +93,7 @@ void SimFs::damage_block(std::span<uint8_t> block, uint64_t begin, const std::ve
   const uint64_t torn_at = 1 + pick(block.size() - 1);
   copy_overlap(block.first(torn_at), begin, writes[arrived]->offset, writes[arrived]->bytes);
   VW_PROBE("fs.sim_torn_block");
-  if (coin()) garbage(block.subspan(torn_at));
+  if (coin()) garbage(torn_at);
 }
 
 // The content of a file after a power cut.

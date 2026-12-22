@@ -144,7 +144,7 @@ TEST_CASE("what is safe stays safe, whatever happens to other files, and every r
 #if defined(VW_TEST_HOOKS)
   for (const std::string probe :
        {"fs.sim_full_disk_refused_a_name", "fs.sim_full_disk_refused_old_bytes", "fs.sim_garbage", "fs.sim_garbage_in_a_4096_block",
-        "fs.sim_torn_block", "fs.sim_old_content_at_once", "fs.sim_old_content_later", "fs.sim_failed_folder_sync_lost_a_name",
+        "fs.sim_bytes_of_a_removed_file", "fs.sim_torn_block", "fs.sim_old_content_at_once", "fs.sim_old_content_later", "fs.sim_failed_folder_sync_lost_a_name",
         "fs.sim_later_name_without_an_earlier", "fs.sim_two_names_of_one_file", "fs.sim_lost_folder_took_a_name_along",
         "fs.sim_space_came_back_late"}) {
     CAPTURE(probe);

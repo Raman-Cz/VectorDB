@@ -6,7 +6,7 @@
 // What it does for some seeds, and what a real disk does too:
 // - Power cut, content: each block with unsynced writes is old, new, torn or garbage. Blocks have
 //   512 bytes for half of the seeds and 4096 for the others. Safe bytes in such a block suffer too,
-//   other blocks never do.
+//   other blocks never do. Garbage is random, or the bytes that a removed file had at this place.
 // - Power cut, names: each change since the last sync of its folder arrives or not, in any order. A
 //   rename is two changes, so both names can exist (then they are one file), or `from` is gone and
 //   `to` is still old. A lost folder takes everything below it along.
@@ -169,6 +169,7 @@ class SimFs final : public Fs {
   Names names_durable_;
   std::vector<NameChange> changes_;  // since the last sync of their folder, in order
   std::vector<FreedSpace> freed_;    // removed files whose space is not free yet
+  NodePtr removed_;                  // the last removed file; its bytes are still on the drive
   std::set<std::string> unreadable_;
   std::set<NodePtr> locks_;  // the LOCK files that somebody holds
   std::vector<std::string> trace_;
