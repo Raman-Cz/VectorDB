@@ -1,0 +1,4 @@
+.tools/
+third_party/
+build*/
+data/
