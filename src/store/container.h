@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -44,6 +45,9 @@ struct ParsedName {
   uint64_t number;
 };
 ParsedName parse_name(const std::string& name);
+
+// The database that wrote this file, if its header is whole.
+std::optional<Id16> database_id_of_file(File& file);
 
 // Writes sections one after the other, so a large file never has to be in memory as a whole.
 // After the first error every later call returns that error, and the disk is not touched again. The

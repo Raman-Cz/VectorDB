@@ -35,6 +35,14 @@ std::vector<FooterPlace> possible_places(uint64_t tail_at, uint64_t footer_at, u
 
 }  // namespace
 
+std::optional<Id16> database_id_of_file(File& file) {
+  Bytes header(kHeaderSize);
+  if (!read_exact(file, 0, header).ok() || !header_is_whole(header)) return std::nullopt;
+  Id16 id{};
+  std::ranges::copy(ByteSpan(header).subspan(kDatabaseIdAt, id.size()), id.begin());
+  return id;
+}
+
 Result<ContainerReader> ContainerReader::load_damaged(File& file, const FileIdentity& expected, std::vector<std::string>& faults) {
   VW_ASSIGN(const uint64_t size, file.size());
   if (size < kHeaderSize + sizeof(uint32_t) + kTailSize) return damaged("the file has only " + std::to_string(size) + " bytes");

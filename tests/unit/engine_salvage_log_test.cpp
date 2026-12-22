@@ -1,0 +1,193 @@
+// salvage() with damaged logs: the groups behind the damage come back, and the report says what is
+// missing.
+#include "base/plant.h"
+#include "engine/salvage_fs.h"
+#include "engine_test_salvage.h"
+#include "wal/remains.h"
+
+namespace vw::test {
+namespace {
+
+// The groups of the newest log with requests.
+struct LogMachine : SalvageMachine {
+  LogMachine() {
+    fill();
+    close();
+    manifest = must(store::read_manifest(fs, "db"));
+    name = wal::log_name(manifest.oldest_log);
+    const auto file = must(fs.open_read("db/" + name));
+    groups = must(wal::find_remains(*file, manifest.oldest_log, {manifest.database_id, manifest.secret})).groups;
+    std::erase_if(groups, [](const wal::FoundGroup& group) { return group.header.count == 0; });
+    REQUIRE(groups.size() == 6);
+  }
+  void destroy(size_t index) { fs.overwrite("db/" + name, groups.at(index).at, Bytes(kBlockSize)); }
+  store::Manifest manifest;
+  std::string name;
+  std::vector<wal::FoundGroup> groups;
+};
+
+}  // namespace
+
+TEST_CASE("a damaged group in the middle of the log: the groups behind it still count") {
+  LogMachine m;
+  m.destroy(0);  // row 5 = 2005 and "logged 1"
+  const SalvageReport report = m.salvage_all();
+  auto expected = m.expected();
+  expected.erase("logged 1");
+  CHECK(m.numbers() == expected);
+  CHECK(has_line(report, m.name + ": bytes " + std::to_string(m.groups[0].at) + " to " + std::to_string(m.groups[1].at - 1) + " are damaged"));
+  CHECK(report.problems.size() == 2);
+  CHECK(report.problems.back().starts_with(kOlderRows));
+}
+
+TEST_CASE("the report counts the lost requests, and a lost write shows the older row") {
+  LogMachine m;
+  m.destroy(3);  // row 1 = 3001 and "logged 3"
+  m.destroy(4);
+  const SalvageReport report = m.salvage_all();
+  CHECK(m.numbers().at(LogMachine::row_name(1)) == 1001);  // an older version, and the report warns
+  CHECK_FALSE(m.numbers().contains("logged 4"));
+  CHECK(m.numbers().at(LogMachine::row_name(5)) == 3005);
+  CHECK(has_line(report, m.name, "are damaged. Lost: 2 requests"));
+  CHECK(has_line(report, kOlderRows));
+}
+
+TEST_CASE("the end of the log is damaged") {
+  LogMachine m;
+  m.destroy(5);
+  const auto bytes = m.fs.content("db/" + m.name)->size();
+  m.fs.overwrite("db/" + m.name, m.groups[5].at, Bytes(bytes - m.groups[5].at));  // zeros to the end
+  const SalvageReport report = m.salvage_all();
+  CHECK(m.numbers().at(LogMachine::row_name(5)) == 2005);
+  // The bytes look like the unused end of a log. Only the manifest or a later group can know better.
+  CHECK(m.manifest.durable_group < m.groups[5].header.group);
+  CHECK(report.problems.empty());
+}
+
+TEST_CASE("the manifest knows that a group was safe, and the log ends before it") {
+  LogMachine m;
+  m.manifest.durable_group = m.groups[5].header.group;
+  ++m.manifest.generation;
+  REQUIRE_OK(store::publish_manifest(m.fs, "db", m.manifest));
+  const auto bytes = m.fs.content("db/" + m.name)->size();
+  m.fs.overwrite("db/" + m.name, m.groups[5].at, Bytes(bytes - m.groups[5].at));
+  const SalvageReport report = m.salvage_all();
+  CHECK(has_line(report, m.name, "the log ends before the group"));
+  CHECK(has_line(report, kOlderRows));
+}
+
+TEST_CASE("the only log is missing") {
+  LogMachine m;
+  REQUIRE_OK(m.fs.remove("db/" + m.name));
+  const SalvageReport report = m.salvage_all();
+  CHECK(m.numbers().at(LogMachine::row_name(1)) == 1001);
+  CHECK(has_line(report, m.name, "the file is missing"));
+  CHECK(has_line(report, kOlderRows));
+}
+
+TEST_CASE("a torn end after a crash is reported, because nobody can tell it from damage") {
+  SalvageMachine m;
+  m.write({{"a", 1}});
+  m.process_kill();
+  const std::string name = m.files_like(".wal").at(0);
+  const uint64_t size = m.fs.content("db/" + name)->size();
+  m.fs.overwrite("db/" + name, size, bytes_of("the start of something"));
+  const SalvageReport report = m.salvage_all();
+  CHECK(m.numbers() == m.expected());
+  CHECK(has_line(report, name + ": bytes " + std::to_string(size), "a crash has cut a write that was not confirmed"));
+}
+
+TEST_CASE("a text that holds a copy of the log does not come back as requests") {
+  // The bytes 0 and 0xFF are not possible in a text. So the copy is in the logs as it can be: a
+  // forged group made of ASCII and zeros. The proofs are tested in wal_remains_test.cpp.
+  LogMachine good;
+  const Bytes log = *good.fs.content("db/" + good.name);
+  SalvageMachine m;
+  std::string text;
+  for (const uint8_t byte : log) text.push_back(static_cast<char>(byte & 0x7F));
+  must(m.db->put("docs", {{"copy", {}, {{"body", text}}, {}}}));
+  m.versions["copy"].push_back({"copy", {}, {{"body", text}}, {}});
+  m.write({{"b", 2}});
+  m.close();
+  const std::string name = m.files_like(".wal").at(0);
+  m.fs.overwrite("db/" + name, kBlockSize * 2, Bytes(64));  // the header of the group with the copy
+  m.salvage_all();
+  CHECK(m.numbers() == std::map<std::string, int>{{"b", 2}});
+}
+
+TEST_CASE("rows of a collection whose schema is lost are reported") {
+  SalvageMachine m;
+  must(m.db->flush());
+  must(m.db->create_collection(docs_spec("second")));
+  must(m.db->put("second", {numbered_row("x", 1), numbered_row("y", 2)}));
+  SchemaChange change;
+  change.add_text = "title";
+  must(m.db->change_schema("docs", change));
+  must(m.db->put("docs", {{"a", {{"v", {1, 1}}}, {{"title", "t"}}, {{"n", value(1)}}}}));
+  m.versions["a"].push_back({"a", {{"v", {1, 1}}}, {}, {{"n", value(1)}}});
+  m.close();
+  const store::Manifest manifest = must(store::read_manifest(m.fs, "db"));
+  const std::string name = wal::log_name(manifest.oldest_log);
+  const auto groups = must(wal::find_remains(*must(m.fs.open_read("db/" + name)), manifest.oldest_log, {manifest.database_id, manifest.secret})).groups;
+  m.fs.overwrite("db/" + name, groups.at(0).at, Bytes(64));
+  m.fs.overwrite("db/" + name, groups.at(2).at, Bytes(64));
+  const SalvageReport report = m.salvage_all();
+  CHECK(has_line(report, name, "the schema of a collection is lost, so nobody knows its name and its fields. Lost: 2 rows"));
+  CHECK(has_line(report, name, "the change that added a field is lost, so nobody knows its name. Lost: 1 value"));
+  CHECK(m.numbers() == std::map<std::string, int>{{"a", 1}});
+}
+
+namespace {
+
+// A disk on which the blocks from `begin` to `end` of every file cannot be read.
+class BadBlocks final : public ReadOnlyFs {
+ public:
+  BadBlocks(Fs& disk, uint64_t begin, uint64_t end) : ReadOnlyFs(disk), begin_(begin), end_(end) {}
+  Result<std::unique_ptr<File>> open_read(const std::string& path) override {
+    VW_ASSIGN(auto file, disk_.open_read(path));
+    return std::unique_ptr<File>(std::make_unique<BadFile>(std::move(file), *this));
+  }
+  uint64_t failed = 0;
+
+ private:
+  struct BadFile final : ReadOnlyFile {
+    BadFile(std::unique_ptr<File> file, BadBlocks& disk) : ReadOnlyFile(std::move(file)), disk(disk) {}
+    Result<size_t> read_at(uint64_t offset, std::span<uint8_t> out) override {
+      if (offset >= disk.end_ || offset + out.size() <= disk.begin_) return file_->read_at(offset, out);
+      ++disk.failed;
+      return Status(Code::kIoError, "a bad block");
+    }
+    BadBlocks& disk;
+  };
+  const uint64_t begin_;
+  const uint64_t end_;
+};
+
+}  // namespace
+
+TEST_CASE("one bad block costs only what is in it, and many of them do not cost endless time") {
+  LogMachine m;
+  BadBlocks disk(m.fs, m.groups[2].at, m.groups[2].at + kBlockSize);
+  SalvageFs fs(disk);
+  const auto file = must(fs.open_read("db/" + m.name));
+  const auto found = must(wal::find_remains(*file, m.manifest.oldest_log, {m.manifest.database_id, m.manifest.secret}));
+  std::vector<uint64_t> numbers;
+  for (const wal::FoundGroup& group : found.groups) {
+    if (group.header.count > 0) numbers.push_back(group.header.group);
+  }
+  const uint64_t first = m.groups[0].header.group;
+  CHECK(numbers == std::vector<uint64_t>{first, first + 1, first + 3, first + 4, first + 5});
+
+  Bytes large(uint64_t{40} << 20, 1);
+  REQUIRE_OK(must(m.fs.create("large"))->write_at(0, large));
+  BadBlocks bad(m.fs, 0, large.size());
+  const auto bad_file = must(SalvageFs(bad).open_read("large"));
+  Bytes piece(uint64_t{1} << 20);
+  for (uint64_t at = 0; at < large.size(); at += piece.size()) {
+    CHECK(must(bad_file->read_at(at, piece)) == piece.size());
+    CHECK(std::ranges::all_of(piece, [](uint8_t byte) { return byte == 0; }));
+  }
+  CHECK(bad.failed < 1100);
+}
+
+}  // namespace vw::test

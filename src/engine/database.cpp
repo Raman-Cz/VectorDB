@@ -290,6 +290,5 @@ Status Database::backup(const std::string& target_folder) {
   VW_ASSIGN(auto hold, impl_->jobs->hold_files());
   return backup_files(impl_->shared, std::move(hold), target_folder);
 }
-Result<SalvageReport> salvage(Env&, const std::string&, const std::string&) { return not_built("salvage"); }
 
 }  // namespace vw

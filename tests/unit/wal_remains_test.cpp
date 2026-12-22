@@ -195,8 +195,12 @@ TEST_CASE("groups that an earlier open had dropped do not come back") {
   REQUIRE(logs[0].groups.size() == 3);
   CHECK(logs[0].groups.back().header.group == 7);
   CHECK(logs[1].groups.size() == 1);
-  // A damaged header says nothing.
+  // Without the header, the groups say it.
   logs = {remains(sample_image().bytes(), 7), remains(Image(8, 90, 8).group(8, 7).damage_header().bytes(), 8)};
+  wal::remove_dropped_groups(logs);
+  CHECK(logs[0].groups.size() == 3);
+  // An empty log can show the old header of a removed log with the same number.
+  logs = {remains(sample_image().bytes(), 7), remains(Image(8, 90, 2).bytes(), 8)};
   wal::remove_dropped_groups(logs);
   CHECK(logs[0].groups.size() == 7);
 }
