@@ -68,10 +68,10 @@ Result<Manifest> read_manifest(Fs& fs, const std::string& folder);
 
 // Writes MANIFEST.tmp, syncs it, renames it to MANIFEST, syncs the folder. Every file that the
 // manifest names must already be safe.
-// Error kResourceExhausted: the disk was full while MANIFEST.tmp was written. The function removed
-// it, the old manifest still counts, and the caller may go on and try again later.
-// Error kTooLarge: the manifest needs more than kMaxManifestSize. As with a full disk, MANIFEST.tmp
-// is gone and the old manifest still counts.
+// Error kResourceExhausted: the disk was full while MANIFEST.tmp was written. The old manifest still
+// counts, and the caller may go on and try again later. The function removes MANIFEST.tmp. A full
+// disk can refuse that too, but a left-over file does no harm: the next publish removes it first.
+// Error kTooLarge: the manifest needs more than kMaxManifestSize. The rest is as for a full disk.
 // Error kInvalidArgument: the manifest breaks a rule of check_manifest. The disk was not touched.
 // Any other error: the state on disk is unknown. The caller stops writing and deletes nothing.
 Status publish_manifest(Fs& fs, const std::string& folder, const Manifest& manifest);

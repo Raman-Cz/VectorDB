@@ -1,6 +1,7 @@
 // Publishing on a disk that fails, fills up or loses power: the reader sees the old manifest or
 // the new one, complete, and never anything else.
 #include <algorithm>
+#include <map>
 #include <set>
 
 #include "store_test_disks.h"
@@ -36,27 +37,37 @@ std::pair<uint64_t, uint64_t> operations_of_publish(const Manifest& manifest) {
   return {before, fs.operations()};
 }
 
-// Some calls always report a full disk. SimFs decides by itself which calls do that.
-class FullAt final : public ForwardFs {
+// The chosen calls always fail with the chosen error. SimFs decides by chance which calls a full disk
+// refuses.
+class FailAt final : public ForwardFs {
  public:
   enum class Call { kCreate, kRename, kRemove, kSyncFolder };
-  FullAt(Fs& fs, std::set<Call> calls) : ForwardFs(fs), calls_(std::move(calls)) {}
+  FailAt(Fs& fs, std::map<Call, Code> errors) : ForwardFs(fs), errors_(std::move(errors)) {}
   Result<std::unique_ptr<File>> create_or_replace(const std::string& path) override {
-    if (calls_.contains(Call::kCreate)) return full();
+    VW_TRY(error(Call::kCreate));
     return fs_.create_or_replace(path);
   }
   Status rename(const std::string& from, const std::string& to) override {
-    return calls_.contains(Call::kRename) ? full() : fs_.rename(from, to);
+    VW_TRY(error(Call::kRename));
+    return fs_.rename(from, to);
   }
-  Status remove(const std::string& path) override { return calls_.contains(Call::kRemove) ? full() : fs_.remove(path); }
+  Status remove(const std::string& path) override {
+    VW_TRY(error(Call::kRemove));
+    return fs_.remove(path);
+  }
   Status sync_folder(const std::string& folder) override {
-    return calls_.contains(Call::kSyncFolder) ? full() : fs_.sync_folder(folder);
+    VW_TRY(error(Call::kSyncFolder));
+    return fs_.sync_folder(folder);
   }
 
  private:
-  static Status full() { return {Code::kResourceExhausted, "the disk is full"}; }
-  std::set<Call> calls_;
+  Status error(Call call) const {
+    const auto it = errors_.find(call);
+    return it == errors_.end() ? Status() : Status(it->second, "this call always fails");
+  }
+  std::map<Call, Code> errors_;
 };
+using Call = FailAt::Call;
 
 }  // namespace
 
@@ -141,27 +152,29 @@ TEST_CASE("a full disk at any write keeps the old manifest, and a later publish 
   const Manifest next = larger_manifest();
   const uint64_t old_size = manifest_bytes(old_manifest).size();
   const uint64_t new_size = manifest_bytes(next).size();
-  int exhausted = 0;
+  int removed = 0;
+  int left_over = 0;
   for (uint64_t room = 0; room < new_size; room += 1 + new_size / seeds(50)) {
     CAPTURE(room);
     SimFs fs(room + 1);
     prepare(fs, old_manifest);
     fs.set_capacity(old_size + room);
-    const Status status = publish_manifest(fs, "db", next);
-    if (status.code() == Code::kResourceExhausted) {
-      ++exhausted;
-      CHECK(must(fs.list("db")) == std::vector<std::string>{"MANIFEST"});
-    } else {
-      CHECK_CODE(status, Code::kIoError);  // a full disk can also refuse the removal of MANIFEST.tmp
-    }
+    CHECK_CODE(publish_manifest(fs, "db", next), Code::kResourceExhausted);
+    // A full disk can also refuse the removal of MANIFEST.tmp.
+    const auto files = must(fs.list("db"));
+    const bool clean = files == std::vector<std::string>{"MANIFEST"};
+    if (!clean) CHECK(files == std::vector<std::string>{"MANIFEST", "MANIFEST.tmp"});
+    ++(clean ? removed : left_over);
     CHECK(must(read_manifest(fs, "db")) == old_manifest);
     fs.set_capacity(1 << 30);
     if (room % 2 == 0) fs.power_cut();
     CHECK(must(read_manifest(fs, "db")) == old_manifest);
     REQUIRE_OK(publish_manifest(fs, "db", next));
     CHECK(must(read_manifest(fs, "db")) == next);
+    CHECK(must(fs.list("db")) == std::vector<std::string>{"MANIFEST"});
   }
-  CHECK(exhausted > 0);
+  CHECK(removed > 0);
+  CHECK(left_over > 0);
 }
 
 TEST_CASE("a failed write, sync, rename or folder sync is not reported as a full disk, and removes nothing") {
@@ -203,24 +216,38 @@ TEST_CASE("a failed write, sync, rename or folder sync is not reported as a full
 TEST_CASE("a rename or folder sync that reports a full disk is not a full disk for the caller") {
   SimFs fs(1);
   prepare(fs, sample_manifest(5));
-  FullAt create(fs, {FullAt::Call::kCreate});
-  CHECK_CODE(publish_manifest(create, "db", sample_manifest(6)), Code::kResourceExhausted);
-  FullAt rename(fs, {FullAt::Call::kRename});
+  const Code full = Code::kResourceExhausted;
+  FailAt create(fs, {{Call::kCreate, full}});
+  CHECK_CODE(publish_manifest(create, "db", sample_manifest(6)), full);
+  FailAt rename(fs, {{Call::kRename, full}});
   CHECK_CODE(publish_manifest(rename, "db", sample_manifest(6)), Code::kIoError);
-  FullAt sync_folder(fs, {FullAt::Call::kSyncFolder});
+  FailAt sync_folder(fs, {{Call::kSyncFolder, full}});
   CHECK_CODE(publish_manifest(sync_folder, "db", sample_manifest(6)), Code::kIoError);
 }
 
-TEST_CASE("a full disk where MANIFEST.tmp cannot be removed is not a clean full disk") {
+TEST_CASE("a full disk that also keeps MANIFEST.tmp is a full disk, but any other failed removal is an I/O error") {
   const Manifest old_manifest = sample_manifest(5);
-  SimFs fs(1);
-  prepare(fs, old_manifest);
-  fs.set_capacity(manifest_bytes(old_manifest).size() + 100);
-  FullAt no_remove(fs, {FullAt::Call::kRemove});
-  CHECK_CODE(publish_manifest(no_remove, "db", sample_manifest(6)), Code::kIoError);
-  FullAt no_create(fs, {FullAt::Call::kCreate, FullAt::Call::kRemove});
-  CHECK_CODE(publish_manifest(no_create, "db", sample_manifest(6)), Code::kIoError);
-  CHECK(must(read_manifest(fs, "db")) == old_manifest);
+  SimFs disk(1);
+  prepare(disk, old_manifest);
+  const uint64_t used = 4096 * ((manifest_bytes(old_manifest).size() + 4095) / 4096);
+  const auto publish_with = [&](Code of_remove) {
+    disk.set_capacity(used + 4096);  // room for the new name and one block, and not for the manifest
+    FailAt fs(disk, {{Call::kRemove, of_remove}});
+    const Status status = publish_manifest(fs, "db", sample_manifest(6));
+    CHECK(must(disk.list("db")) == std::vector<std::string>{"MANIFEST", "MANIFEST.tmp"});
+    CHECK(must(read_manifest(disk, "db")) == old_manifest);
+    disk.set_capacity(1 << 30);
+    return status;
+  };
+  CHECK_CODE(publish_with(Code::kIoError), Code::kIoError);
+  CHECK_CODE(publish_with(Code::kInternal), Code::kIoError);
+  CHECK_CODE(publish_with(Code::kResourceExhausted), Code::kResourceExhausted);
+  // The left-over file does no harm.
+  disk.power_cut();
+  CHECK(must(read_manifest(disk, "db")) == old_manifest);
+  REQUIRE_OK(publish_manifest(disk, "db", sample_manifest(6)));
+  CHECK(must(read_manifest(disk, "db")) == sample_manifest(6));
+  CHECK(must(disk.list("db")) == std::vector<std::string>{"MANIFEST"});
 }
 
 TEST_CASE("a publish writes the file, syncs all of it once, renames it, and then syncs the folder") {

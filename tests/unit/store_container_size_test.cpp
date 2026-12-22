@@ -271,6 +271,10 @@ TEST_CASE("a manifest above 64 MiB is refused, and the old one still counts") {
   SimFs fs(1);
   REQUIRE_OK(fs.create_folder("db"));
   REQUIRE_OK(publish_manifest(fs, "db", sample_manifest(5)));
+  // Nothing is written before the size is known, so the second call after the create is the removal.
+  FaultFs full(fs, FaultFs::Fault::kFull, 2);
+  CHECK_CODE(publish_manifest(full, "db", large), Code::kTooLarge);
+  CHECK(must(fs.list("db")) == std::vector<std::string>{"MANIFEST", "MANIFEST.tmp"});
   CHECK_CODE(publish_manifest(fs, "db", large), Code::kTooLarge);
   CHECK(must(fs.list("db")) == std::vector<std::string>{"MANIFEST"});
   CHECK(must(read_manifest(fs, "db")) == sample_manifest(5));
