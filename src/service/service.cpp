@@ -117,23 +117,18 @@ Answer Service::call(std::string_view name, std::string_view json, const std::op
   return to_answer(result, row);
 }
 
-Answer Service::put_lines(const std::string& collection, const std::vector<std::string_view>& lines) {
-  std::optional<uint64_t> row;
-  const auto run = [&]() -> CallResult {
-    RowReader reader(*database_, collection);
-    std::vector<Row> rows;
-    for (const std::string_view line : lines) {
-      row = rows.size();
-      std::optional<uint64_t> unused;  // a line is one row, so it has no list "rows"
-      VW_ASSIGN(Json json, parse_json(line, unused));
-      VW_ASSIGN(Row content, reader.read_row(std::move(json)));
-      rows.push_back(std::move(content));
-    }
-    row.reset();
-    return put_all(*database_, collection, std::move(rows), Durability::kDisk, row);
-  };
-  const CallResult result = run();
-  return to_answer(result, row);
+Status Service::put_lines(const std::string& collection, const std::vector<std::string_view>& lines, std::optional<uint64_t>& wrong_line) {
+  RowReader reader(*database_, collection);
+  std::vector<Row> rows;
+  for (const std::string_view line : lines) {
+    wrong_line = rows.size();
+    std::optional<uint64_t> unused;  // a line is one row, so it has no list "rows"
+    VW_ASSIGN(Json json, parse_json(line, unused));
+    VW_ASSIGN(Row row, reader.read_row(std::move(json)));
+    rows.push_back(std::move(row));
+  }
+  wrong_line.reset();
+  return put_all(*database_, collection, std::move(rows), Durability::kDisk, wrong_line).status();
 }
 
 Result<Service::Page> Service::list_lines(const std::string& collection, const std::string& after, uint32_t limit) const {

@@ -71,8 +71,8 @@ class Service {
   // --- For export and import: one row of JSON on each line ---
 
   // Puts all rows in one request. Each text must hold exactly one row. If a row is wrong, nothing
-  // changes, and "row" in the answer is its position in `lines`.
-  Answer put_lines(const std::string& collection, const std::vector<std::string_view>& lines);
+  // changes, and `wrong_line` is its position in `lines`.
+  Status put_lines(const std::string& collection, const std::vector<std::string_view>& lines, std::optional<uint64_t>& wrong_line);
   struct Page {
     std::string lines;  // complete rows, each with a line end
     uint64_t rows = 0;

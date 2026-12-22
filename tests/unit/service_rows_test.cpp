@@ -162,11 +162,16 @@ TEST_CASE("the lines of an export are rows, and an import reads them") {
   CHECK_FALSE(second.next.has_value());
 
   const std::string line = first.lines.substr(0, first.lines.find('\n'));
-  CHECK(world.service->put_lines("docs", {line}).ok());
-  const service::Answer wrong = world.service->put_lines("docs", {line, "{\"id\": 5}"});
-  CHECK(json::parse(wrong.json).at("error").at("row") == 1);
-  CHECK(world.service->put_lines("docs", {line, "{"}).http_status == 400);
-  CHECK(world.service->put_lines("docs", {R"([{"id": "a"}])"}).http_status == 400);
+  std::optional<uint64_t> wrong_line;
+  REQUIRE_OK(world.service->put_lines("docs", {line}, wrong_line));
+  CHECK_FALSE(wrong_line.has_value());
+  CHECK_CODE(world.service->put_lines("docs", {line, "{\"id\": 5}"}, wrong_line), Code::kInvalidArgument);
+  CHECK(wrong_line == 1);
+  CHECK_CODE(world.service->put_lines("docs", {line, line, "{"}, wrong_line), Code::kInvalidArgument);
+  CHECK(wrong_line == 2);
+  CHECK_CODE(world.service->put_lines("docs", {R"([{"id": "x"}])"}, wrong_line), Code::kInvalidArgument);
+  CHECK_CODE(world.service->put_lines("docs", {R"({"id": "x", "vector": [1]})"}, wrong_line), Code::kInvalidArgument);
+  CHECK(wrong_line == 0);
   CHECK(world.ask("stats").at("seq") == 3);
 }
 

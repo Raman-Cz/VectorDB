@@ -73,6 +73,10 @@ target_link_libraries(vw_service PRIVATE vw_extern)  # nlohmann/json
 vw_module(server base engine service)
 target_link_libraries(vw_server PRIVATE vw_extern)  # cpp-httplib
 
+file(GLOB vw_cli_sources CONFIGURE_DEPENDS src/cli/*.cpp)
+add_executable(vecwell ${vw_cli_sources})
+target_link_libraries(vecwell PRIVATE vw_server vw_service vw_engine vw_base)
+
 if(BUILD_TESTING)
   add_subdirectory(tests)
 endif()

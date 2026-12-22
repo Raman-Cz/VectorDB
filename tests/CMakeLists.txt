@@ -22,6 +22,12 @@ foreach(module base fs wal store index filter text engine service server)
   endif()
 endforeach()
 
+# The tests of the command line start the real program.
+file(GLOB files CONFIGURE_DEPENDS unit/cli_*_test.cpp)
+vw_test_program(test_cli SOURCES ${files} LINK vw_server LABELS unit)
+target_compile_definitions(test_cli PRIVATE VW_PROGRAM="$<TARGET_FILE:vecwell>")
+add_dependencies(test_cli vecwell)
+
 # The model test and the crash checker (docs/DESIGN.md section 16). They know the engine only through
 # src/engine/database.h. The same programs run against a toy engine, which tests the checker itself.
 add_library(vw_model_check STATIC
