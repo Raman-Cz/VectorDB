@@ -420,7 +420,7 @@ If a crash happens at any step, the manifest still names one complete set of fil
 - **APFS and directory entries:** I found no public statement on whether `F_FULLFSYNC` on a new file also persists its name. An Apple forum thread on this topic (857061) was blocked by a security check. Sync the directory as well.
 - **The macOS timings** are from one laptop, on battery, with other programs running. Repeat them on mains power.
 - **F5, F6 and the LMDB macOS path** were read in source and not reproduced. I reported nothing upstream.
-- **My recovery model** is about 100 lines of Python with invented fault rates. It checks logic, not frequency. It is not product code. It sits in the session scratch folder and may be deleted: `/private/tmp/claude-501/-Users-mehak-Desktop-Personal/07e53cea-6a35-46aa-98b3-add0fafbfaf9/scratchpad/research-storage/bin/wal_model.py`
+- **My recovery model** is about 100 lines of Python with invented fault rates. It checks logic, not frequency. It is not product code. It was a throwaway script and is not kept.
 - **Current kernels:** the ATC '20 results are from Linux 5.2.11. I did not test a newer kernel.
 - **SSD erasure:** the FAST '11 drives are about 15 years old. Modern drives may differ.
 - **Windows** was not studied. A [LevelDB pull request](https://github.com/google/leveldb/pull/1388) reports that flushing the parent directory on NTFS writes no metadata.
