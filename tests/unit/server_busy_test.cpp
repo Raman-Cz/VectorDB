@@ -117,9 +117,7 @@ TEST_CASE("a client that does not read its answer keeps its place, but not for l
     readers.push_back(std::make_unique<RawClient>(world.port));
     readers.back()->send(world.post_text("/v1/collections/docs/rows/get", json{{"ids", ids}, {"include", {"text"}}}.dump()));
   }
-  // The requests need a moment to take their places.
-  for (int i = 0; i < 200 && world.post("/v1/admin/flush", "{}").status == 200; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  std::this_thread::sleep_for(std::chrono::milliseconds(500));  // now the answers wait for their readers
+  for (const auto& reader : readers) REQUIRE(reader->sees_a_body());  // now the answers wait for their readers
   check_that_only_health_and_stats_answer(world);
 
   // One client reads now, and gets everything. For the two others, the time is over.
@@ -175,7 +173,7 @@ TEST_CASE("a stop does not cut an answer that is on its way") {
   }
   RawClient reader(world.port);
   reader.send(world.post_text("/v1/collections/docs/rows/get", R"({"ids": ["a", "b", "c", "d", "e"], "include": ["text"]})"));
-  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  REQUIRE(reader.sees_a_body());
   Status stopped;
   std::thread stopping([&] { stopped = world.server->stop(); });
   std::this_thread::sleep_for(std::chrono::milliseconds(200));

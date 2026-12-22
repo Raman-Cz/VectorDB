@@ -96,6 +96,14 @@ class RawClient {
     buffer_.erase(0, length);
     return reply;
   }
+  // Waits until the server has begun to send the body of an answer. read() still gives all of it.
+  bool sees_a_body() {
+    size_t end = 0;
+    while ((end = buffer_.find("\r\n\r\n")) == std::string::npos || buffer_.size() == end + 4) {
+      if (!read_more()) return false;
+    }
+    return true;
+  }
   // True if the server closes the connection and sends nothing more.
   bool closed() { return buffer_.empty() && !read_more(); }
 
