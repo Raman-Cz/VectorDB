@@ -8,6 +8,8 @@
 // | Footer | 4096 + B     | F     | CRC32C in the tail                                          |
 // | Tail   | 4096 + B + F | 28    | none: each field has exactly one valid value for the file   |
 //
+// The whole file has at most 16 GiB, and MANIFEST at most 64 MiB.
+//
 // Header. Magic, format version, reader flags and checksum stay at these positions in every later version.
 //
 // | Position | Bytes | Field          | Rule                                                       |
@@ -71,7 +73,10 @@ constexpr uint64_t kUsedHeader = 52;
 constexpr uint64_t kDatabaseIdAt = 24;
 constexpr uint64_t kTailSize = 28;
 constexpr uint64_t kAlignment = 64;
-constexpr uint64_t kMaxSectionList = 4 + kMaxSections * (4 + kMaxSectionName + 8 + 8);
+constexpr uint64_t kSectionEntry = 4 + 8 + 8;  // and the name
+constexpr uint64_t kMaxSectionList = 4 + kMaxSections * (kSectionEntry + kMaxSectionName);
+
+uint64_t max_file_size(FileKind kind) { return kind == FileKind::kManifest ? kMaxManifestSize : kMaxFileSize; }
 
 // The next multiple of 64. Callers pass positions inside a file, far below the overflow.
 uint64_t aligned(uint64_t at) { return (at + kAlignment - 1) / kAlignment * kAlignment; }
@@ -169,7 +174,7 @@ ParsedName parse_name(const std::string& name) {
 // --- Writing ---
 
 ContainerWriter::ContainerWriter(std::unique_ptr<File> file, const FileIdentity& identity)
-    : file_(std::move(file)), identity_(identity), offset_(kHeaderSize) {}
+    : file_(std::move(file)), identity_(identity), offset_(kHeaderSize), section_list_(sizeof(uint32_t)) {}
 
 Status ContainerWriter::keep(Status status) {
   if (first_error_.ok() && !VW_PLANT("store.write_error_forgotten")) first_error_ = status;
@@ -180,6 +185,17 @@ Status ContainerWriter::ready() const {
   if (!first_error_.ok()) return first_error_;
   if (finished_) return invalid("the container is already finished");
   return {};
+}
+
+// Checks the size that the finished file gets with so many bytes more in its body and section list.
+Status ContainerWriter::check_room(uint64_t body_bytes, uint64_t footer_bytes) const {
+  const uint64_t footer_at = aligned(offset_ + body_bytes);
+  const uint64_t checksums = chunk_count(footer_at - kHeaderSize) * sizeof(uint32_t);
+  const uint64_t size = footer_at + section_list_ + footer_bytes + checksums + kTailSize;
+  const uint64_t limit = max_file_size(identity_.kind);
+  if (size <= limit || VW_PLANT("store.written_size_not_limited")) return {};
+  return {Code::kTooLarge, "the file would have " + std::to_string(size) + " bytes, and at most " + std::to_string(limit) +
+                               " are possible"};
 }
 
 // Writes whole chunks, or the last short one, behind the chunks that are already there.
@@ -223,7 +239,9 @@ Status ContainerWriter::begin_section(const std::string& name) {
   if (std::ranges::find(sections_, name, &Section::name) != sections_.end()) {
     return keep(invalid("the section " + name + " exists already"));
   }
+  VW_TRY(keep(check_room(0, kSectionEntry + name.size())));
   VW_TRY(keep(pad_body()));
+  section_list_ += kSectionEntry + name.size();
   sections_.push_back({name, offset_, 0});
   return {};
 }
@@ -231,6 +249,7 @@ Status ContainerWriter::begin_section(const std::string& name) {
 Status ContainerWriter::append(ByteSpan bytes) {
   VW_TRY(ready());
   if (sections_.empty()) return keep(invalid("bytes can be added only after begin_section"));
+  VW_TRY(keep(check_room(bytes.size(), 0)));
   sections_.back().length += bytes.size();
   return keep(add_to_body(bytes));
 }
@@ -238,11 +257,6 @@ Status ContainerWriter::append(ByteSpan bytes) {
 Status ContainerWriter::add_section(const std::string& name, ByteSpan bytes) {
   VW_TRY(begin_section(name));
   return append(bytes);
-}
-
-Status ContainerWriter::sync_file() {
-  if (identity_.kind == FileKind::kManifest && VW_PLANT("store.manifest_not_synced")) return {};
-  return file_->sync(SyncKind::kFull);
 }
 
 Status ContainerWriter::write_end() {
@@ -264,7 +278,9 @@ Status ContainerWriter::write_end() {
   offset_ += out.size();
 
   Status status = file_->write_at(footer_at, out.span());
-  if (status.ok() && !VW_PLANT("store.last_sync_skipped")) status = sync_file();
+  const bool skip = VW_PLANT("store.file_not_synced") ||
+                    (identity_.kind == FileKind::kManifest && VW_PLANT("store.manifest_not_synced"));
+  if (status.ok() && !skip) status = file_->sync(SyncKind::kFull);
   if (!status.ok() && !VW_PLANT("store.tail_left_after_error")) {
     // The tail may be in the file although it is not safe. This write takes the claim back. If it
     // fails too, the caller still has the first error, and nothing more can be done.
@@ -279,7 +295,6 @@ Status ContainerWriter::finish() {
   if (!buffer_.empty()) VW_TRY(keep(write_chunks(buffer_)));
   buffer_.clear();
   VW_TRY(keep(file_->write_at(0, make_header(identity_))));
-  if (!VW_PLANT("store.tail_before_body_is_safe")) VW_TRY(keep(sync_file()));
   VW_TRY(keep(write_end()));
   finished_ = true;
   return {};
@@ -312,6 +327,11 @@ Status ContainerReader::load(File& file, const FileIdentity& expected, Container
   VW_ASSIGN(const uint64_t size, file.size());
   if (size < kHeaderSize + sizeof(uint32_t) + kTailSize) {
     return damaged("the file has only " + std::to_string(size) + " bytes, so it is not complete");
+  }
+  // A sparse file can claim any size, and the size limits the memory for the footer and the sections.
+  if (size > max_file_size(expected.kind) && !VW_PLANT("store.claimed_size_not_limited")) {
+    return damaged("the file has " + std::to_string(size) + " bytes, and at most " + std::to_string(max_file_size(expected.kind)) +
+                   " are possible");
   }
   Bytes header(kHeaderSize);
   VW_TRY(read_exact(file, 0, header));
@@ -430,9 +450,12 @@ Status ContainerReader::read_checked(uint64_t offset, std::span<uint8_t> out) co
 }
 
 Status ContainerReader::read_into(const std::string& name, std::span<uint8_t> out) const {
-  VW_ASSIGN(const Section* section, find(name));
-  if (out.size() != section->length) return invalid("the memory for section " + name + " has the wrong size");
-  Status status = read_checked(section->offset, out);
+  const auto read = [&]() -> Status {
+    VW_ASSIGN(const Section* section, find(name));
+    if (out.size() != section->length) return invalid("the memory for section " + name + " has the wrong size");
+    return read_checked(section->offset, out);
+  };
+  Status status = read();
   // Whole chunks are read straight into `out`, so a bad one is already there.
   if (!status.ok() && !VW_PLANT("store.damaged_bytes_given_out")) std::ranges::fill(out, uint8_t{0});
   return status;

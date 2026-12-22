@@ -90,6 +90,17 @@ TEST_CASE("texts and vectors larger than several chunks keep their bytes") {
   round_trip(c);
 }
 
+TEST_CASE("numbers of a section above 4 MiB keep their places") {  // written by the reviewer
+  SegmentContent c;
+  c.ids = {"a", "b"};
+  c.metadata.resize(2);
+  std::vector<float> data(2'200'000);
+  for (uint32_t i = 0; i < 2'200'000; ++i) data[i] = static_cast<float>(i);
+  c.vectors[1] = {1'100'000, {}, std::move(data)};
+  OneFile disk(segment_bytes(c));
+  check_same_content(*must(open_sample(disk.fs())), c);
+}
+
 TEST_CASE("unusual floats keep their bits") {
   SegmentContent c = rows_with_ids({"a"});
   using Limits = std::numeric_limits<float>;
@@ -172,6 +183,15 @@ TEST_CASE("content that breaks a rule is refused before a file exists") {
   });
 }
 
+TEST_CASE("the largest number of sections and the longest name of index bytes work") {
+  SegmentContent c = rows_with_ids({"a"});  // 5 sections: rows, and starts and bytes of ids and metadata
+  c.extra[std::string(122, 'x')] = pattern(9);
+  for (int i = 0; c.extra.size() < 4096 - 5; ++i) c.extra[std::to_string(i)] = {};
+  round_trip(c);
+  c.extra["one more"] = {};
+  expect_refused(c, "too many fields");
+}
+
 TEST_CASE("file number 0, an existing file and a missing folder are refused") {
   SimFs fs(1);
   CHECK_CODE(write_sample(fs, {}).status(), Code::kNotFound);
@@ -181,5 +201,5 @@ TEST_CASE("file number 0, an existing file and a missing folder are refused") {
   CHECK(size == fs.content("db/00000034.seg")->size());
   CHECK_CODE(write_sample(fs, {}).status(), Code::kAlreadyExists);
   check_same_content(*must(open_sample(fs)), sample_content(3));
-  CHECK_CODE(SegmentReader::open(fs, "db", id16(1), 35, kKey).status(), Code::kNotFound);
+  CHECK_CODE(SegmentReader::open(fs, "db", id16(1), 35, kKey, std::nullopt).status(), Code::kNotFound);
 }

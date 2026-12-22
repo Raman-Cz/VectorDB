@@ -22,6 +22,9 @@ inline constexpr uint64_t kChunkSize = 64 * 1024;  // one checksum for each chun
 inline constexpr uint64_t kMaxSectionName = 128;
 // Keeps the footer of a hostile file small, whatever size the file claims.
 inline constexpr uint64_t kMaxSections = 4096;
+// A larger file is never written, and a file that claims more is refused before memory is taken.
+inline constexpr uint64_t kMaxFileSize = uint64_t{16} << 30;      // segment and graph
+inline constexpr uint64_t kMaxManifestSize = uint64_t{64} << 20;
 
 using Id16 = std::array<uint8_t, 16>;
 
@@ -44,6 +47,7 @@ ParsedName parse_name(const std::string& name);
 
 // Writes sections one after the other, so a large file never has to be in memory as a whole.
 // After the first error every later call returns that error, and the file stays incomplete.
+// Bytes that would make the file larger than its limit are kTooLarge, and are not written.
 // The writer never deletes the file: after a failed sync the engine must not delete anything.
 class ContainerWriter {
  public:
@@ -52,9 +56,9 @@ class ContainerWriter {
   Status begin_section(const std::string& name);
   Status append(ByteSpan bytes);
   Status add_section(const std::string& name, ByteSpan bytes);
-  // Header, sync, footer and tail, sync. The file is complete only after this returns ok.
-  // The first sync makes the body safe before a tail exists. A file with a valid tail is
-  // therefore complete, also after a power cut in the middle of this call.
+  // Writes header, footer and tail, and then syncs once. The file is complete and safe only after
+  // this returns ok. After a power cut before that, a file can have a valid tail and a torn body.
+  // It then opens, and check_all() and each read of a torn part are kDamaged.
   Status finish();
   uint64_t size() const { return offset_; }
 
@@ -66,24 +70,27 @@ class ContainerWriter {
   };
   Status keep(Status status);  // remembers the first error
   Status ready() const;
+  Status check_room(uint64_t body_bytes, uint64_t footer_bytes) const;
   Status add_to_body(ByteSpan bytes);
   Status pad_body();
   Status write_chunks(ByteSpan bytes);
   Status write_end();
-  Status sync_file();
   std::unique_ptr<File> file_;
   FileIdentity identity_;
   Status first_error_;
   bool finished_ = false;
   std::vector<Section> sections_;
   std::vector<uint32_t> chunk_checksums_;
-  Bytes buffer_;     // bytes that wait for a full chunk
-  uint64_t offset_;  // logical end of the file, buffer included
+  Bytes buffer_;            // bytes that wait for a full chunk
+  uint64_t offset_;         // logical end of the file, buffer included
+  uint64_t section_list_;  // bytes of the section list in the footer, as far as it is known
 };
 
 class ContainerReader {
  public:
-  // Reads and checks header, tail and footer. Does not read the sections.
+  // Reads and checks header, tail and footer. Does not read the sections, so a file that opens can
+  // still have a damaged body. A size above the limit of its kind is kDamaged before any memory is
+  // taken. The memory of all sections together is never more than the size of the file.
   static Result<ContainerReader> open(std::unique_ptr<File> file, const FileIdentity& expected);
   // For the manifest only. It is the file that says which database this is, so its id cannot be
   // compared with anything. All other checks are the same.
@@ -95,8 +102,8 @@ class ContainerReader {
   Result<uint64_t> length(const std::string& name) const;
   // The whole section, checked. A missing section is kDamaged.
   Result<Bytes> read(const std::string& name) const;
-  // Reads into memory that the caller owns; out.size() must equal the length. After an error,
-  // `out` holds zeros.
+  // Reads into memory that the caller owns; out.size() must equal the length. After any error,
+  // `out` holds zeros, also if the section is missing or `out` has the wrong size.
   Status read_into(const std::string& name, std::span<uint8_t> out) const;
   // A part of a section. Checks every chunk that it touches. Safe for many threads at once.
   Result<Bytes> read_part(const std::string& name, uint64_t offset, uint64_t length) const;
