@@ -152,6 +152,26 @@ void field_seeds() {
   }
 }
 
+void segment_seeds() {
+  ThreadPool pool(0);
+  const store::Schema schema = fuzz_schema();
+  for (const uint32_t rows : {1U, 5U, 60U}) {
+    SimFs disk(1);
+    VW_CHECK(disk.create_folder("db").ok());
+    store::SegmentEntry entry{kSegmentNumber, schema.collection, rows, 0, {}, {}, 0};
+    entry.bytes = must(store::write_segment(disk, "db", kDatabase, kSegmentNumber, kKey, seed_content(schema, rows)));
+    const auto segment = must(Segment::open(disk, "db", kDatabase, entry, schema, kKey));
+    VW_CHECK(segment->check_all(schema).ok());
+    auto file = must(disk.open_read("db/" + store::file_name(store::FileKind::kSegment, kSegmentNumber)));
+    Sections sections = sections_of(std::move(file), {store::FileKind::kSegment, kDatabase, kSegmentNumber});
+    sections.push_back({"@params", random_bytes(rows, 30)});
+    for (const store::VectorField& field : schema.vectors) {
+      sections.push_back({"@graph." + std::to_string(field.id), must(segment->build_graph(field.id, pool, nullptr))});
+    }
+    add("segment", pack(sections));
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -164,6 +184,7 @@ int main(int argc, char** argv) {
   vector_seeds();
   text_seeds();
   field_seeds();
+  segment_seeds();
   for (const auto& [target, inputs] : seeds) {
     const std::filesystem::path folder = std::filesystem::path(argv[1]) / target;
     std::filesystem::create_directories(folder);

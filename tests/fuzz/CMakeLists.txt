@@ -15,6 +15,7 @@ endfunction()
 
 vw_fuzz_target(container store)
 vw_fuzz_target(manifest store section_mutator.cpp)
+vw_fuzz_target(segment engine section_mutator.cpp)
 vw_fuzz_target(codes index section_mutator.cpp)
 vw_fuzz_target(graph index section_mutator.cpp)
 vw_fuzz_target(text_index text section_mutator.cpp)
