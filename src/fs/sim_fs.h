@@ -1,5 +1,5 @@
 // A simulated disk that can lose power, fail, fill up and rot.
-// Promise: it is never kinder than a real disk, except where docs/DESIGN.md section 15 says so.
+// Promise: it is never kinder than a real disk, except for the list below.
 // One seed gives one run: the same calls then give the same trace and the same content.
 // Design: docs/DESIGN.md section 16, docs/research/07-storage-and-testing.md answer Q4.
 //
@@ -17,6 +17,15 @@
 //   all other changes are refused: create, rename, remove, lock and a write over old bytes.
 //   A removed file gives its space back after a sync of its folder, for half of the files only up to
 //   20 calls after it.
+//
+// Where a real disk can be worse:
+// - After a power cut, a block can give a read error (docs/DESIGN.md section 15). Here only
+//   set_unreadable does this. Blocks without an unsynced write are always safe here (section 5).
+// - A sync can fail because the disk is full. Here only the numbers of fail_sync_at make it fail.
+// - A rename or a remove can report an error although it happened. Here it then never happened.
+// - A removed file keeps its space as long as somebody has it open. Here a folder sync is enough.
+// - Closing any second handle of LOCK drops the lock of the process. Here the lock stays.
+// Renaming a folder is refused here; a real disk allows it.
 //
 // Every call that changes the disk is one operation with a number, starting at 1. A test runs a
 // workload once to count the operations, and then again with a crash at each number.
