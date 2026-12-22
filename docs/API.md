@@ -84,7 +84,7 @@ Answer: `{"seq": 912, "epoch": 3, "durability": "disk", "inserted": 1, "replaced
 - `put` replaces the whole row. Parts that are not named are removed.
 - `durability`: `disk` (default) or `os`. `disk` survives a power cut. `os` survives a killed process, except after a failed sync of the disk.
 - Creating, changing and dropping a collection always reaches `disk`.
-- `epoch` goes up at each open of the database. After a power cut, a lost `os` write can leave its `seq` to a new write. So only `epoch` and `seq` together are unique. Every write answer has both.
+- `epoch` goes up at each open of the database, by a step of any size. After a power cut, a lost `os` write can leave its `seq` to a new write. So only `epoch` and `seq` together are unique. Every write answer has both.
 - A write that changes nothing gets no `seq` of its own: it answers with the current one. With `disk`, everything up to this `seq` is on the disk before the answer, also earlier `os` writes.
 - For `cosine`, the row keeps the unit vector, and `get` returns this one.
 
