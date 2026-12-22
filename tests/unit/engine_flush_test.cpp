@@ -3,6 +3,7 @@
 #include <map>
 
 #include "engine_test_bench.h"
+#include "engine_test_secret.h"
 
 using namespace vw;
 using namespace vw::test;
@@ -14,11 +15,6 @@ Options tiny_memtable() {
   Options options = manual_options();
   options.flush_bytes = 1;
   return options;
-}
-
-bool possible(const Database& db, Step step) {
-  const std::vector<Step> steps = db.possible_steps();
-  return std::ranges::find(steps, step) != steps.end();
 }
 
 uint64_t position(const std::vector<std::string>& trace, size_t from, const std::string& what) {

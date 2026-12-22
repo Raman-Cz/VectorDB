@@ -80,10 +80,13 @@ struct OldHeader {
 std::vector<OldHeader> headers_of_removed_logs() {
   wal::Identity other = sample_identity();
   other.database_id[5] ^= 1;
+  wal::Identity other_secret = sample_identity();
+  other_secret.secret[5] ^= 1;
   return {{"it was written as 00000009.wal", raw_header(9, 3, 1)},
           {"it was written as 00000012.wal", raw_header(12, 3, 2)},
           {"it belongs to another database", raw_header(11, 3, 2, other)},
-          {"it belongs to another database", raw_header(9, 3, 2, other)}};
+          {"it belongs to another database", raw_header(9, 3, 2, other)},
+          {"it has the secret of another database", raw_header(11, 3, 2, other_secret)}};
 }
 
 }  // namespace

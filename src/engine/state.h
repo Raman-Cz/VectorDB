@@ -11,6 +11,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include "base/status.h"
@@ -54,6 +56,7 @@ struct Table {
 struct LiveSegment {
   std::shared_ptr<Segment> file;
   std::shared_ptr<const Share> memory;
+  std::shared_ptr<const Share> graph_memory;  // of graphs that were built after the segment; may be null
   store::SegmentEntry entry;  // without the marks; entries() adds them
 };
 
@@ -88,6 +91,35 @@ struct FlushResult {
   std::shared_ptr<const SealedSet> sealed;
   std::vector<FlushPart> parts;
 };
+
+// Joins the sources without their marked rows. One source: a rewrite.
+struct Rewrite {
+  std::shared_ptr<const store::Schema> schema;  // as it was at `seq`
+  uint64_t seq = 0;
+  uint64_t started_ms = 0;  // wall clock; every mark that is missing in the result is younger
+  std::vector<LiveSegment> sources;
+};
+struct RewriteResult {
+  Rewrite work;
+  // Row i of the new segment is entry i of all these lists, one behind the other.
+  std::vector<std::vector<uint32_t>> rows;  // for each source
+  std::optional<LiveSegment> segment;       // empty: no row was left, and there is no file
+};
+
+// A new graph for one vector field of a segment.
+struct GraphBuild {
+  LiveSegment segment;
+  uint32_t field = 0;
+};
+struct GraphResult {
+  GraphBuild work;
+  uint64_t number = 0;  // of the file
+  LiveSegment segment;  // the same rows and marks, with the graph
+};
+
+// What the merge queue holds: one of these at a time.
+using Job = std::variant<Rewrite, GraphBuild>;
+using JobResult = std::variant<RewriteResult, GraphResult>;
 
 struct SegmentNumbers {
   uint64_t segments = 0;
@@ -129,6 +161,9 @@ class State {
   static std::optional<Place> locate(const Collection& collection, std::string_view id);
   static std::vector<const RowSource*> sources(const Collection& collection);
   uint64_t growing_bytes() const;  // the size of the memtable
+  const std::map<uint64_t, Collection>& collections() const { return collections_; }  // also dropped ones
+  // The collection of this segment, and its position there. Null: it is gone.
+  std::pair<const Collection*, size_t> find_segment(uint64_t number) const;
 
   // --- Changing. ---
   // Applies the request with the next seq. It must fit: the committer checked it before the log,
@@ -136,14 +171,23 @@ class State {
   Applied apply(Change change, uint64_t time_ms, Reservation memory);
   // Ends the memtable. Later rows go into new ones.
   std::shared_ptr<const SealedSet> seal(uint64_t next_log, uint64_t first_group);
-  // Marks that arrived in the memtables since the seal. It may run again after a failed publish.
+  // Marks that arrived in the memtables since the seal, or in the old segments since the start of
+  // the rewrite. It may run again after a failed publish.
   static void copy_new_marks(FlushResult& flush);
+  static void copy_new_marks(RewriteResult& rewrite);
+  // A mark from the future starts to age now. Somebody has set the wall clock back, and its age
+  // could take years.
+  void bring_mark_times_back(uint64_t now_ms);
   // The segments for a manifest with this flushed_seq, with all marks that are known now.
   std::vector<store::SegmentEntry> entries(uint64_t flushed_seq) const;
   static store::SegmentEntry entry_with_marks(const LiveSegment& segment);
   // Puts the segments in the place of their memtables, and forgets collections that were dropped
-  // up to the seq of the flush. Returns the names of the files that nobody needs any more.
-  std::vector<std::string> install(FlushResult flush);
+  // up to the seq of the flush. Returns the segments that left.
+  std::vector<LiveSegment> install(FlushResult flush);
+  // Puts the new segment in the place of the old ones, and returns those.
+  std::vector<LiveSegment> install(RewriteResult rewrite);
+  // Puts the segment with the graph in the place of the same segment without it.
+  void install(GraphResult graph);
 
   // A new view for the other threads. Collections without a change are shared with the last one.
   std::shared_ptr<const Published> publish();

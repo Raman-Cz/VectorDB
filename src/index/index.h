@@ -35,7 +35,8 @@ struct VectorSet {
 };
 
 // Checks and prepares a vector from a user: exactly `dim` finite numbers, the length rules of
-// DESIGN.md section 3, and unit length for kCosine (computed in 64-bit).
+// DESIGN.md section 3, and unit length for kCosine (computed in 64-bit). A vector that was prepared
+// before comes back without any change.
 Result<std::vector<float>> prepare_vector(std::span<const float> input, uint32_t dim, Metric metric);
 
 // Checks stored vectors, which a damaged file can change: finite numbers, the length rules, and unit

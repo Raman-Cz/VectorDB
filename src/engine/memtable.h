@@ -45,6 +45,7 @@ class Memtable final : public RowSource {
   std::span<const float> vector(uint32_t field, uint32_t row) const override;
   Result<std::optional<std::string>> text(uint32_t field, uint32_t row) const override;
   bool has_text(uint32_t field, uint32_t row) const override;
+  uint64_t written_seq(uint32_t row) const override;
   bool visible(uint32_t row, uint64_t seq) const override;
   Bitmap visible_rows(uint64_t seq, uint32_t rows) const override;
   Bitmap with_vector(uint32_t field, uint32_t rows) const override;

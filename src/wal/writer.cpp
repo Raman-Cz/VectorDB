@@ -43,7 +43,7 @@ Result<LogWriter> LogWriter::create(Fs& fs, const std::string& folder, const Ide
   log.epoch_ = epoch;
   log.next_group_ = first_group;
   log.durable_group_ = first_group - 1;
-  log.offset_ = kBlockSize;
+  log.offset_ = log.complete_size_ = kBlockSize;
   return log;
 }
 
@@ -94,6 +94,7 @@ Result<uint64_t> LogWriter::write_group(GroupHeader header, ByteSpan payload) {
   last_is_seal_ = header.count == 0;
   const Status written = file_->write_at(at, group);
   if (!written.ok()) return write_error(written, log_name(number_));
+  complete_size_ = offset_;
   failed_ = false;
   return header.group;
 }

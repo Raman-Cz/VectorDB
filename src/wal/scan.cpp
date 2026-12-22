@@ -61,7 +61,7 @@ class Scan {
       const auto parsed = parse_group_header(piece.subspan(block - piece_at_), size_ - block, identity_, {number_, block});
       if (!parsed.has_value()) continue;
       VW_TRY(pass(block + kGroupChecksumFrom));
-      open_.push({{block, parsed->header}, block + kGroupHeaderSize + parsed->length, parsed->checksum, ~run_});
+      open_.push({{block, parsed->header, kGroupHeaderSize + parsed->length}, block + kGroupHeaderSize + parsed->length, parsed->checksum, ~run_});
     }
     VW_TRY(pass(end));
     if (const uint64_t used = used_bytes(piece); used > 0) used_end_ = piece_at_ + used;

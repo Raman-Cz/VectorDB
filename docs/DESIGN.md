@@ -87,7 +87,7 @@ One thread, the **committer**, makes every change to the shared state. Workers d
 
 File name: `<number>.wal`. Integers are little-endian.
 
-**File header, 4096 bytes:** magic, format version, reader flags, writer flags, database id, file number, epoch, **first group number**, CRC32C.
+**File header, 4096 bytes:** magic, format version, reader flags, writer flags, database id, file number, epoch, **first group number**, the 16 secret bytes, CRC32C.
 
 **Group**, always starting on a 4096-byte boundary and padded with zeros:
 
@@ -106,7 +106,7 @@ File name: `<number>.wal`. Integers are little-endian.
 | payload | length | the requests |
 
 - A group never shares a block with an earlier group. A torn write then cannot damage confirmed data, if the drive leaves other 4096-byte blocks alone.
-- The secret bytes are in the manifest. No client ever sees them. Without them, stored data could look like a group. A client could guess the 64 bits of one proof with a chance of 1 in 2^64.
+- The secret bytes are in the manifest, and a copy is in the header of every log file. No client ever sees them. Without them, stored data could look like a group. A client could guess the 64 bits of one proof with a chance of 1 in 2^64.
 - The file number and the position are part of the proof but are not stored. A copy of a group in any other place is then never valid, for example inside a row that holds a copy of a log file.
 - **Seal:** after 200 ms without writes, and at close: sync the log, write one empty group with the new `durable_group`, sync again.
 
@@ -119,7 +119,7 @@ File name: `<number>.wal`. Integers are little-endian.
 1. If the manifest names no log, there is nothing to read. Ignore logs with a lower number. Refuse to open if the oldest live log is missing.
    A log has at most 16 GiB. Refuse a longer one before reading it.
 2. A file with a bad header is ignored if it has at most 4096 bytes. Refuse if it is longer, or if it is the oldest live log.
-   A complete header with another file number or another database id is a bad header. A header with an unknown version or reader flag is always refused.
+   A complete header with another file number, another database id or other secret bytes is a bad header. A header with an unknown version or reader flag is always refused.
    *Groups enter a file only after its header was synced. So a crash can leave a bad header only in a file that never held a group. After a power cut, such a file can also show old bytes of a removed log. A power cut can even lose a name, and the next open then uses the same number again. So a header of at most 4096 bytes with a group number that is too low is ignored too.*
 3. Read groups in order. Check magic, length, CRC, epoch and group number. The epoch of a group must equal the epoch in the header **of its own file**. The epoch in the manifest is not used here.
 4. If a read returns an error, refuse to open. Also refuse if a file above 4096 bytes starts with a group number that was used before, if a valid group has a number that is too high for its place, or if bytes follow the last group of a file that the next file proves to be complete.
@@ -302,6 +302,8 @@ This means "no file in this folder holds these rows". It says nothing about back
 *The logs belong to the copy. The manifest can hold a mark whose new row is only in the log. With an empty log, that row would vanish from the copy.*
 A backup needs no flush. It costs up to 256 MiB of log for each live log.
 **Check** reads every live file and never writes. **Salvage** reads whatever is valid, writes a new folder, and lists what it could not read.
+
+**Salvage without a manifest** uses every segment, and every log in which a group has a right proof. The secret comes from the log headers (D32). The list of deleted rows is lost, so deleted rows can come back, and the report says so. The order comes from the segments themselves: each one stores the seq of its newest request. If no secret is left, the logs give no rows.
 
 ## 13. One owner
 

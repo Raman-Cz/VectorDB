@@ -268,7 +268,13 @@ class PosixFs final : public Fs {
         return Status(Code::kLocked, folder + " is already open in this process");
       }
     }
-    Descriptor fd(calls_, retry([&] { return calls_.open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600); }));
+    // An empty note asks for a lock that changes nothing on the disk. It keeps an owner away, and an
+    // owner keeps it away. Without a LOCK file there is no owner: that is kNotFound.
+    const bool only_look = note.empty() && !VW_PLANT("fs.look_lock_writes");
+    // O_NONBLOCK: an open for reading waits for ever if LOCK is a pipe. It means nothing for a file.
+    const int no_wait = VW_PLANT("fs.look_lock_waits_for_pipe") ? 0 : O_NONBLOCK;
+    const int flags = (only_look ? O_RDONLY : O_RDWR | O_CREAT) | no_wait;
+    Descriptor fd(calls_, retry([&] { return calls_.open(path.c_str(), flags | O_CLOEXEC | O_NOFOLLOW, 0600); }));
     if (fd.get() < 0) return os_error("open " + path, errno);
     struct stat info {};
     if (::fstat(fd.get(), &info) != 0) return os_error("open " + path, errno);
@@ -276,7 +282,7 @@ class PosixFs final : public Fs {
     // owner can write to this folder, and a copy made of hard links must not stop the database.
     if (!S_ISREG(info.st_mode)) return Status(Code::kIoError, path + " is not a normal file");
     struct flock range {};
-    range.l_type = F_WRLCK;
+    range.l_type = static_cast<short>(only_look ? F_RDLCK : F_WRLCK);
     range.l_whence = SEEK_SET;
     if (retry([&] { return ::fcntl(fd.get(), F_SETLK, &range); }) == -1) {
       if (errno != EACCES && errno != EAGAIN) return os_error("lock " + path, errno);
@@ -284,8 +290,8 @@ class PosixFs final : public Fs {
       static_cast<void>(retry([&] { return ::pread(fd.get(), owner, sizeof owner - 1, 0); }));
       return Status(Code::kLocked, folder + " is open in another process (" + owner + ")");
     }
-    if (::ftruncate(fd.get(), 0) != 0) return os_error("write " + path, errno);
-    if (retry([&] { return ::pwrite(fd.get(), note.data(), note.size(), 0); }) == -1) {
+    if (!only_look && ::ftruncate(fd.get(), 0) != 0) return os_error("write " + path, errno);
+    if (!only_look && retry([&] { return ::pwrite(fd.get(), note.data(), note.size(), 0); }) == -1) {
       return os_error("write " + path, errno);
     }
     const std::pair key{info.st_dev, info.st_ino};
