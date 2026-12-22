@@ -40,6 +40,9 @@ struct World : Machine {
   std::string code(std::string_view name, const json& body) { return error(name, body).at("code"); }
   std::string code_text(std::string_view name, std::string_view body) { return error_text(name, body).at("code"); }
 
+  // It rises at each open, by a step that nobody can guess.
+  uint64_t epoch() { return ask("stats").at("epoch").get<uint64_t>(); }
+
   // The process dies and starts again.
   void kill_and_open() {
     service.reset();  // it also owns the database

@@ -171,10 +171,11 @@ TEST_CASE("two handles of one folder are one database, until both are closed") {
   CHECK(one.db != two.db);
   REQUIRE(one.call("collections/create", kDocs).result == VECWELL_OK);
   CHECK(one.close().result == VECWELL_OK);
-  CHECK(two.call("stats", json::object()).answer.at("collections").contains("docs"));
+  const json stats = two.call("stats", json::object()).answer;
+  CHECK(stats.at("collections").contains("docs"));
   CHECK(two.close().result == VECWELL_OK);
   const Handle again(temp.path() + "/db");
-  CHECK(again.call("stats", json::object()).answer.at("epoch").get<uint64_t>() > 1);
+  CHECK(again.call("stats", json::object()).answer.at("epoch").get<uint64_t>() > stats.at("epoch").get<uint64_t>());
 }
 
 TEST_CASE("close while other threads call") {

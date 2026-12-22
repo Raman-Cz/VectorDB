@@ -1,4 +1,5 @@
 // Random rows come back as they went in, for every kind of value.
+#include <clocale>
 #include <cmath>
 #include <cstring>
 #include <random>
@@ -109,7 +110,9 @@ void check_same_floats(const json& got, const json& wanted) {
 TEST_CASE("random rows survive put, a flush, a restart, get and list") {
   World world;
   world.ask_text("collections/create", R"({"name": "c", "vectors": {"v": {"dim": 3, "metric": "dot"}}, "text": ["body"]})");
-  RandomRows random(20261222);
+  const uint64_t seed = seed_or(20261222);
+  CAPTURE(seed);
+  RandomRows random(static_cast<uint32_t>(seed));
   json rows = json::array();
   for (int i = 0; i < 300; ++i) rows.push_back(random.row(i));
   for (size_t start = 0; start < rows.size(); start += 50) {
@@ -129,6 +132,18 @@ TEST_CASE("random rows survive put, a flush, a restart, get and list") {
   check_all();
   world.kill_and_open();
   check_all();
+}
+
+TEST_CASE("numbers do not follow the language of the program") {
+  const char* german = std::setlocale(LC_ALL, "de_DE.UTF-8");  // the decimal point is a comma there
+  if (german == nullptr) return;
+  World world;
+  world.create_docs();
+  const std::string row = R"({"id":"a","vectors":{"v1":[0.6,0.8]},"text":{},"metadata":{"f":-1.25e-07}})";
+  world.ask_text("rows/put", R"({"collection": "docs", "rows": [)" + row + "]}");
+  const service::Answer answer = world.service->call("rows/get", R"({"collection": "docs", "ids": ["a"]})");
+  std::setlocale(LC_ALL, "C");
+  CHECK_MESSAGE(answer.json.find(row) != std::string::npos, answer.json);
 }
 
 TEST_CASE("a row that a call returned can be put back") {
