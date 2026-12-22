@@ -383,6 +383,9 @@ class Run {
     auto database = Database::open(machine_.env, "db", options_);
     expect(database.status(), Code::kOk);
     database_ = std::move(database).value();
+    const uint64_t epoch = database_->stats().epoch;
+    VW_CHECK(epoch > epoch_);  // the log needs this to tell old groups from new ones
+    epoch_ = epoch;
   }
   void open_again() {
     const size_t how = choose_.pick(3);
@@ -402,6 +405,7 @@ class Run {
   std::shared_ptr<Database> database_;
   Model model_;
   uint64_t seq_ = 0;
+  uint64_t epoch_ = 0;
   bool all_on_disk_ = true;
 };
 

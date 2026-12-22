@@ -71,7 +71,13 @@ void read_rows(const Segment& segment, const store::Schema& schema, const Bitmap
     VW_CHECK(segment.visible(row, kSeq) == visible.test(row));
     VW_CHECK(id_mistakes(std::string(segment.id(row))).none());
     VW_CHECK(segment.find(segment.id(row), kSeq) == (visible.test(row) ? std::optional(row) : std::nullopt));
-    VW_CHECK(filter::read_object(segment.metadata(row)).ok());
+    const auto metadata = filter::read_object(segment.metadata(row));
+    VW_CHECK(metadata.ok());
+    for (const store::IndexedField& field : schema.fields) {  // a deleted row may hold a value of an older type
+      const auto value = metadata->find(field.name);
+      const bool right = value == metadata->end() || rules::fits(static_cast<filter::FieldType>(field.type), value->second);
+      VW_CHECK(right || !visible.test(row));
+    }
     for (const store::VectorField& field : schema.vectors) {
       const size_t size = segment.vector(field.id, row).size();
       VW_CHECK(size == 0 || size == field.dim);

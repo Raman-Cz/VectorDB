@@ -46,6 +46,20 @@ const Base& base() {
   return files;
 }
 
+// Each id comes once, and every number is finite.
+void check_rows(const Request& request) {
+  std::vector<std::string> ids;
+  if (const auto* removed = std::get_if<DeleteRows>(&request)) ids = removed->ids;
+  if (const auto* put = std::get_if<PutRows>(&request)) {
+    for (const StoredRow& row : put->rows) {
+      ids.push_back(row.id);
+      for (const StoredVector& vector : row.vectors) VW_CHECK(std::ranges::all_of(vector.values, [](float x) { return std::isfinite(x); }));
+    }
+  }
+  std::ranges::sort(ids);
+  VW_CHECK(std::ranges::adjacent_find(ids) == ids.end());
+}
+
 // A group in the input: the number of requests (4 bytes), then the payload.
 void check_requests(ByteSpan group) {
   ByteReader in(group);
@@ -60,11 +74,7 @@ void check_requests(ByteSpan group) {
   ByteWriter again;
   for (const Request& request : requests.value()) {
     write_request(again, request);
-    const auto* put = std::get_if<PutRows>(&request);
-    if (put == nullptr) continue;
-    for (const StoredRow& row : put->rows) {
-      for (const StoredVector& vector : row.vectors) VW_CHECK(std::ranges::all_of(vector.values, [](float x) { return std::isfinite(x); }));
-    }
+    check_rows(request);
   }
   VW_CHECK(std::ranges::equal(again.span(), payload));
 }
