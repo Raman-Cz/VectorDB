@@ -365,15 +365,20 @@ Op Generator::fault() {
     op.fault = Fault::kPowerCut;
   } else if (way < 42) {
     op.fault = Fault::kKill;
-  } else if (way < 58) {
+  } else if (way < 54) {
     op.fault = Fault::kFailSync;
-  } else if (way < 70) {
-    op.fault = Fault::kFailWrite;
-  } else if (way < 82) {
+  } else if (way < 62) {
+    op.fault = Fault::kFailChange;
+  } else if (way < 71) {
+    op.fault = Fault::kFailRead;
+  } else if (way < 80) {
     op.fault = Fault::kLittleSpace;
     op.amount = dice_.pick(200) << 10;
-  } else if (way < 90) {
-    op.fault = Fault::kFullAtWrite;
+  } else if (way < 88) {
+    op.fault = Fault::kFullAtChange;
+  } else if (way < 93) {
+    op.fault = dice_.chance(50) ? Fault::kClockForward : Fault::kClockBack;
+    op.amount = dice_.from(std::vector<uint64_t>{2'000, 86'400'000, 700'000'000, 40'000'000'000});
   } else {
     op.kind = Kind::kUnreadable;
   }
@@ -456,7 +461,12 @@ Workload Generator::make() {
     const uint64_t way = dice_.pick(100);
     if (shape_ == Shape::kMixed && way < 9) {
       add(fault());
-      if (ops_.back().fault == Fault::kLittleSpace || ops_.back().fault == Fault::kFullAtWrite) {
+      // Most faults hit a write. One in three shall hit a purge, a merge, a flush or a backup.
+      const bool full = ops_.back().fault == Fault::kLittleSpace || ops_.back().fault == Fault::kFullAtChange;
+      if (dice_.chance(33)) {
+        add(dice_.chance(50) ? Op{.kind = dice_.chance(50) ? Kind::kPurge : Kind::kAge, .amount = 1} : background());
+      }
+      if (full) {
         for (uint64_t left = 3 + dice_.pick(5); left > 0; --left) add(request());
         add({.kind = Kind::kFreeDisk});
       }
@@ -481,14 +491,6 @@ uint64_t Dice::next() {  // SplitMix64
   z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9U;
   z = (z ^ (z >> 27)) * 0x94D049BB133111EBU;
   return z ^ (z >> 31);
-}
-
-bool is_rare(const std::string& text) { return text.find("zq") != std::string::npos; }
-
-bool is_rare(const std::vector<float>& vector) {
-  return vector.size() >= 2 && std::all_of(vector.begin(), vector.end(), [](float number) {
-           return (std::bit_cast<uint32_t>(number) & 0xFFU) != 0;
-         });
 }
 
 Workload make_workload(uint64_t seed, Shape shape) { return Generator(seed, shape).make(); }

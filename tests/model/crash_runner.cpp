@@ -32,6 +32,7 @@ struct Arguments {
   unsigned jobs = 1;
   bool one = false;
   bool shrink = true;
+  bool trace = false;
   bool only_shape = false;
   RunConfig config;
 };
@@ -40,7 +41,7 @@ struct Arguments {
   std::cerr << problem << "\n"
             << "crash_runner --seeds A..B [--minutes M] [--jobs J] [--shape plain|short|mixed|damage] [--threads]\n"
             << "crash_runner --seed S [--shape ...] [--crash power|kill --at N] [--again-at N] [--disk-seed S]\n"
-            << "             [--keep 0,3,4] [--threads] [--no-shrink]\n";
+            << "             [--keep 0,3,4] [--threads] [--no-shrink] [--trace]\n";
   std::exit(2);
 }
 
@@ -58,6 +59,10 @@ Arguments parse(int count, char** words) {
     const std::string name = words[i];
     if (name == "--threads") {
       arguments.config.threads = true;
+      continue;
+    }
+    if (name == "--trace") {
+      arguments.trace = true;
       continue;
     }
     if (name == "--no-shrink") {
@@ -251,6 +256,9 @@ int main(int count, char** words) {
   const Arguments arguments = parse(count, words);
   if (!arguments.one) return many(arguments);
   const RunResult result = run(arguments.config);
+  if (arguments.trace) {  // every disk operation, and then every request with its answer
+    for (const std::string& line : result.trace) std::cout << line << "\n";
+  }
   if (!result.ok) {
     std::cout << explain(arguments.config, result, arguments.shrink && arguments.config.keep.empty() ? 60 : 0);
     return 1;

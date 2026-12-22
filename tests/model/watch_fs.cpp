@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <utility>
 
 namespace vw::model {
 namespace {
@@ -21,6 +22,8 @@ const char* verb_name(Verb verb) {
     case Verb::kRemove: return "remove";
     case Verb::kCreateFolder: return "create folder";
     case Verb::kSyncFolder: return "sync folder";
+    case Verb::kLock: return "lock";
+    case Verb::kRead: return "read";
   }
   return "?";
 }
@@ -47,16 +50,30 @@ template <class Call>
 auto WatchFs::record(DiskEvent event, Call call) {
   std::lock_guard guard(mutex_);
   const uint64_t before = disk_.operations();
-  if (event.verb == Verb::kWrite && disk_fills_.hits()) set_free(0);
-  if (event.verb == Verb::kWrite && write_fails_.hits()) disk_.fail_write_at(before + 1);
-  if ((event.verb == Verb::kSync || event.verb == Verb::kSyncFolder) && sync_fails_.hits()) {
-    disk_.fail_sync_at(before + 1);
-  }
+  const bool sync = event.verb == Verb::kSync || event.verb == Verb::kSyncFolder;
+  if (!paused_ && !sync && disk_fills_.hits()) set_free(0);
+  if (!paused_ && !sync && change_fails_.hits()) disk_.fail_write_at(before + 1);
+  if (!paused_ && sync && sync_fails_.hits()) disk_.fail_sync_at(before + 1);
   auto result = call();
   if (disk_.operations() > before) {
     event.number = disk_.operations();
     event.result = code_of(result);
+    event.stopped = disk_.stopped();
     events_.push_back(std::move(event));
+  }
+  return result;
+}
+
+template <class Call>
+auto WatchFs::look(const std::string& path, Call call) {
+  std::lock_guard guard(mutex_);
+  const uint64_t before = disk_.reads();
+  const bool aimed = !paused_ && read_fails_.hits();
+  if (aimed) disk_.fail_read_at(before + 1);
+  auto result = call();
+  if (aimed && disk_.reads() == before) disk_.fail_read_at(0);  // it did not count, so forget the number
+  if (code_of(result) == Code::kIoError && !disk_.stopped()) {
+    events_.push_back({disk_.operations(), Verb::kRead, path, 0, 0, Code::kIoError, false});
   }
   return result;
 }
@@ -65,15 +82,19 @@ class WatchFile final : public File {
  public:
   WatchFile(WatchFs& fs, std::unique_ptr<File> file, std::string path)
       : fs_(fs), file_(std::move(file)), path_(std::move(path)) {}
-  Result<size_t> read_at(uint64_t offset, std::span<uint8_t> out) override { return file_->read_at(offset, out); }
+  Result<size_t> read_at(uint64_t offset, std::span<uint8_t> out) override {
+    return fs_.look(path_, [&] { return file_->read_at(offset, out); });
+  }
   Status write_at(uint64_t offset, ByteSpan bytes) override {
-    return fs_.record({0, Verb::kWrite, path_, offset, bytes.size(), Code::kOk},
+    return fs_.record({0, Verb::kWrite, path_, offset, bytes.size(), Code::kOk, false},
                       [&] { return file_->write_at(offset, bytes); });
   }
   Status sync(SyncKind kind) override {
-    return fs_.record({0, Verb::kSync, path_, 0, 0, Code::kOk}, [&] { return file_->sync(kind); });
+    return fs_.record({0, Verb::kSync, path_, 0, 0, Code::kOk, false}, [&] { return file_->sync(kind); });
   }
-  Result<uint64_t> size() override { return file_->size(); }
+  Result<uint64_t> size() override {
+    return fs_.look(path_, [&] { return file_->size(); });
+  }
 
  private:
   WatchFs& fs_;
@@ -99,21 +120,39 @@ bool WatchFs::failed_since(size_t first) const {
                      [](const DiskEvent& event) { return event.result != Code::kOk; });
 }
 
-void WatchFs::fail_write_after(uint64_t skip) {
+bool WatchFs::changed_since(size_t first) const {
   std::lock_guard guard(mutex_);
-  write_fails_ = {true, skip};
+  return std::any_of(events_.begin() + static_cast<std::ptrdiff_t>(std::min(first, events_.size())), events_.end(),
+                     [](const DiskEvent& event) { return event.verb != Verb::kRead && event.verb != Verb::kLock; });
+}
+std::optional<uint64_t> WatchFs::take_free_answer() {
+  std::lock_guard guard(mutex_);
+  return std::exchange(free_answer_, std::nullopt);
+}
+
+void WatchFs::pause(bool paused) {
+  std::lock_guard guard(mutex_);
+  paused_ = paused;
+}
+void WatchFs::fail_read_after(uint64_t skip) {
+  std::lock_guard guard(mutex_);
+  read_fails_ = {true, skip};
+}
+void WatchFs::fail_change_after(uint64_t skip) {
+  std::lock_guard guard(mutex_);
+  change_fails_ = {true, skip};
 }
 void WatchFs::fail_sync_after(uint64_t skip) {
   std::lock_guard guard(mutex_);
   sync_fails_ = {true, skip};
 }
-void WatchFs::fill_at_write_after(uint64_t skip) {
+void WatchFs::fill_at_change_after(uint64_t skip) {
   std::lock_guard guard(mutex_);
   disk_fills_ = {true, skip};
 }
 void WatchFs::disarm() {
   std::lock_guard guard(mutex_);
-  write_fails_ = sync_fails_ = disk_fills_ = {};
+  change_fails_ = sync_fails_ = read_fails_ = disk_fills_ = {};
 }
 
 uint64_t WatchFs::used_bytes() const {
@@ -139,23 +178,37 @@ Result<std::unique_ptr<File>> WatchFs::wrap(Result<std::unique_ptr<File>> file, 
   return std::unique_ptr<File>(std::make_unique<WatchFile>(*this, std::move(file).value(), path));
 }
 Result<std::unique_ptr<File>> WatchFs::create(const std::string& path) {
-  return wrap(record({0, Verb::kCreate, path, 0, 0, Code::kOk}, [&] { return disk_.create(path); }), path);
+  return wrap(record({0, Verb::kCreate, path, 0, 0, Code::kOk, false}, [&] { return disk_.create(path); }), path);
 }
 Result<std::unique_ptr<File>> WatchFs::create_or_replace(const std::string& path) {
-  return wrap(record({0, Verb::kCreate, path, 0, 0, Code::kOk}, [&] { return disk_.create_or_replace(path); }), path);
+  return wrap(record({0, Verb::kCreate, path, 0, 0, Code::kOk, false}, [&] { return disk_.create_or_replace(path); }), path);
 }
-Result<std::unique_ptr<File>> WatchFs::open_read(const std::string& path) { return wrap(disk_.open_read(path), path); }
+Result<std::unique_ptr<File>> WatchFs::open_read(const std::string& path) {
+  return wrap(look(path, [&] { return disk_.open_read(path); }), path);
+}
+Result<std::vector<std::string>> WatchFs::list(const std::string& folder) {
+  return look(folder, [&] { return disk_.list(folder); });
+}
+Result<uint64_t> WatchFs::free_space(const std::string& folder) {
+  std::lock_guard guard(mutex_);
+  Result<uint64_t> free = look(folder, [&] { return disk_.free_space(folder); });
+  if (free.ok()) free_answer_ = std::max(free_answer_.value_or(0), free.value());
+  return free;
+}
+Result<std::unique_ptr<FolderLock>> WatchFs::lock(const std::string& folder, const std::string& note) {
+  return record({0, Verb::kLock, folder, 0, 0, Code::kOk, false}, [&] { return disk_.lock(folder, note); });
+}
 Status WatchFs::rename(const std::string& from, const std::string& to) {
-  return record({0, Verb::kRename, to, 0, 0, Code::kOk}, [&] { return disk_.rename(from, to); });
+  return record({0, Verb::kRename, to, 0, 0, Code::kOk, false}, [&] { return disk_.rename(from, to); });
 }
 Status WatchFs::remove(const std::string& path) {
-  return record({0, Verb::kRemove, path, 0, 0, Code::kOk}, [&] { return disk_.remove(path); });
+  return record({0, Verb::kRemove, path, 0, 0, Code::kOk, false}, [&] { return disk_.remove(path); });
 }
 Status WatchFs::create_folder(const std::string& folder) {
-  return record({0, Verb::kCreateFolder, folder, 0, 0, Code::kOk}, [&] { return disk_.create_folder(folder); });
+  return record({0, Verb::kCreateFolder, folder, 0, 0, Code::kOk, false}, [&] { return disk_.create_folder(folder); });
 }
 Status WatchFs::sync_folder(const std::string& folder) {
-  return record({0, Verb::kSyncFolder, folder, 0, 0, Code::kOk}, [&] { return disk_.sync_folder(folder); });
+  return record({0, Verb::kSyncFolder, folder, 0, 0, Code::kOk, false}, [&] { return disk_.sync_folder(folder); });
 }
 
 }  // namespace vw::model

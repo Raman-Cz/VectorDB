@@ -148,7 +148,9 @@ void Runner::backup(const Op& op) {
   const Dump dump = read_state(*copy.value(), false);
   require_same(difference_in_state(at_start, dump), "the backup differs from the original");
   require(dump.stats.seq == at_start.seq || cut_off, "the backup has another seq");
+  fs_.pause(true);
   const Status checked = copy.value()->check();
+  fs_.pause(false);
   require(checked.ok(), "check() of the backup: " + checked.to_string());
   counters_.add("backup compared");
 }

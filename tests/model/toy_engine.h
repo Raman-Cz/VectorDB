@@ -53,7 +53,7 @@ class Database::Impl {
   std::map<std::string, std::vector<Row>> graves;  // only for model.dropped_rows_return
 
  private:
-  Status write_file(const std::string& name, const Bytes& bytes);
+  Result<std::unique_ptr<File>> write_file(const std::string& name, const Bytes& bytes);
   Status stop_writing(const Status& cause);
 };
 

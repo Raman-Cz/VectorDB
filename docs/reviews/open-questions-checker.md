@@ -1,6 +1,7 @@
 # Open questions from the model test and the crash checker
 
 Written on 2026-12-23, from `API.md`, `DESIGN.md` and the headers only. The engine did not exist.
+The numbers are fixed, because the code names them. Questions 39 to 42 came with the harsher simulated disk.
 
 `API.md` and `DESIGN.md` do not decide these cases. The checker (`tests/model/`) follows each proposal below.
 If you decide differently, change the documents first, and then the file in the last column.
@@ -22,18 +23,29 @@ If you decide differently, change the documents first, and then the file in the 
 | 8 | May a refused open write to the folder? | No. All checks come before the first write, also the checks of segment bodies. `DESIGN.md` says this for the manifest and the log only | Strict | `recovery.cpp` |
 | 9 | Which code does a refused open give? | Changed bytes: `damaged`. A read error of the disk: `damaged` or `io_error` | Strict | `recovery.cpp` |
 | 10 | Does `check()` report a changed byte in the padding of a segment? | Yes. The checksums cover every byte of the file | Strict | `recovery.cpp` |
+| 39 | The first open creates the folder, and the sync of the parent folder fails. The next open syncs again and gets ok, but the folder name is still not safe | See "The lost folder" below | Lenient: the run ends without a complaint, and a counter shows it | `recovery.cpp` |
+
+**The lost folder (question 39).** This is a gap in `DESIGN.md` section 7, not only a missing word.
+- The simulated disk shows it in about 1 of 130 runs with mixed faults. A power cut then takes the whole database, with confirmed `disk` writes in it.
+- The second sync says ok, because the system has already dropped the failed change. A new open cannot see that an earlier sync failed.
+- **Proposal:** if this sync fails, `open()` removes `LOCK` and the new folder again, and reports the error. The next open then creates the name again, and its sync covers the new name. This needs a call `remove_folder` in `Fs`.
+- **Rejected: only write it down as a limit.** It costs nothing, but a confirmed write can then be lost.
+- **After the change:** delete `folder_was_never_safe` in `recovery.cpp`. The checker is then strict.
 
 ## B. Full disk and read-only
 
 | # | Question | Proposal | Checker | Where |
 |---:|---|---|---|---|
 | 11 | `io_error` exists in `status.h`, but not in the code list of `API.md`. What does it mean for a write? | "Nothing changed", as for every code except `outcome_unknown`. Add it to `API.md` | Strict: the write must never appear | `runner.cpp` |
-| 12 | A write or sync fails in the target folder of a backup. Is the database read-only? | It should stay writable. The failure says nothing about its own files, but section 4 says "any file or folder" | Lenient: both | `runner.cpp` |
-| 13 | A write that is not for the log fails without "disk full". Read-only? | Section 4 names the log only | Lenient: both | `runner.cpp` |
+| 12 | A write or sync fails in the target folder of a backup. Is the database read-only? | It should stay writable. The failure says nothing about its own files, but section 4 says "any file or folder" | Lenient: both | `judge.cpp` |
+| 13 | A change that is not for the log (also create, rename, remove) fails without "disk full". Read-only? | Section 4 names the log only | Lenient: both | `judge.cpp` |
 | 14 | Do changes of the schema count as deletes on an almost full disk? | A drop may use the reserve. Create and change may not | Lenient for drop, strict for the others | `runner.cpp` |
-| 15 | The last flush failed on a full disk. Are deletes still accepted? | They should be, if the reserve is free | Lenient: both | `runner.cpp` |
-| 16 | An illegal request reaches a read-only database. Which code? | Either code | Lenient | `runner.cpp` |
-| 17 | In manual mode, two sealed memtables wait and nobody runs a step. What does a write answer? | `resource_exhausted`. Waiting would never end | Lenient: ok is also accepted | `runner.cpp` |
+| 15 | The last flush failed on a full disk. Are deletes still accepted? | They should be, if the reserve is free | Lenient: both | `judge.cpp` |
+| 16 | An illegal request reaches a read-only database. Which code? | Either code | Lenient | `judge.cpp` |
+| 17 | In manual mode, two sealed memtables wait and nobody runs a step. What does a write answer? | `resource_exhausted`. Waiting would never end | Lenient: ok is also accepted | `judge.cpp` |
+| 40 | A read, a list or a question for the free space fails once while the database is open. Read-only? | No. `API.md` gives only one reason for `read_only`: a failed write or sync. The call answers `io_error` or `damaged`, nothing changes, and the next call works | Strict | `judge.cpp` |
+| 41 | A full disk refuses a write that is not for the log. May the answer be `outcome_unknown`? | No. Nothing changed, so the answer is `resource_exhausted`. `outcome_unknown` needs a failed sync, a failed write of the log, or another error than "disk full" | Strict | `judge.cpp` |
+| 42 | Which clock measures the purge age? The log stores the wall clock, and somebody can set it back | The age may be too long after that, but never endless. Time limits of a search use the steady clock only | Lenient for the age: the checker waits longer by the jump. Strict for searches | `runner.cpp` |
 
 ## C. Requests and codes
 

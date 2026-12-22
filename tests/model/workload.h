@@ -40,7 +40,7 @@ enum class OpKind {
   kUnreadable,  // close, make one file unreadable, open, make it readable, open
   kDamage,      // close or crash, then change bits until an open succeeds; ends the run
 };
-enum class Fault { kPowerCut, kKill, kFailWrite, kFailSync, kLittleSpace, kFullAtWrite };
+enum class Fault { kPowerCut, kKill, kFailChange, kFailSync, kFailRead, kLittleSpace, kFullAtChange, kClockForward, kClockBack };
 
 struct Op {
   OpKind kind = OpKind::kCheck;

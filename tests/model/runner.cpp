@@ -1,16 +1,10 @@
-// Sends the requests and judges the answers.
+// Sends the requests and compares the answers. judge.cpp decides which errors are right.
 #include "model/runner.h"
 
 #include <algorithm>
 
 namespace vw::model {
 namespace {
-
-std::string text_of(const Codes& codes) {
-  std::string text;
-  for (const Code code : codes) text += std::string(text.empty() ? "" : " or ") + code_name(code);
-  return text.empty() ? "ok" : text;
-}
 
 WriteAnswer apply(Model& model, const Op& op) {
   switch (op.kind) {
@@ -71,24 +65,6 @@ Runner::~Runner() {
   db_.reset();
 }
 
-bool Runner::troubled() const {
-  return disk_.stopped() || fs_.full() || was_full_ || work_.tight_memory || failed_in_this_call();
-}
-
-// An error is right if the request deserves it, or if a fault of the disk explains it.
-void Runner::judge_error(const Status& status, const Codes& legal, const std::string& what) {
-  const Code code = status.code();
-  if (legal.contains(code)) return;
-  if (read_only_ && code == Code::kReadOnly) return;
-  const std::set<Code> disk_codes = {Code::kOutcomeUnknown, Code::kReadOnly, Code::kIoError, Code::kResourceExhausted};
-  if ((disk_.stopped() || failed_in_this_call()) && disk_codes.contains(code)) return;
-  if (code == Code::kResourceExhausted) {
-    if (fs_.full() || was_full_ || work_.tight_memory) return;
-    if (db_->stats().waiting_memtables >= 2) return;
-  }
-  fail(what + " answered " + status.to_string() + ", but it should answer " + text_of(legal));
-}
-
 void Runner::add_point(Model next, bool changed) {
   Point point;
   point.proof = disk_safe_;
@@ -104,13 +80,17 @@ void Runner::write(const Op& op) {
   Model next = now();
   const WriteAnswer want = apply(next, op);
   const bool full = fs_.full() && !read_only_ && want.errors.empty() && want.changed;
-  const uint64_t free = full ? fs_.free_space(kFolder).value() : 0;
+  const uint64_t free = full ? disk_.free_space(kFolder).value() : 0;
+  static_cast<void>(fs_.take_free_answer());
   const Result<WriteResult> got = send(*db_, op, last_epoch_);
+  const std::optional<uint64_t> engine_saw = fs_.take_free_answer();
   note(got.ok() ? "ok, seq " + std::to_string(got.value().seq) : got.status().to_string());
   if (full && !disk_.stopped() && !failed_in_this_call()) {  // docs/DESIGN.md section 4, "Full disk"
-    if (!is_delete(op) && op.kind != OpKind::kDrop && free < options_.min_free_disk) {
-      require(!got.ok(), "the write was accepted although the free space is below the limit");
-      counters_.add("write refused, disk almost full");
+    if (!is_delete(op) && op.kind != OpKind::kDrop) {
+      // The space of removed files comes back late, so only the number that the engine got counts.
+      require(!got.ok() || engine_saw, "a write did not ask for the free space");
+      require(!got.ok() || *engine_saw >= options_.min_free_disk, "the write was accepted although the free space is below the limit");
+      if (!got.ok()) counters_.add("write refused, disk almost full");
     }
     if (is_delete(op) && free > options_.min_free_for_deletes + (48 << 10) && !was_full_) {
       require(got.ok(), "a delete was refused although its reserved space is free: " + got.status().to_string());
@@ -210,23 +190,25 @@ void Runner::read(const Op& op) {
     case OpKind::kCheck: {
       const Status got = db_->check();
       // After a failed sync the disk itself has lost bytes, and check() may say so.
-      require(got.ok() || may_be_read_only_, "check() found damage in a healthy database: " + got.to_string());
+      if (!got.ok() && !may_be_read_only_) judge_error(got, {}, "check() of a healthy database");
       break;
     }
     default: {
       const SearchAnswer want = now().search(op.collection, op.search);
-      clock_.set_cost(op.search.time_limit_ms > 0 ? 1 : 0);
+      const uint64_t start = clock_.now();
+      clock_.set_cost(op.search.time_limit_ms > 0 ? 1 : 0, op.salt % 4 == 0 ? 3'600'000 : 0);
       const Result<SearchResponse> got = db_->search(op.collection, op.search);
-      clock_.set_cost(0);
+      clock_.set_cost(0, 0);
       if (!got.ok()) return judge_error(got.status(), want.errors, "search");
       require(want.errors.empty(), "search worked, but it should answer " + text_of(want.errors));
       require_same(difference_in_search(want, op.search, *collection, got.value()), "search");
+      require(!got->stopped_early || clock_.passed_since(start) >= op.search.time_limit_ms, "search stopped before its time limit");
       require(got->seq == now().seq, "search: seq is wrong");
       counters_.add(got->stopped_early ? "search stopped early" : got->exact ? "exact search" : "graph search");
       if (op.search.vector && op.search.text) counters_.add("hybrid search");
     }
   }
-  require(config_.threads || fs_.event_count() == events, "a read changed the disk");
+  require(config_.threads || !fs_.changed_since(events), "a read changed the disk");
 }
 
 bool Runner::one_step(Step step) {
@@ -253,7 +235,7 @@ bool Runner::drain(Dice& dice) {
   for (int count = 0; session == session_ && !read_only_; ++count) {
     std::vector<Step> steps = db_->possible_steps();
     std::erase_if(steps, [](Step step) { return step == Step::kLogSync || step == Step::kSeal; });
-    if (steps.empty()) return !troubled() && !may_be_read_only_;
+    if (steps.empty()) return !troubled() && !may_be_read_only_ && !read_failed_;
     require(count < 500, "the background work does not end");
     call_start_ = fs_.event_count();
     if (!one_step(dice.from(steps))) return false;
@@ -263,6 +245,7 @@ bool Runner::drain(Dice& dice) {
 
 void Runner::work(const Op& op) {
   Dice dice(op.salt);
+  read_failed_ = false;  // new work must not suffer from an old failed read
   const uint64_t session = session_;
   const auto judge = [&](const Status& status, const std::string& what) {
     note(what + ": " + (status.ok() ? "ok" : status.to_string()));
@@ -296,7 +279,8 @@ void Runner::work(const Op& op) {
     }
     default: {  // kAge
       const uint64_t seq = now().seq;
-      clock_.advance(options_.purge_age_ms + 1);
+      // An engine may measure the age with the wall clock, because the log holds only this one.
+      clock_.advance(options_.purge_age_ms + 1 + turned_back_ms_);
       if (!judge(db_->flush().status(), "flush")) return;
       after_call();
       if (session != session_ || read_only_ || !judge(db_->merge(), "merge")) return;
@@ -306,70 +290,6 @@ void Runner::work(const Op& op) {
       counters_.add("purge age passed");
     }
   }
-}
-
-// Which failures must stop the writes, and which must not: docs/DESIGN.md section 4.
-void Runner::check_events() {
-  const std::vector<DiskEvent> events = fs_.events_since(events_seen_);
-  events_seen_ += events.size();
-  for (const DiskEvent& event : events) {
-    const bool ours = event.path == kFolder || event.path.starts_with(kFolder + "/");
-    if (must_be_read_only_ && ours && !config_.threads) {
-      fail("the engine goes on after a failed sync or log write: " + describe(event));
-    }
-    if (event.result == Code::kOk || disk_.stopped()) continue;
-    const bool log = event.path.ends_with(".wal") && event.verb == Verb::kWrite && event.offset > 0;
-    if (event.verb == Verb::kSync || event.verb == Verb::kSyncFolder) {
-      counters_.add("failed sync");
-      may_be_read_only_ = true;
-      if (ours) must_be_read_only_ = sync_failed_ = true;
-    } else if (event.result == Code::kResourceExhausted) {
-      counters_.add("write on a full disk");
-      was_full_ = true;
-      if (log && ours) may_be_read_only_ = must_be_read_only_ = true;
-    } else {
-      counters_.add("failed write");
-      may_be_read_only_ = true;
-      if (log && ours) must_be_read_only_ = true;
-    }
-  }
-  if (answered_unknown_) may_be_read_only_ = must_be_read_only_ = true;
-  answered_unknown_ = false;
-}
-
-void Runner::check_stats() {
-  const Stats stats = db_->stats();
-  check_events();  // with threads, a failure can happen just before stats()
-  if (stats.read_only && !read_only_) counters_.add("read-only");
-  read_only_ = stats.read_only;
-  require(read_only_ || !must_be_read_only_ || config_.threads, "the database is not read-only after a failed sync or log write");
-  require(!read_only_ || may_be_read_only_, "read-only without a failed write or sync: " + stats.read_only_reason);
-  require(stats.seq == now().seq, "stats: seq is " + std::to_string(stats.seq) + ", not " + std::to_string(now().seq));
-  require(stats.epoch == last_epoch_, "the epoch changed while the database was open");
-  require(stats.durable_seq <= stats.seq, "durable_seq is above seq");
-  require(stats.flushed_seq <= stats.seq, "flushed_seq is above seq");
-  require(stats.purged_seq <= stats.flushed_seq, "purged_seq is above flushed_seq");
-  require(stats.purged_seq >= purged_seq_, "purged_seq went down");
-  for (size_t i = disk_safe_ + 1; i < points_.size(); ++i) {
-    if (points_[i].state.seq <= stats.durable_seq) disk_safe_ = i;
-  }
-  if (stats.purged_seq > purged_seq_) {
-    purged_seq_ = stats.purged_seq;
-    counters_.add("purge completed");
-    if (!config_.threads) count_live_marks();
-    check_purged(purged_seq_, "after a purge");
-  }
-}
-
-void Runner::after_call() {
-  check_events();
-  call_start_ = fs_.event_count();
-  if (disk_.stopped()) {
-    Dice dice(config_.seed ^ (disk_.operations() * 7919));
-    if (config_.crash_at > 0) crashed_ = true;
-    return crash(crash_kind_, dice);
-  }
-  check_stats();
 }
 
 void Runner::execute(const Op& op) {
@@ -411,10 +331,17 @@ void Runner::execute(const Op& op) {
         crash_kind_ = op.fault;
         disk_.crash_at(disk_.operations() + 1 + op.amount);
       }
-      if (op.fault == Fault::kFailWrite) fs_.fail_write_after(op.amount);
+      if (op.fault == Fault::kFailChange) fs_.fail_change_after(op.amount);
       if (op.fault == Fault::kFailSync) fs_.fail_sync_after(op.amount);
+      if (op.fault == Fault::kFailRead) fs_.fail_read_after(op.amount);
       if (op.fault == Fault::kLittleSpace) fs_.set_free(op.amount);
-      if (op.fault == Fault::kFullAtWrite) fs_.fill_at_write_after(op.amount);
+      if (op.fault == Fault::kFullAtChange) fs_.fill_at_change_after(op.amount);
+      if (op.fault == Fault::kClockForward) clock_.jump_wall(static_cast<int64_t>(op.amount));
+      if (op.fault == Fault::kClockBack) {
+        clock_.jump_wall(-static_cast<int64_t>(op.amount));
+        turned_back_ms_ += op.amount;
+      }
+      if (op.fault == Fault::kClockForward || op.fault == Fault::kClockBack) counters_.add("wall clock moved");
       return;
   }
   if (ended_) return;

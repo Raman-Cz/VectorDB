@@ -9,10 +9,23 @@ namespace {
 
 const std::set<Code> kReadFaults = {Code::kDamaged, Code::kIoError};
 
+// The aimed faults are for the engine's own work, not for the questions of the checker.
+class Pause {
+ public:
+  explicit Pause(WatchFs& fs) : fs_(fs) { fs_.pause(true); }
+  ~Pause() { fs_.pause(false); }
+  Pause(const Pause&) = delete;
+  Pause& operator=(const Pause&) = delete;
+
+ private:
+  WatchFs& fs_;
+};
+
 }  // namespace
 
 // Reads all rows page by page. After damage, a refusal to read is a right answer.
-Dump Runner::read_state(Database& database, bool damaged) const {
+Dump Runner::read_state(Database& database, bool damaged) {
+  const Pause pause(fs_);
   Dump dump;
   dump.stats = database.stats();
   for (const auto& [name, stats] : dump.stats.collections) {
@@ -46,6 +59,7 @@ Dump Runner::read_state(Database& database, bool damaged) const {
 
 // Every live row must be found by an exact search, and by a word of its text.
 void Runner::verify_answers(bool damaged) {
+  const Pause pause(fs_);
   for (const auto& [name, collection] : now().collections) {
     std::vector<SearchRequest> requests;
     for (const VectorFieldSpec& field : collection.spec.vectors) {
@@ -115,7 +129,8 @@ void Runner::settle(size_t floor, bool damaged, const std::string& what) {
   points_ = {Point{std::move(points_[*found].state), 0, {}}};
   unknown_.reset();
   disk_safe_ = proven_ = 0;
-  must_be_read_only_ = may_be_read_only_ = read_only_ = sync_failed_ = was_full_ = false;
+  must_be_read_only_ = may_be_read_only_ = read_only_ = sync_failed_ = was_full_ = read_failed_ = false;
+  broken_logs_.clear();
   calls_while_read_only_ = 0;
   events_seen_ = call_start_ = fs_.event_count();
   ++session_;
@@ -134,7 +149,7 @@ void Runner::settle(size_t floor, bool damaged, const std::string& what) {
   const size_t events = fs_.event_count();
   const Status checked = db_->check();
   require(checked.ok(), "check() after " + what + ": " + checked.to_string());
-  require(config_.threads || fs_.event_count() == events, "check() changed the disk");
+  require(config_.threads || !fs_.changed_since(events), "check() changed the disk");
   verify_answers(false);
   if (purged_seq_ > 0) check_purged(purged_seq_, "after " + what);
 }
@@ -149,6 +164,16 @@ void Runner::cut(bool power) {
   fs_.empty_disk();
 }
 
+// A sync of the folder above `db` failed once. The next sync says ok, but the name `db` is still not
+// safe, and nobody can see it. A power cut can then take the whole database (question 39).
+bool Runner::folder_was_never_safe() {
+  if (disk_.list(kFolder).ok()) return false;
+  const std::vector<DiskEvent> events = fs_.events_since(0);
+  return std::any_of(events.begin(), events.end(), [](const DiskEvent& event) {
+    return event.verb == Verb::kSyncFolder && event.path == parent_folder(kFolder) && event.result != Code::kOk && !event.stopped;
+  });
+}
+
 // Opens the database. Crashes and faults may come on the way, but the last try must work.
 void Runner::open_through_faults(bool power, Dice& dice) {
   const bool waits_for_crash = config_.crash_at > 0 && !crashed_;
@@ -161,14 +186,26 @@ void Runner::open_through_faults(bool power, Dice& dice) {
     require(round < 10, "the database does not open");
     const size_t events = fs_.event_count();
     const bool plan = round < planned;
-    const uint64_t kind = config_.shape == Shape::kMixed ? dice.pick(10) : 0;
+    const uint64_t kind = config_.shape == Shape::kMixed ? dice.pick(12) : 0;
+    if (power && folder_was_never_safe()) {
+      counters_.add("folder lost after a failed sync of its parent");
+      throw Finished{};
+    }
     if (plan && kind < 8) {
       const uint64_t at = config_.crash_again_at > 0 ? config_.crash_again_at : 1 + dice.pick(20);
       disk_.crash_at(disk_.operations() + at);
     } else if (plan && kind == 8) {
       fs_.fail_sync_after(dice.pick(6));
+    } else if (plan && kind < 10) {
+      fs_.fail_read_after(dice.pick(12));
     } else if (plan) {
       fs_.set_free(dice.pick(24) << 10);
+    }
+    if (plan && config_.shape == Shape::kMixed && dice.chance(20)) {  // and a second fault in the same open
+      if (dice.chance(50)) fs_.fail_sync_after(dice.pick(6));
+      if (dice.chance(50)) fs_.fail_read_after(dice.pick(12));
+      if (dice.chance(30)) fs_.fill_at_change_after(dice.pick(12));
+      counters_.add("several faults in one open");
     }
     Result<std::shared_ptr<Database>> opened = Database::open(env_, kFolder, options_);
     if (disk_.stopped()) {
@@ -193,7 +230,11 @@ void Runner::open_through_faults(bool power, Dice& dice) {
       break;
     }
     require(faulty, "open() refuses without damage: " + opened.status().to_string());
-    counters_.add(fs_.full() ? "open failed on a full disk" : "open failed after a failed sync");
+    const std::vector<DiskEvent> all = fs_.events_since(events);
+    const bool only_read = std::all_of(all.begin(), all.end(), [](const DiskEvent& event) {
+      return event.result == Code::kOk || event.verb == Verb::kRead;
+    });
+    counters_.add(fs_.full() ? "open failed on a full disk" : only_read ? "open failed after a failed read" : "open failed after a failed sync");
     fs_.disarm();
     fs_.empty_disk();
   }
@@ -300,7 +341,7 @@ void Runner::one_unreadable_file(Dice& dice) {
     } else {
       counters_.add("refusal: unreadable file");
       require(kReadFaults.contains(opened.status().code()), "wrong code for an unreadable file: " + opened.status().to_string());
-      require(fs_.event_count() == events, "a refused open changed the disk");
+      require(!fs_.changed_since(events), "a refused open changed the disk");
     }
     disk_.set_unreadable(file, false);
   }
@@ -348,7 +389,7 @@ void Runner::damage_files(Dice& dice) {
     }
     counters_.add("refusal: damage");
     require(opened.status().code() == Code::kDamaged, what + ": wrong code " + opened.status().to_string());
-    require(fs_.event_count() == events, "a refused open changed the disk");
+    require(!fs_.changed_since(events), "a refused open changed the disk");
     if (!salvaged) salvage_damaged();
     salvaged = true;
     disk_.overwrite(file, 0, before);

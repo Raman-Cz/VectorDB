@@ -241,10 +241,11 @@ ListResult list(const Collection& collection, const ListRequest& request) {
 
 SearchResponse search(const Collection& collection, const SearchRequest& request, Clock& clock) {
   SearchResponse response;
-  const uint64_t start = clock.steady_ms();
+  const auto time = [&] { return VW_PLANT("model.wall_clock_for_limits") ? clock.wall_ms() : clock.steady_ms(); };
+  const uint64_t start = time();
   std::vector<const Row*> allowed;
   for (const Row& row : collection.rows) {
-    if (request.time_limit_ms > 0 && clock.steady_ms() - start >= request.time_limit_ms) {
+    if (request.time_limit_ms > 0 && time() - start >= request.time_limit_ms) {
       response.stopped_early = true;
       response.exact = false;
       break;

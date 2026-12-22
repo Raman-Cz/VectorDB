@@ -1,6 +1,9 @@
 // The text form of a workload entry, for failure reports.
 #include "model/workload.h"
 
+#include <algorithm>
+#include <bit>
+
 namespace vw::model {
 namespace {
 
@@ -96,8 +99,8 @@ std::string text_of(const SearchRequest& request) {
 }
 
 std::string text_of(Fault fault) {
-  static const char* const kNames[] = {"power cut", "process kill", "failed write", "failed sync", "little free space",
-                                       "full disk at a write"};
+  static const char* const kNames[] = {"power cut", "process kill", "failed change", "failed sync", "failed read",
+                                       "little free space", "full disk at a change", "clock forward", "clock back"};
   return kNames[static_cast<size_t>(fault)];
 }
 
@@ -161,6 +164,14 @@ std::string describe(const Op& op) {
     case OpKind::kDamage: return "FAULT: damaged bytes";
   }
   return "?";
+}
+
+bool is_rare(const std::string& text) { return text.find("zq") != std::string::npos; }
+
+bool is_rare(const std::vector<float>& vector) {
+  return vector.size() >= 2 && std::all_of(vector.begin(), vector.end(), [](float number) {
+           return (std::bit_cast<uint32_t>(number) & 0xFFU) != 0;
+         });
 }
 
 }  // namespace vw::model

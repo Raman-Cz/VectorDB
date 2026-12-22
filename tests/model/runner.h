@@ -24,12 +24,17 @@ struct Mismatch {
 
 inline const std::string kFolder = "db";
 
+std::string text_of(const Codes& codes);  // "not_found or invalid_argument"
+
 // The states that the database went through since the last open.
 struct Point {
   Model state;
   size_t proof = 0;                // every point up to this one was safe when this one was logged
   std::vector<std::string> died;   // rare marks that this request removed
 };
+
+// Ends a run early although nothing is wrong.
+struct Finished {};
 
 class Runner {
  public:
@@ -47,6 +52,19 @@ class Runner {
   }
   void note(const std::string& line) { answers_.push_back(line); }
 
+  // --- judge.cpp ---
+  struct Trouble {
+    bool read = false;    // a read failed
+    bool change = false;  // something that changes the disk failed
+    bool riddle = false;  // and nobody can know if it happened
+  };
+  Trouble trouble_in_this_call() const;
+  bool troubled() const;  // a fault can excuse an error now
+  void judge_error(const Status& status, const Codes& legal, const std::string& what);
+  void check_events();
+  void check_stats();
+  void after_call();
+
   // --- runner.cpp ---
   void execute(const Op& op);
   void finish();
@@ -56,15 +74,10 @@ class Runner {
   void work(const Op& op);
   bool drain(Dice& dice);
   bool one_step(Step step);
-  void judge_error(const Status& status, const Codes& legal, const std::string& what);
-  void after_call();
-  void check_events();
-  void check_stats();
   void add_point(Model next, bool changed);
   void confirm_all() { disk_safe_ = proven_ = points_.size() - 1; }
   const Model& now() const { return points_.back().state; }
   bool failed_in_this_call() const { return fs_.failed_since(call_start_); }
-  bool troubled() const;             // a fault can excuse an error now
 
   // --- recovery.cpp ---
   struct Down {
@@ -77,7 +90,8 @@ class Runner {
   void crash(Fault how, Dice& dice);
   void open_through_faults(bool power, Dice& dice);
   void settle(size_t floor, bool damaged, const std::string& what);
-  Dump read_state(Database& database, bool damaged) const;
+  Dump read_state(Database& database, bool damaged);
+  bool folder_was_never_safe();
   void verify_answers(bool damaged);
   void one_unreadable_file(Dice& dice);
   void read_with_unreadable_file(Dice& dice);
@@ -127,6 +141,9 @@ class Runner {
   bool read_only_ = false;     // what the engine says
   bool sync_failed_ = false;
   bool was_full_ = false;      // since the last open or the last kFreeDisk
+  bool read_failed_ = false;   // since the last open or the last start of background work
+  std::set<std::string> broken_logs_;  // their header was never complete
+  uint64_t turned_back_ms_ = 0;        // all jumps of the wall clock into the past, together
   int calls_while_read_only_ = 0;
   Fault crash_kind_ = Fault::kPowerCut;
   bool crashed_ = false;       // config_.crash_at was reached
