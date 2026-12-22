@@ -1,4 +1,8 @@
 // What an open refuses, what it repairs, and what it reports.
+#include <algorithm>
+#include <map>
+#include <random>
+
 #include "engine_test_bench.h"
 
 using namespace vw;
@@ -255,4 +259,47 @@ TEST_CASE("A2-9: one owner. The same folder gives the same database, and others 
   CHECK_CODE(Database::open(m.env, "db", m.options).status(), Code::kIoError);
   m.fs.set_unreadable("db/MANIFEST", false);
   REQUIRE_OK(Database::open(m.env, "db", m.options).status());
+}
+
+TEST_CASE("a graph that is damaged or missing is no reason to refuse") {
+  for (const std::string fault : {"none", "damaged", "missing", "unreadable"}) {
+    CAPTURE(fault);
+    Machine m;
+    REQUIRE_OK(m.open());
+    CollectionSpec spec = docs_spec();
+    spec.vectors[0].metric = Metric::kL2;
+    must(m.db->create_collection(spec));
+    std::vector<Row> rows;
+    for (int i = 0; i < 400; ++i) rows.push_back(numbered_row("r" + std::to_string(i), i));
+    must(m.db->put("docs", rows));
+    must(m.db->flush());
+    const std::string before = contents(*m.db);
+    REQUIRE_OK(m.db->close());
+    // Merges build the graphs, and they are not here yet. So the test adds one by hand.
+    store::Manifest manifest = must(store::read_manifest(m.fs, "db"));
+    store::SegmentEntry& entry = manifest.segments.at(0);
+    const auto segment = must(Segment::open(m.fs, "db", manifest.database_id, entry, manifest.schemas.at(0), HashKey{}));
+    const uint32_t field = manifest.schemas[0].vectors.at(0).id;
+    ThreadPool pool(0);
+    const Bytes graph = must(segment->build_graph(field, pool, nullptr));
+    const uint64_t number = manifest.next_file_number++;
+    must(write_graph_file(m.fs, "db", manifest.database_id, number, graph));
+    entry.graphs[field] = number;
+    ++manifest.generation;
+    REQUIRE_OK(store::publish_manifest(m.fs, "db", manifest));
+    const std::string path = "db/" + store::file_name(store::FileKind::kGraph, number);
+    if (fault == "damaged") REQUIRE(m.fs.flip_bit(path, 40'000));
+    if (fault == "missing") REQUIRE_OK(m.fs.remove(path));
+    if (fault == "unreadable") m.fs.set_unreadable(path, true);
+
+    REQUIRE_OK(m.open());
+    CHECK(contents(*m.db) == before);
+    const bool good = fault == "none";
+    CHECK(m.db->stats().recovery.damaged_graphs == (good ? 0 : 1));
+    CHECK(m.db->stats().collections.at("docs").graphs == (good ? 1 : 0));
+    CHECK(m.files_like(".graph").size() == (good ? 1 : 0));
+    REQUIRE_OK(m.open());
+    CHECK(m.db->stats().recovery.damaged_graphs == 0);
+    CHECK(contents(*m.db) == before);
+  }
 }

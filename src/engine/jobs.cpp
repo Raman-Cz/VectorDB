@@ -243,7 +243,7 @@ Status Jobs::publish_built() {
   const bool was_built = built->ok();
   const Status status = was_built ? committer_->publish_flush(built->value()) : built->status();
   const bool full = status.code() == Code::kResourceExhausted;
-  committer_->set_disk_full(full);
+  if (full) static_cast<void>(committer_->note_full_disk());  // an error of it ends the writing
   {
     std::lock_guard lock(mutex_);
     if (status.ok() || !full) {
@@ -261,6 +261,8 @@ Status Jobs::publish_built() {
     }
   }
   flushed_.notify_all();
+  // The worker sleeps without a limit while nothing is ready. It waits for the time of the retry itself.
+  if (full && !VW_PLANT("engine.failed_flush_not_tried_again")) wake_flusher_.notify_one();
   if (status.ok()) offer_flush();
   return status;
 }

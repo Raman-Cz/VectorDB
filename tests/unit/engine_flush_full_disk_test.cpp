@@ -1,4 +1,6 @@
 // A full disk and a full memory: nothing is lost, and the database goes on.
+#include <map>
+
 #include "engine_test_bench.h"
 
 using namespace vw;
@@ -17,48 +19,53 @@ uint64_t used_bytes(Machine& m) {
 }  // namespace
 
 TEST_CASE("a flush that meets a full disk changes nothing and works later") {
-  int refused = 0;
-  int worked = 0;
-  for (uint64_t extra = 0; extra < 80 * 1024; extra += 1024) {
-    CAPTURE(extra);
-    DocsMachine m;
-    m.put("a", 1);
-    must(m.db->flush());
-    m.put("a", 2);
-    m.put("b", 3);
-    const std::string before = contents(*m.db);
-    const std::vector<std::string> segments = m.files_like(".seg");
-    m.fs.set_capacity(used_bytes(m) + extra);
-    const Status flushed = m.db->flush().status();
-    REQUIRE_FALSE(m.db->stats().read_only);
-    CHECK(contents(*m.db) == before);
-    if (flushed.ok()) {
-      ++worked;
-    } else {
-      ++refused;
-      CHECK_CODE(flushed, Code::kResourceExhausted);
-      CHECK(m.db->stats().flushed_seq == 2);
-      // A flush that cannot write its segment leaves no part of it.
-      const Status again = m.db->flush().status();
-      CHECK_CODE(again, Code::kResourceExhausted);
-      CHECK(m.files_like(".seg").size() <= segments.size() + 1);
-      m.fs.set_capacity(kWholeDisk);
-      CHECK_CODE(m.db->put("docs", {numbered_row("c", 1)}).status(), Code::kResourceExhausted);
-      CHECK_CODE(m.db->set("docs", {{"a", {}, {}, {{"n", value(9)}}}}).status(), Code::kResourceExhausted);
-      CHECK(m.remove("zz").deleted == 0);  // deletes go on
+  std::map<std::string, int> ends;
+  for (uint64_t extra = 0; extra < 40 * 1024; extra += 512) {
+    for (uint64_t seed = 1; seed <= 6; ++seed) {
+      CAPTURE(extra);
+      CAPTURE(seed);
+      DocsMachine m(seed);
+      m.put("a", 1);
       must(m.db->flush());
+      m.put("a", 2);
+      m.put("b", 3);
+      const std::string before = contents(*m.db);
+      m.fs.set_capacity(used_bytes(m) + extra);
+      Status flushed = m.db->flush().status();
+      CHECK(contents(*m.db) == before);
+      for (int i = 0; i < 3 && flushed.code() == Code::kResourceExhausted; ++i) {
+        CHECK(m.db->stats().flushed_seq == 2);
+        flushed = m.db->flush().status();  // it can work now: deleted files give their space back
+        CHECK(contents(*m.db) == before);
+      }
+      const bool full = flushed.code() == Code::kResourceExhausted;
+      m.fs.set_capacity(kWholeDisk);
+      if (full) {
+        CHECK_CODE(m.db->put("docs", {numbered_row("c", 1)}).status(), Code::kResourceExhausted);
+        CHECK_CODE(m.db->set("docs", {{"a", {}, {}, {{"n", value(9)}}}}).status(), Code::kResourceExhausted);
+        CHECK(m.remove("zz").deleted == 0);  // deletes go on
+        must(m.db->flush());
+      }
+      if (m.db->stats().read_only) {
+        // The full disk refused to remove a new log or MANIFEST.tmp, so nobody knows what is on it.
+        const std::string reason = m.db->stats().read_only_reason;
+        CHECK((reason.find(".wal") != std::string::npos || reason.find("MANIFEST.tmp") != std::string::npos));
+        ++ends["read-only"];
+      } else {
+        ++ends[full ? "full" : "worked"];
+        m.put("c", 4);
+        CHECK(m.files_like(".seg").size() == 2);  // no part of a failed flush is left
+        CHECK(m.files_like(".wal").size() == 1);
+      }
+      const std::string last = contents(*m.db);
+      m.power_cut();
+      REQUIRE_OK(m.open());
+      CHECK(contents(*m.db) == last);
     }
-    m.fs.set_capacity(kWholeDisk);
-    m.put("c", 4);
-    CHECK(m.number_of("a") == 2);
-    CHECK(m.files_like(".seg").size() == 2);
-    m.power_cut();
-    REQUIRE_OK(m.open());
-    CHECK(m.number_of("a") == 2);
-    CHECK(m.number_of("c") == 4);
   }
-  CHECK(refused > 5);
-  CHECK(worked > 5);
+  for (const auto& [end, count] : ends) MESSAGE(end << ": " << count);
+  CHECK(ends["full"] > 20);
+  CHECK(ends["worked"] > 20);
 }
 
 TEST_CASE("the new segment of a flush that failed is deleted") {
@@ -69,11 +76,41 @@ TEST_CASE("the new segment of a flush that failed is deleted") {
   m.fs.set_capacity(used_bytes(m) + 24 * 1024);  // enough for a new log, too little for the segment
   CHECK_CODE(m.db->flush().status(), Code::kResourceExhausted);
   CHECK(m.files_like(".seg").empty());
+  CHECK(m.fs.trace().back().find("sync folder") != std::string::npos);  // only this gives the space back
   CHECK(m.db->stats().waiting_memtables == 1);
   CHECK(m.db->possible_steps().front() == Step::kFlushBuild);
   m.fs.set_capacity(kWholeDisk);
   must(m.db->flush());
   CHECK(m.db->stats().collections.at("docs").rows == 500);
+}
+
+TEST_CASE("a file that a full disk does not delete is deleted later") {
+  int refused = 0;
+  for (uint64_t seed = 1; seed <= 20; ++seed) {
+    CAPTURE(seed);
+    Bench b(manual_options(), seed);
+    b.shared.unused.add("00000900.seg");
+    auto file = must(b.fs.create("db/00000900.seg"));
+    REQUIRE_OK(file->write_at(0, Bytes(4096)));
+    REQUIRE_OK(file->sync(SyncKind::kFull));
+    uint64_t used = 0;
+    for (const std::string& name : must(b.fs.list("db"))) used += b.fs.content("db/" + name).value_or(Bytes()).size();
+    b.fs.set_capacity(used);
+    REQUIRE_OK(b.committer().note_full_disk());
+    const bool is_there = b.fs.content("db/00000900.seg").has_value();
+    CHECK(is_there != b.shared.unused.empty());
+    if (!is_there) continue;
+    ++refused;
+    b.fs.set_capacity(kWholeDisk);
+    REQUIRE_OK(b.committer().run_timers());
+    CHECK(b.fs.content("db/00000900.seg").has_value());  // too early
+    b.clock.advance(kRetryAfterMs);
+    CHECK(b.committer().ms_until_timer() == 0);
+    REQUIRE_OK(b.committer().run_timers());
+    CHECK_FALSE(b.fs.content("db/00000900.seg").has_value());
+    CHECK(b.shared.unused.empty());
+  }
+  CHECK(refused > 3);
 }
 
 TEST_CASE("an open that meets a full disk changes nothing and works later") {

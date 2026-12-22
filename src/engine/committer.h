@@ -14,6 +14,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "engine/group.h"
@@ -67,9 +68,8 @@ class View {
 
 class Committer {
  public:
-  // `unused` are files that nobody needs after the next publish. `manifest` is the one on the disk.
-  Committer(Shared& shared, State state, store::Manifest manifest, wal::LogWriter log, std::vector<uint64_t> old_logs,
-            std::vector<std::string> unused);
+  // `manifest` is the one on the disk.
+  Committer(Shared& shared, State state, store::Manifest manifest, wal::LogWriter log, std::vector<uint64_t> old_logs);
 
   // Commits one group from the front of `waiting`, and answers every call that it takes. A call
   // that must wait for a flush stays in the queue.
@@ -82,7 +82,7 @@ class Committer {
   bool can_seal_log() const { return groups_since_seal_ > 0; }
   Status sync_log();
   Status seal_log();
-  // Runs the timed sync and the seal if their time has come.
+  // Runs the timed sync, the seal and the deletes that were refused, if their time has come.
   Status run_timers();
   std::optional<uint64_t> ms_until_timer() const;
 
@@ -100,8 +100,9 @@ class Committer {
   void add_sealed(std::shared_ptr<const SealedSet> sealed);
   // kResourceExhausted: nothing changed, and the same result can be published later.
   Status publish_flush(FlushResult& flush);
-  // The last flush met a full disk. Puts and sets are refused until a flush works again.
-  void set_disk_full(bool full) { disk_full_ = full; }
+  // The last flush met a full disk. Puts and sets are refused until a flush works again. The files
+  // that it leaves are deleted.
+  Status note_full_disk();
 
   const View& view() const { return view_; }
   uint64_t epoch() const { return manifest_.epoch; }
@@ -113,20 +114,20 @@ class Committer {
   bool memtable_is_full() const;
   void write_group(Group& group, const std::vector<Waiting*>& members, bool sync);
   void publish_view();
+  Status delete_files();
   Status publish_manifest(store::Manifest next);
-  Status delete_unused();
 
   Shared& shared_;
   State state_;
   store::Manifest manifest_;  // the last one that was published
   wal::LogWriter log_;
   std::vector<uint64_t> logs_;       // every log in the folder, the current one last
-  std::vector<std::string> unused_;  // files that no manifest lists any more
   std::deque<std::shared_ptr<const SealedSet>> sealed_;  // from old to new
   uint64_t last_sealed_seq_ = 0;
   uint64_t groups_since_seal_ = 0;   // groups in the current log after its last seal
   uint64_t unsynced_since_ms_ = 0;   // steady clock
   uint64_t last_write_ms_ = 0;       // steady clock
+  uint64_t delete_again_ms_ = 0;     // steady clock
   uint64_t first_removal_ms_ = 0;    // wall clock; the oldest delete, replace or drop in the current log
   uint64_t memtable_bytes_ = 0;
   bool disk_full_ = false;

@@ -5,7 +5,9 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <map>
 #include <set>
+#include <utility>
 
 #include "base/plant.h"
 #include "engine/flush.h"
@@ -107,7 +109,7 @@ class Opening {
       }
       ++opened_.report.damaged_graphs;
       segment.entry.graphs.erase(field);
-      unused_.push_back(store::file_name(store::FileKind::kGraph, number));
+      damaged_graphs_.push_back(store::file_name(store::FileKind::kGraph, number));
     }
   }
 
@@ -195,7 +197,7 @@ class Opening {
       if (removed.ok()) {
         ++opened_.report.removed_orphans;
       } else {
-        unused_.push_back(name);  // try it again after the publish
+        shared_.unused.add(name);  // the committer tries it again
       }
     }
     return {};
@@ -205,26 +207,31 @@ class Opening {
     const uint64_t number = shared_.take_file_number();
     const auto sealed = state_.seal(number, next_group_);
     auto flush = build_flush(shared_, sealed);                                                    // step 6
-    if (!flush.ok()) return flush.status();
+    if (!flush.ok()) return give_up(flush.status());
     auto log = wal::LogWriter::create(fs_, shared_.folder, {manifest_.database_id, manifest_.secret}, number,
                                       manifest_.epoch, next_group_);                              // step 7
     if (!log.ok()) {
-      if (log.status().code() == Code::kResourceExhausted) delete_segments(flush.value());
-      return log.status();
+      discard(shared_, flush.value());
+      return give_up(log.status());
     }
     opened_.committer = std::make_unique<Committer>(shared_, std::move(state_), manifest_, std::move(log).value(),
-                                                    files_.logs, std::move(unused_));
+                                                    files_.logs);
     opened_.committer->add_sealed(sealed);
     const Status published = opened_.committer->publish_flush(flush.value());                     // steps 7 and 8
-    if (published.code() == Code::kResourceExhausted) delete_segments(flush.value());
-    return published;
+    if (published.code() == Code::kResourceExhausted) discard(shared_, flush.value());
+    if (!published.ok()) return give_up(published);
+    if (damaged_graphs_.empty()) return {};
+    for (std::string& name : damaged_graphs_) shared_.unused.add(std::move(name));
+    return delete_unused(shared_);
   }
 
-  void delete_segments(const FlushResult& flush) {
-    std::vector<uint64_t> numbers;
-    for (const FlushPart& part : flush.parts) numbers.push_back(part.segment.entry.number);
-    delete_new_files(shared_, numbers);
+  // A full disk ends the open. The files that it has written so far take space for nothing. After
+  // any other error nothing may be deleted.
+  Status give_up(const Status& error) {
+    if (error.code() == Code::kResourceExhausted) static_cast<void>(delete_unused(shared_));
+    return error;
   }
+
 
   Shared& shared_;
   Fs& fs_;
@@ -232,7 +239,7 @@ class Opening {
   Opened opened_;
   Files files_;
   store::Manifest manifest_;
-  std::vector<std::string> unused_;
+  std::vector<std::string> damaged_graphs_;  // the old manifest names them
   uint64_t next_group_ = 1;
   uint64_t epoch_ = 0;
 };

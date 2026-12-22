@@ -13,7 +13,8 @@ namespace vw::test {
 
 class Bench {
  public:
-  explicit Bench(const Options& options = manual_options()) : shared(env, "db", options), opened(must(open_folder(shared))) {
+  explicit Bench(const Options& options = manual_options(), uint64_t seed = 1)
+      : fs(seed), shared(env, "db", options), opened(must(open_folder(shared))) {
     must(commit(CreateCall{docs_spec()}));
   }
 
@@ -56,7 +57,7 @@ class Bench {
     return count;
   }
 
-  SimFs fs{1};
+  SimFs fs;
   SimClock clock;
   SimRandom random{1};
   Env env{fs, clock, random};

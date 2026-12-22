@@ -3,8 +3,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <map>
 #include <mutex>
 #include <thread>
 
@@ -234,10 +236,12 @@ TEST_CASE("a failed sync of a flush ends every caller that waits") {
 
 TEST_CASE("a flush that met a full disk runs again by itself") {
   Threaded t(threaded(1 << 20));
-  must(t.db->put("docs", {numbered_row("a", 1)}));
+  std::vector<Row> rows;
+  for (int i = 0; i < 500; ++i) rows.push_back(numbered_row("r" + std::to_string(i), i));
+  must(t.db->put("docs", rows));
   uint64_t used = 0;
   for (const std::string& name : must(t.fs.list("db"))) used += t.fs.content("db/" + name).value_or(Bytes()).size();
-  t.fs.set_capacity(used + 10'000);
+  t.fs.set_capacity(used + 24 * 1024);  // enough for a new log, too little for the segment
   CHECK_CODE(t.db->flush().status(), Code::kResourceExhausted);
   CHECK_CODE(t.db->put("docs", {numbered_row("b", 1)}).status(), Code::kResourceExhausted);
   t.fs.set_capacity(uint64_t{1} << 40);
@@ -324,7 +328,8 @@ TEST_CASE("A17: a forked child cannot use the database and does not touch its fi
     if (db->get("docs", {"a"}, kAll).status().code() != Code::kInvalidArgument) faults |= 2;
     if (!db->stats().read_only) faults |= 4;
     if (db->close().ok()) faults |= 8;
-    if (Database::open(real_env(), path, options).status().code() != Code::kLocked) faults |= 16;
+    // Without threads: the race detector ends a forked child that starts one.
+    if (Database::open(real_env(), path, manual_options()).status().code() != Code::kLocked) faults |= 16;
     db.reset();  // it must end, although the threads do not exist here
     ::_exit(faults);
   }

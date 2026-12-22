@@ -88,9 +88,7 @@ class History {
       expected.push_back(store::file_name(store::FileKind::kSegment, entry.number));
     }
     std::ranges::sort(expected);
-    std::vector<std::string> found = m.files();
-    if (std::ranges::find(found, "LOCK") == found.end()) std::erase(expected, "LOCK");  // the disk may leave it out
-    CHECK(found == expected);
+    CHECK(m.files() == expected);
   }
 
  private:

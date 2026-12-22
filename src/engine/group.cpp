@@ -1,6 +1,7 @@
 #include "engine/group.h"
 
 #include <algorithm>
+#include <map>
 
 #include "base/plant.h"
 #include "engine/catalog.h"

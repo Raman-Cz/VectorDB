@@ -5,6 +5,7 @@
 
 #include "base/check.h"
 #include "base/plant.h"
+#include "engine/flush.h"
 
 namespace vw {
 namespace {
@@ -14,9 +15,9 @@ wal::Identity identity_of(const store::Manifest& manifest) { return {manifest.da
 }  // namespace
 
 Committer::Committer(Shared& shared, State state, store::Manifest manifest, wal::LogWriter log,
-                     std::vector<uint64_t> old_logs, std::vector<std::string> unused)
+                     std::vector<uint64_t> old_logs)
     : shared_(shared), state_(std::move(state)), manifest_(std::move(manifest)), log_(std::move(log)),
-      logs_(std::move(old_logs)), unused_(std::move(unused)) {
+      logs_(std::move(old_logs)) {
   logs_.push_back(log_.number());
   view_.durable_seq = view_.flushed_seq = manifest_.flushed_seq;
   view_.purged_seq = manifest_.purge_completed;
@@ -134,11 +135,13 @@ std::optional<uint64_t> Committer::ms_until_timer() const {
   };
   if (has_unsynced()) at(unsynced_since_ms_ + kSyncAfterMs);
   if (can_seal_log()) at(last_write_ms_ + kSealAfterMs);
+  if (!shared_.unused.empty()) at(delete_again_ms_);
   return wait;
 }
 
 Status Committer::run_timers() {
   const uint64_t now = shared_.env.clock.steady_ms();
+  if (!shared_.unused.empty() && now >= delete_again_ms_) VW_TRY(delete_files());
   if (can_seal_log() && now >= last_write_ms_ + kSealAfterMs) return seal_log();
   if (has_unsynced() && now >= unsynced_since_ms_ + kSyncAfterMs) return sync_log();
   return {};
@@ -228,25 +231,24 @@ Status Committer::publish_flush(FlushResult& flush) {
   // From here on the new files count. Only now may the old ones disappear.
   disk_full_ = false;
   sealed_.pop_front();
-  for (std::string& name : state_.install(std::move(flush))) unused_.push_back(std::move(name));
+  for (std::string& name : state_.install(std::move(flush))) shared_.unused.add(std::move(name));
   view_.flushed_seq = manifest_.flushed_seq;
   publish_view();
   for (const uint64_t number : logs_) {
-    if (number < manifest_.oldest_log) unused_.push_back(wal::log_name(number));
+    if (number < manifest_.oldest_log) shared_.unused.add(wal::log_name(number));
   }
   std::erase_if(logs_, [&](uint64_t number) { return number < manifest_.oldest_log; });
-  return delete_unused();
+  return delete_files();
 }
 
-Status Committer::delete_unused() {
-  if (unused_.empty()) return {};
-  VW_TRY(check_health());
-  // A name that cannot be deleted stays in the list for the next publish.
-  std::erase_if(unused_, [&](const std::string& name) {
-    const Status removed = shared_.env.fs.remove(join_path(shared_.folder, name));
-    return removed.ok() || removed.code() == Code::kNotFound;
-  });
-  return stop_on(shared_.env.fs.sync_folder(shared_.folder));
+Status Committer::note_full_disk() {
+  disk_full_ = true;
+  return delete_files();
+}
+
+Status Committer::delete_files() {
+  delete_again_ms_ = shared_.env.clock.steady_ms() + kRetryAfterMs;
+  return delete_unused(shared_);
 }
 
 }  // namespace vw

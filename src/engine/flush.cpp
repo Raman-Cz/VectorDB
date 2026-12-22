@@ -1,19 +1,35 @@
 #include "engine/flush.h"
 
 #include <algorithm>
+#include <utility>
 
 #include "base/plant.h"
 
 namespace vw {
 
-void delete_new_files(Shared& shared, const std::vector<uint64_t>& segments) {
-  if (VW_PLANT("engine.failed_file_stays")) return;
-  for (const uint64_t number : segments) {
-    if (shared.health.read_only()) return;
-    // An error leaves an orphan. The next open deletes it.
-    static_cast<void>(shared.env.fs.remove(join_path(shared.folder, store::file_name(store::FileKind::kSegment, number))));
+Status delete_unused(Shared& shared) {
+  if (shared.health.read_only()) return shared.health.error();
+  if (shared.unused.empty()) return {};
+  for (std::string& name : shared.unused.take()) {
+    if (shared.health.read_only()) return shared.health.error();  // a worker can end the writing
+    const Status removed = shared.env.fs.remove(join_path(shared.folder, name));
+    if (removed.ok() || removed.code() == Code::kNotFound) continue;
+    VW_PROBE("engine.delete_refused");
+    if (!VW_PLANT("engine.refused_delete_forgotten")) shared.unused.add(std::move(name));
   }
+  // Some file systems give the space back only after this.
+  const Status synced = shared.env.fs.sync_folder(shared.folder);
+  if (!synced.ok()) shared.health.stop_writing(synced);
+  return synced;
 }
+
+namespace {
+
+void give_up(Shared& shared, uint64_t segment) {
+  if (!VW_PLANT("engine.failed_file_stays")) shared.unused.add(store::file_name(store::FileKind::kSegment, segment));
+}
+
+}  // namespace
 
 Result<LiveSegment> write_new_segment(Shared& shared, const store::Schema& schema, const std::vector<Pick>& picks) {
   const auto stop = [&](const Status& status) {
@@ -30,7 +46,7 @@ Result<LiveSegment> write_new_segment(Shared& shared, const store::Schema& schem
   const auto written = store::write_segment(shared.env.fs, shared.folder, shared.database_id, out.entry.number, shared.key, content.value());
   if (written.status().code() == Code::kResourceExhausted) {
     VW_PROBE("engine.flush_disk_full");
-    delete_new_files(shared, {out.entry.number});
+    give_up(shared, out.entry.number);
     return written.status();
   }
   if (!written.ok()) return stop(written.status());
@@ -42,10 +58,13 @@ Result<LiveSegment> write_new_segment(Shared& shared, const store::Schema& schem
   return out;
 }
 
+void discard(Shared& shared, const FlushResult& flush) {
+  for (const FlushPart& part : flush.parts) give_up(shared, part.segment.entry.number);
+}
+
 Result<FlushResult> build_flush(Shared& shared, std::shared_ptr<const SealedSet> sealed) {
   FlushResult out;
   out.sealed = std::move(sealed);
-  std::vector<uint64_t> written;
   for (const auto& [number, table] : out.sealed->tables) {
     const auto schema = std::ranges::find(out.sealed->schemas, number, [](const auto& s) { return s->collection; });
     // Rows that were deleted or replaced before the seal end here. Marks that come later do not
@@ -61,11 +80,10 @@ Result<FlushResult> build_flush(Shared& shared, std::shared_ptr<const SealedSet>
       part.rows.assign(rows.begin() + static_cast<std::ptrdiff_t>(begin), rows.begin() + static_cast<std::ptrdiff_t>(end));
       auto segment = write_new_segment(shared, **schema, {{&table->rows, part.rows}});
       if (!segment.ok()) {
-        if (segment.status().code() == Code::kResourceExhausted) delete_new_files(shared, written);
+        discard(shared, out);
         return segment.status();
       }
       part.segment = std::move(segment).value();
-      written.push_back(part.segment.entry.number);
       out.parts.push_back(std::move(part));
     }
   }

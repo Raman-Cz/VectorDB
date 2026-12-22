@@ -8,6 +8,8 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "base/budget.h"
 #include "base/checksum.h"
@@ -44,6 +46,28 @@ class Health {
   std::string reason_;
 };
 
+// Files that no manifest names and nobody reads. A full disk can refuse to delete a file, so a name
+// stays here until its file is gone. That does no harm: the next open deletes such files too.
+class UnusedFiles {
+ public:
+  void add(std::string name) {
+    std::lock_guard guard(mutex_);
+    names_.push_back(std::move(name));
+  }
+  std::vector<std::string> take() {
+    std::lock_guard guard(mutex_);
+    return std::exchange(names_, {});
+  }
+  bool empty() const {
+    std::lock_guard guard(mutex_);
+    return names_.empty();
+  }
+
+ private:
+  mutable std::mutex mutex_;  // protects names_
+  std::vector<std::string> names_;
+};
+
 struct Shared {
   Shared(Env& the_env, std::string the_folder, const Options& the_options)
       : env(the_env), folder(std::move(the_folder)), options(the_options),
@@ -69,6 +93,7 @@ struct Shared {
   store::Id16 database_id{};
   std::atomic<uint64_t> next_file{1};
   Health health;
+  UnusedFiles unused;
 };
 
 }  // namespace vw

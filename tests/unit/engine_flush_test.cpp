@@ -1,4 +1,7 @@
 // From the memtable to files, step by step in manual mode. Requests arrive between the steps.
+#include <algorithm>
+#include <map>
+
 #include "engine_test_bench.h"
 
 using namespace vw;

@@ -1,4 +1,8 @@
 // The disk stops at each operation of a workload, and at each operation of the open after it.
+#include <algorithm>
+#include <random>
+#include <utility>
+
 #include "engine_test_history.h"
 
 using namespace vw;
