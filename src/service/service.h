@@ -47,10 +47,17 @@ class Stopper {
   // Waits, and returns true at once when somebody calls stop().
   bool wait_ms(uint32_t ms);
 
+  // Each call that waits for long keeps a thread of the server busy, so only a few may. False means
+  // that all places are taken. After true, the caller gives the place back.
+  static constexpr int kPlaces = 4;
+  bool take_place();
+  void give_place_back();
+
  private:
-  mutable std::mutex mutex_;  // protects stopped_
+  mutable std::mutex mutex_;  // protects the two below
   std::condition_variable changed_;
   bool stopped_ = false;
+  int free_places_ = kPlaces;
 };
 
 class Service {
@@ -71,15 +78,23 @@ class Service {
 
   // --- For export and import: one row of JSON on each line ---
 
+  // The first line of an export: {"collection": "docs", "schema": ...}. The schema is a correct body
+  // for collections/create.
+  Result<std::string> schema_line(const std::string& collection) const;
+  // Creates the collection if there is none. If there is one, it must have the same schema. The name
+  // in the line does not matter, so an import can go to a collection with another name.
+  // False means that the line is no schema line, and nothing happened.
+  Result<bool> use_schema_line(const std::string& collection, std::string_view line);
+
   // Puts all rows in one request. Each text must hold exactly one row. If a row is wrong, nothing
   // changes, and `wrong_line` is its position in `lines`.
   Status put_lines(const std::string& collection, const std::vector<std::string_view>& lines, std::optional<uint64_t>& wrong_line);
   struct Page {
-    std::string lines;  // complete rows, each with a line end
+    std::string lines;  // complete rows, each with a line end; about 16 MiB at most
     uint64_t rows = 0;
     std::optional<std::string> next;  // the `after` for the next page
   };
-  Result<Page> list_lines(const std::string& collection, const std::string& after, uint32_t limit) const;
+  Result<Page> list_lines(const std::string& collection, const std::string& after) const;
 
  private:
   const std::shared_ptr<Database> database_;

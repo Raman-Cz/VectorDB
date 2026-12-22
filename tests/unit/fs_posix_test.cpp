@@ -91,6 +91,18 @@ TEST_CASE("something that is not a normal file is damage, and the call never wai
   ::close(socket);
 }
 
+TEST_CASE("a LOCK that is no normal file is refused, and nothing is written to it") {
+  const test::TempFolder folder;
+  Fs& fs = real_env().fs;
+  const auto path = [&](const char* name) { return join_path(folder.path(), name); };
+  REQUIRE(::mkfifo(path("LOCK").c_str(), 0600) == 0);
+  CHECK_CODE(fs.lock(folder.path(), "note").status(), Code::kIoError);
+  REQUIRE_OK(fs.remove(path("LOCK")));
+  REQUIRE(::symlink(path("other").c_str(), path("LOCK").c_str()) == 0);
+  CHECK_FALSE(fs.lock(folder.path(), "note").ok());
+  CHECK_CODE(fs.open_read(path("other")).status(), Code::kNotFound);
+}
+
 TEST_CASE("a rename between two names of one file does nothing and says ok") {
   const test::TempFolder folder;
   Fs& fs = real_env().fs;

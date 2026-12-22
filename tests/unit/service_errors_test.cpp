@@ -110,9 +110,19 @@ TEST_CASE("stored damage is damaged") {
   CHECK(answer.http_status == 500);
 }
 
-TEST_CASE("locked, io_error and internal have a name and a number") {
+TEST_CASE("a disk that cannot read is io_error") {
+  World world;
+  world.create_docs();
+  world.ask("rows/put", row_body(R"({"id": "a", "text": "hello"})"));
+  world.ask("admin/flush");
+  world.fs.fail_read_at(world.fs.reads() + 1);
+  const service::Answer answer = world.service->call("rows/get", R"({"collection": "docs", "ids": ["a"]})");
+  CHECK(json::parse(answer.json).at("error").at("code") == "io_error");
+  CHECK(answer.http_status == 500);
+}
+
+TEST_CASE("locked and internal have a name and a number") {
   CHECK(service::http_status(Code::kLocked) == 500);
-  CHECK(service::http_status(Code::kIoError) == 500);
   CHECK(service::http_status(Code::kInternal) == 500);
   CHECK(json::parse(service::error_json("locked", "text \"x\"", 7)) ==
         json::parse(R"({"error": {"code": "locked", "message": "text \"x\"", "row": 7}})"));

@@ -240,6 +240,27 @@ TEST_CASE("the server writes its address into LOCK, and a taken port leaves the 
   CHECK(other.operations() == 0);
 }
 
+TEST_CASE("a server that cannot open its folder gives the port back") {
+  uint16_t port = 0;
+  {
+    const ServerWorld world;
+    port = static_cast<uint16_t>(world.port);
+  }
+  SimFs fs(3);
+  SimClock clock;
+  SimRandom random(3);
+  Env env{fs, clock, random};
+  server::ServerOptions options;
+  options.port = port;
+  options.database = manual_options();
+  REQUIRE_OK(fs.create_folder("db"));
+  auto owner = std::make_optional(must(fs.lock("db", "somebody")));
+  CHECK(server::HttpServer::start(env, "db", options).status().code() == Code::kLocked);
+  CHECK_FALSE(RawClient(port).connected());
+  owner.reset();
+  CHECK(server::HttpServer::start(env, "db", options).ok());
+}
+
 TEST_CASE("stop waits for running requests, ends waiting ones, and closes the database") {
   ServerWorld world;
   world.create_docs();

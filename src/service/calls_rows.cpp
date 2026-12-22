@@ -170,20 +170,9 @@ CallResult delete_rows(Call& call) {
   return out.take();
 }
 
-namespace {
-
-void write_rows(JsonWriter& out, const std::vector<Row>& rows, Include include) {
-  out.key("rows");
-  out.begin_list();
-  for (const Row& row : rows) {
-    out.begin_object();
-    write_row(out, row, include);
-    out.end_object();
-  }
-  out.end_list();
+Status answer_too_large(const char* fewer) {
+  return {Code::kTooLarge, std::string("the answer would have more than 64 MiB. ") + fewer + ", or leave out vectors or text with 'include'"};
 }
-
-}  // namespace
 
 CallResult get_rows(Call& call) {
   std::vector<std::string> ids;
@@ -191,10 +180,17 @@ CallResult get_rows(Call& call) {
   VW_TRY(call.fields.require("ids", ids));
   VW_TRY(read_include(call.fields, include));
   VW_TRY(call.fields.finish());
-  VW_ASSIGN(const GetResult result, call.database.get(call.collection, ids, include));
   JsonWriter out;
   out.begin_object();
-  write_rows(out, result.rows, include);
+  out.key("rows");
+  out.begin_list();
+  const TakeRow take = [&](const Row& row) {
+    write_row(out, row, include);
+    return out.size() <= kMaxAnswer || VW_PLANT("service.answer_without_limit");
+  };
+  VW_ASSIGN(const GetResult result, call.database.get(call.collection, ids, include, take));
+  if (out.size() > kMaxAnswer && !VW_PLANT("service.answer_without_limit")) return answer_too_large("Ask for fewer ids");
+  out.end_list();
   out.member("missing", result.missing);
   out.member("seq", result.seq);
   out.end_object();
@@ -217,10 +213,16 @@ CallResult list_rows(Call& call) {
     return Status(Code::kNotFound, "there is no vector field ''");
   }
   request.missing_vector = missing_vector.value_or("");
-  VW_ASSIGN(const ListResult result, call.database.list(call.collection, request));
   JsonWriter out;
   out.begin_object();
-  write_rows(out, result.rows, request.include);
+  out.key("rows");
+  out.begin_list();
+  const TakeRow take = [&](const Row& row) {
+    write_row(out, row, request.include);
+    return out.size() < kFullPage || VW_PLANT("service.page_without_limit");
+  };
+  VW_ASSIGN(const ListResult result, call.database.list(call.collection, request, take));
+  out.end_list();
   out.key("next");
   if (result.next) {
     out.value(*result.next);

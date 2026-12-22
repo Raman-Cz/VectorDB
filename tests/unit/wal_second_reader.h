@@ -308,4 +308,26 @@ inline CodeAnswer read_with_code(Fs& fs, const std::string& folder, const wal::I
   return out;
 }
 
+// The same for logs that are only in memory, on a disk without faults.
+inline CodeAnswer read_with_code(const Logs& logs, const wal::Identity& id, uint64_t oldest, uint64_t first, uint64_t safe) {
+  SimFs fs(1);
+  REQUIRE_OK(fs.create_folder("db"));
+  for (const auto& [n, f] : logs) {
+    const auto file = test::must(fs.create("db/" + wal::log_name(n)));
+    REQUIRE_OK(file->write_at(0, f));
+  }
+  return read_with_code(fs, "db", id, oldest, first, safe);
+}
+
+// "" or how the two answers differ.
+inline std::string difference(const CodeAnswer& code, const Answer& expected) {
+  if (code.status.ok() != expected.ok) return "one reader refuses: '" + code.status.to_string() + "', '" + expected.why + "'";
+  if (!code.status.ok()) return code.status.code() == Code::kDamaged ? "" : "refused with another code: " + code.status.to_string();
+  if (code.groups != expected.groups || code.report.next_group != expected.next) return "other groups than the second reader";
+  if (code.report.groups != code.groups.size()) return "wrong count in the report";
+  const std::string bad_file = expected.bad_file == 0 ? "" : wal::log_name(expected.bad_file);
+  if (code.report.dropped_file != bad_file || code.report.dropped_at != expected.bad_at) return "wrong place of the torn end";
+  return "";
+}
+
 }  // namespace vw::second

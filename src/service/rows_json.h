@@ -44,8 +44,10 @@ class RowReader {
 
 // "include": ["vectors", "text", "metadata"]. If it is missing, `out` stays as it is.
 Status read_include(Fields& fields, Include& out);
-// The id and each part that was asked for, also an empty one: then the row does not have it. The
-// caller opens and closes the object.
+// One object with the id and each part that was asked for, also an empty one: then the row does not
+// have it.
 void write_row(JsonWriter& out, const Row& row, Include include);
+// The same without the brackets, for an object that has more keys.
+void write_row_members(JsonWriter& out, const Row& row, Include include);
 
 }  // namespace vw::service

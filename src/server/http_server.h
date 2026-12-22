@@ -35,7 +35,7 @@ class HttpServer {
   HttpServer& operator=(const HttpServer&) = delete;
 
   const std::string& address() const;  // for example http://127.0.0.1:7431
-  const Database& database() const;
+  const Database& database() const;     // not after stop()
 
   // Takes no new requests, waits for the running ones and closes the database.
   Status stop();

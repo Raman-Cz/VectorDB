@@ -90,7 +90,7 @@ TEST_CASE("API 3: put, and its short forms") {
   World world;
   world.create_docs();
   check_has(world.ask_text("rows/put", kPutExample),
-            {{"seq", 2}, {"epoch", 1}, {"durability", "disk"}, {"inserted", 1}, {"replaced", 0}});
+            {{"seq", 2}, {"epoch", world.epoch()}, {"durability", "disk"}, {"inserted", 1}, {"replaced", 0}});
   world.ask_text("rows/put", R"({"collection": "docs", "durability": "os",
                                  "rows": [{"id": "b", "vector": [0.1, 0.2], "text": "hello",
                                            "metadata": {"tenant": "t1", "year": 2026}}]})");
@@ -120,7 +120,7 @@ TEST_CASE("API 3: set changes the named parts, and null removes") {
   const auto row = [&] { return world.ask("rows/get", {{"collection", "docs"}, {"ids", {"a"}}}).at("rows")[0]; };
   check_has(world.ask_text("rows/set", R"({"collection": "docs", "rows": [
       {"id": "a", "metadata": {"year": null, "n": [null, 1]}}, {"id": "zz", "text": "x"}]})"),
-            {{"seq", 3}, {"epoch", 1}, {"durability", "disk"}, {"changed", 1}, {"missing", {"zz"}}});
+            {{"seq", 3}, {"epoch", world.epoch()}, {"durability", "disk"}, {"changed", 1}, {"missing", {"zz"}}});
   CHECK(row().at("metadata") == json::parse(R"({"tenant": "t1", "n": [null, 1]})"));
   CHECK(row().at("text") == json{{"body", "hello"}});
   world.ask_text("rows/set", R"({"collection": "docs", "rows": [{"id": "a", "vectors": {"v1": null}, "text": {"body": null}}]})");
@@ -153,7 +153,7 @@ TEST_CASE("API 3: delete by ids and by filter, with a dry run") {
   const json by_filter = json::parse(R"({"collection": "docs", "filter": {"eq": ["tenant", "t1"]}, "dry_run": true})");
   CHECK(world.ask("rows/delete", by_filter) == json{{"matching", 37}});
   check_has(world.ask("rows/delete", {{"collection", "docs"}, {"ids", {"r0", "r1", "none"}}}),
-            {{"seq", 3}, {"epoch", 1}, {"durability", "disk"}, {"deleted", 2}});
+            {{"seq", 3}, {"epoch", world.epoch()}, {"durability", "disk"}, {"deleted", 2}});
   json really = by_filter;
   really["dry_run"] = false;
   check_has(world.ask("rows/delete", really), {{"deleted", 35}});
@@ -262,7 +262,7 @@ TEST_CASE("API 7: stats, health and flush") {
   world.create_docs();
   world.ask_text("rows/put", kPutExample);
   const json stats = world.ask("stats");
-  check_has(stats, {{"state", "ready"}, {"seq", 2}, {"durable_seq", 2}, {"purged_seq", 0}, {"epoch", 1}});
+  check_has(stats, {{"state", "ready"}, {"seq", 2}, {"durable_seq", 2}, {"purged_seq", 0}});
   CHECK(stats.at("recovery") == json::parse(R"({"replayed_requests": 0, "dropped_bytes": 0, "removed_orphans": 0, "damaged_graphs": 0})"));
   CHECK(stats.at("memory").at("used").get<uint64_t>() > 0);
   CHECK(stats.at("memory").at("budget") == world.options.memory_budget);
@@ -276,9 +276,10 @@ TEST_CASE("API 7: the stats tell what the last open found") {
   World world;
   world.create_docs();
   world.ask_text("rows/put", kPutExample);
+  const uint64_t epoch = world.epoch();
   world.kill_and_open();
   const json stats = world.ask("stats");
-  CHECK(stats.at("epoch") == 2);
+  CHECK(world.epoch() > epoch);
   CHECK(stats.at("recovery").at("replayed_requests") == 2);
 }
 

@@ -23,6 +23,12 @@ struct Call {
 
 using CallResult = Result<std::string>;  // the JSON of the answer
 
+// A page of `list` ends after the row that brings it to this size. All others are an error if they
+// pass kMaxAnswer. The size is the one of the JSON text.
+inline constexpr size_t kFullPage = size_t{16} << 20;
+inline constexpr size_t kMaxAnswer = size_t{64} << 20;
+Status answer_too_large(const char* fewer);  // `fewer` says how to get fewer rows
+
 CallResult create_collection(Call& call);
 CallResult list_collections(Call& call);
 CallResult show_collection(Call& call);
@@ -46,6 +52,8 @@ CallResult purge(Call& call);
 CallResult check(Call& call);
 CallResult backup(Call& call);
 
+// The work of `purge`, for a database that the caller describes with two functions.
+CallResult purge_with(const std::function<Result<uint64_t>()>& start, const std::function<Stats()>& stats, bool wait, Stopper& stopper);
 // Ok means that every deleted row up to `target` is gone from the disk. A stop is an error.
 Status wait_until_purged(const std::function<Stats()>& stats, uint64_t target, Stopper& stopper);
 

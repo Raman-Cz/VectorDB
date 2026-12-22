@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -90,8 +91,12 @@ struct Include {
   bool metadata = false;
 };
 
+// Takes the rows of a long answer one by one, so that nobody must hold all of them. False means that
+// the caller has enough. Then the engine reads no further row.
+using TakeRow = std::function<bool(Row)>;
+
 struct GetResult {
-  std::vector<Row> rows;  // in the order of the request
+  std::vector<Row> rows;  // in the order of the request; empty if a TakeRow got them
   std::vector<std::string> missing;
   uint64_t seq = 0;
 };
@@ -104,7 +109,7 @@ struct ListRequest {
   Include include;
 };
 struct ListResult {
-  std::vector<Row> rows;  // in id order (bytes)
+  std::vector<Row> rows;  // in id order (bytes); empty if a TakeRow got them
   std::optional<std::string> next;
   uint64_t total = 0;     // all rows that match, over all pages
   uint64_t seq = 0;
@@ -128,9 +133,10 @@ struct SearchHit {
   std::optional<float> vector_score;
   std::optional<float> text_score;
 };
+using TakeHit = std::function<bool(SearchHit)>;  // like TakeRow
 enum class Method { kScan, kGraph, kMixed };
 struct SearchResponse {
-  std::vector<SearchHit> hits;
+  std::vector<SearchHit> hits;  // empty if a TakeHit got them
   uint64_t expected = 0;
   bool exact = true;
   Method method = Method::kScan;

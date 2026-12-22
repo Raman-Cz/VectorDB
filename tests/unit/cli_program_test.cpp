@@ -10,6 +10,11 @@ namespace {
 
 constexpr const char* kDocs = R"({"name": "docs", "vectors": {"v1": {"dim": 2, "metric": "dot"}}, "text": ["body"]})";
 
+// The same as `collections/show` answers it.
+constexpr const char* kShown = R"({"name": "docs", "vectors": {"v1": {"dim": 2, "metric": "dot"}}, "default_vector": "v1", "text": ["body"], "fields": {}})";
+
+auto count_lines(const std::string& text) { return std::ranges::count(text, '\n'); }
+
 // A database with the collection "docs" and some rows, made by the engine itself.
 void make_database(const std::string& folder, int rows) {
   const auto database = must(Database::open(real_env(), folder));
@@ -21,6 +26,14 @@ void make_database(const std::string& folder, int rows) {
   }
   REQUIRE(service.call("rows/put", json{{"collection", "docs"}, {"rows", list}}.dump()).ok());
   REQUIRE_OK(database->close());
+}
+
+// Another author builds check and salvage. Until then, the program must report an error.
+bool waits_for_engine(const Finished& result, const std::string& command) {
+  if (result.err.find("is not in this version yet") == std::string::npos) return false;
+  CHECK(result.code == 1);
+  MESSAGE("WAITS FOR THE ENGINE: ", command);
+  return true;
 }
 
 bool exists(const std::string& path) {
@@ -78,18 +91,34 @@ TEST_CASE("wrong settings of serve") {
   CHECK_FALSE(exists(temp.path() + "/db"));
 }
 
-TEST_CASE("import after export gives the same rows") {
+TEST_CASE("import after export gives the same collection and the same rows") {
   const TempFolder temp;
   make_database(temp.path() + "/one", 500);
-  make_database(temp.path() + "/two", 0);
+  REQUIRE_OK(must(Database::open(real_env(), temp.path() + "/empty"))->close());
   const Finished exported = run({"export", temp.path() + "/one", "docs"});
   REQUIRE_MESSAGE(exported.code == 0, exported.err);
   CHECK(exported.err == "500 rows\n");
-  CHECK(std::ranges::count(exported.out, '\n') == 500);
-  const Finished imported = run({"import", temp.path() + "/two", "docs"}, exported.out);
-  CHECK_MESSAGE(imported.code == 0, imported.err);
-  CHECK(imported.out.empty());
-  CHECK(run({"export", temp.path() + "/two", "docs"}).out == exported.out);
+  CHECK(count_lines(exported.out) == 501);
+  CHECK(json::parse(exported.out.substr(0, exported.out.find('\n'))).at("schema") == json::parse(kShown));
+  // The second time, the collection exists with the same schema, and each row replaces itself.
+  for (int i = 0; i < 2; ++i) {
+    const Finished imported = run({"import", temp.path() + "/empty", "docs"}, exported.out);
+    CHECK_MESSAGE(imported.code == 0, imported.err);
+    CHECK(imported.err == "500 rows are stored\n");
+    CHECK(imported.out.empty());
+    CHECK(run({"export", temp.path() + "/empty", "docs"}).out == exported.out);
+  }
+}
+
+TEST_CASE("an import refuses a collection with another schema") {
+  const TempFolder temp;
+  make_database(temp.path() + "/db", 0);
+  const Finished other = run({"import", temp.path() + "/db", "docs"}, "\n{\"collection\": \"docs\", \"schema\": {\"name\": \"docs\"}}\n{\"id\": \"a\"}\n");
+  CHECK(other.code == 1);
+  CHECK_MESSAGE(other.err.find("line 2: ") != std::string::npos, other.err);
+  CHECK_MESSAGE(other.err.find("another schema") != std::string::npos, other.err);
+  CHECK_MESSAGE(other.err.find("0 rows are stored") != std::string::npos, other.err);
+  CHECK(count_lines(run({"export", temp.path() + "/db", "docs"}).out) == 1);
 }
 
 TEST_CASE("an import names the wrong line and says what is stored") {
@@ -100,11 +129,20 @@ TEST_CASE("an import names the wrong line and says what is stored") {
   const Finished wrong = run({"import", temp.path() + "/db", "docs"}, lines + "\n{\"id\": \"x\", \"vectr\": [1, 2]}\n");
   CHECK(wrong.code == 1);
   CHECK_MESSAGE(wrong.err.find("line 1502: ") != std::string::npos, wrong.err);
-  CHECK_MESSAGE(wrong.err.find("1000 lines before are stored") != std::string::npos, wrong.err);
-  CHECK(std::ranges::count(run({"export", temp.path() + "/db", "docs"}).out, '\n') == 1'000);
+  CHECK_MESSAGE(wrong.err.find("1000 rows are stored") != std::string::npos, wrong.err);
+  CHECK(count_lines(run({"export", temp.path() + "/db", "docs"}).out) == 1'001);
   CHECK(run({"import", temp.path() + "/db", "docs"}, lines + "{\"id\": \"last\"}").code == 0);  // no line end
-  CHECK(std::ranges::count(run({"export", temp.path() + "/db", "docs"}).out, '\n') == 1'501);
-  CHECK(run({"import", temp.path() + "/db", "nope"}, "").code == 1);
+  CHECK(count_lines(run({"export", temp.path() + "/db", "docs"}).out) == 1'502);
+}
+
+TEST_CASE("without a schema line, the collection must exist") {
+  const TempFolder temp;
+  make_database(temp.path() + "/db", 0);
+  for (const char* input : {"", "{\"id\": \"a\"}\n"}) {
+    const Finished result = run({"import", temp.path() + "/db", "nope"}, input);
+    CHECK(result.code == 1);
+    CHECK_MESSAGE(result.err.find("there is no collection") != std::string::npos, result.err);
+  }
   CHECK(run({"export", temp.path() + "/db", "nope"}).code == 1);
 }
 
@@ -116,18 +154,21 @@ TEST_CASE("an export that cannot write its output is an error") {
   CHECK_MESSAGE(program.err().find("cannot write the output") != std::string::npos, program.err());
 }
 
-TEST_CASE("check and salvage say what they found") {
+TEST_CASE("check says that there is no fault") {
   const TempFolder temp;
   make_database(temp.path() + "/db", 10);
   const Finished checked = run({"check", temp.path() + "/db"});
-  if (checked.err.find("is not in this version yet") != std::string::npos) {
-    MESSAGE("WAITS FOR THE ENGINE: check, salvage");
-    CHECK(checked.code == 1);
-    return;
-  }
-  CHECK(checked.code == 0);
+  if (waits_for_engine(checked, "check")) return;
+  CHECK_MESSAGE(checked.code == 0, checked.err);
   CHECK(checked.out == "no fault found\n");
+}
+
+TEST_CASE("salvage of a healthy database gives the same rows") {
+  const TempFolder temp;
+  make_database(temp.path() + "/db", 10);
   const Finished saved = run({"salvage", temp.path() + "/db", temp.path() + "/new"});
+  if (waits_for_engine(saved, "salvage")) return;
   CHECK_MESSAGE(saved.code == 0, saved.err);
+  CHECK(saved.out == "10 rows are in " + temp.path() + "/new\n");
   CHECK(run({"export", temp.path() + "/new", "docs"}).out == run({"export", temp.path() + "/db", "docs"}).out);
 }

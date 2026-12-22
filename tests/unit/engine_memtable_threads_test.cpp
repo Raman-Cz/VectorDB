@@ -22,18 +22,17 @@ TestRow row_at(uint64_t seq) {
   if (seq % 7 == 0) row.vectors[3] = std::vector<float>(100, static_cast<float>(seq));
   return row;
 }
-// The request that wrote the version of id `i` that is visible at `seq`; 0 if there is none.
-uint64_t writer_of(uint32_t i, uint64_t seq) {
-  static const std::vector<std::array<uint64_t, kIds>> table = [] {
-    std::vector<std::array<uint64_t, kIds>> all(kRequests + 1);
-    for (uint64_t s = 1; s <= kRequests; ++s) {
-      all[s] = all[s - 1];
-      all[s][s * s % kIds] = s;
-    }
-    return all;
-  }();
-  return table[seq][i];
-}
+// By seq and id: the request that wrote the visible version, or 0. It is made before any thread
+// starts. The race detector on macOS does not know how C++ protects a table inside a function.
+const std::vector<std::array<uint64_t, kIds>> kWriters = [] {
+  std::vector<std::array<uint64_t, kIds>> all(kRequests + 1);
+  for (uint64_t s = 1; s <= kRequests; ++s) {
+    all[s] = all[s - 1];
+    all[s][s * s % kIds] = s;
+  }
+  return all;
+}();
+uint64_t writer_of(uint32_t i, uint64_t seq) { return kWriters[seq][i]; }
 
 // Everything that a reader can ask, at one old seq.
 bool answers_fit(const Memtable& table, uint64_t seq) {

@@ -8,6 +8,7 @@
 #include "service/calls.h"
 #include "service/json_writer.h"
 #include "service/rows_json.h"
+#include "service/schema_json.h"
 
 namespace vw::service {
 
@@ -43,7 +44,10 @@ constexpr uint32_t kMaxSamples = 10'000;
 constexpr uint32_t kEnoughSamples = 100;
 constexpr uint32_t kPage = 10'000;
 
-struct Results {
+struct Report {
+  std::string field;  // the vector field
+  uint32_t k = 10;
+  bool from_rows = true;        // else the user gave the queries
   std::vector<double> recalls;  // one for each query
   uint64_t graph_searches = 0;  // the others compared every row, so they are right by definition
 };
@@ -52,7 +56,7 @@ Status stopped() { return {Code::kResourceExhausted, "the program stops, so the 
 
 // About `wanted` ids, spread evenly over all ids in their order. It walks through all ids, because
 // the engine has no way to jump to row number n.
-Result<std::vector<std::string>> sample_ids(Call& call, uint32_t wanted) {
+Result<std::vector<std::string>> sample_ids(const Call& call, uint32_t wanted) {
   std::vector<std::string> ids;
   ListRequest request;
   request.limit = kPage;
@@ -74,7 +78,7 @@ Result<std::vector<std::string>> sample_ids(Call& call, uint32_t wanted) {
 }
 
 // Nothing if the row or its vector is gone.
-Result<std::optional<Floats>> stored_vector(Call& call, const std::string& id, const std::string& field) {
+Result<std::optional<Floats>> stored_vector(const Call& call, const std::string& id, const std::string& field) {
   VW_ASSIGN(GetResult found, call.database.get(call.collection, {id}, {true, false, false}));
   if (found.rows.empty()) return std::optional<Floats>();
   const auto vector = found.rows.front().vectors.find(field);
@@ -84,68 +88,77 @@ Result<std::optional<Floats>> stored_vector(Call& call, const std::string& id, c
 
 // Writes between the two searches can only lower the result: a new row can be a true hit that the
 // first search could not know.
-Status compare(Call& call, Floats query, uint32_t k, Results& results) {
+Status compare(const Call& call, Floats query, Report& report) {
   if (call.stopper.stopped()) return stopped();
   SearchRequest request;
   request.vector = std::move(query);
-  request.k = k;
+  request.vector_field = report.field;
+  request.k = report.k;
   VW_ASSIGN(const SearchResponse found, call.database.search(call.collection, request));
   request.exact = true;
   VW_ASSIGN(const SearchResponse truth, call.database.search(call.collection, request));
   if (truth.hits.empty()) return {};  // no row has this vector, so there is nothing to measure
-  results.recalls.push_back(recall_of(found, truth));
-  if (found.method != Method::kScan) ++results.graph_searches;
+  report.recalls.push_back(recall_of(found, truth));
+  if (found.method != Method::kScan) ++report.graph_searches;
   return {};
 }
 
-std::string report(const Results& results, uint32_t k, bool from_rows) {
+std::string to_json(const Report& report) {
   JsonWriter out;
   out.begin_object();
-  if (results.recalls.empty()) {
+  if (report.recalls.empty()) {
     for (const char* name : {"recall", "range", "lowest_5_percent"}) {
       out.key(name);
       out.null();
     }
   } else {
     double sum = 0;
-    for (const double recall : results.recalls) sum += recall;
-    const double mean = sum / static_cast<double>(results.recalls.size());
-    const Range range = wilson_95(mean, results.recalls.size());
+    for (const double recall : report.recalls) sum += recall;
+    const double mean = sum / static_cast<double>(report.recalls.size());
+    const Range range = wilson_95(mean, report.recalls.size());
     out.member("recall", mean);
     out.key("range");
     out.begin_list();
     out.value(range.low);
     out.value(range.high);
     out.end_list();
-    out.member("lowest_5_percent", lowest_5_percent(results.recalls));
+    out.member("lowest_5_percent", lowest_5_percent(report.recalls));
   }
-  out.member("sample_size", uint64_t{results.recalls.size()});
-  out.member("enough_data", results.recalls.size() >= kEnoughSamples);
-  out.member("graph_searches", results.graph_searches);
-  out.member("queries_from", from_rows ? "stored_rows" : "request");
-  out.member("k", uint64_t{k});
+  out.member("sample_size", uint64_t{report.recalls.size()});
+  out.member("enough_data", report.recalls.size() >= kEnoughSamples);
+  out.member("graph_searches", report.graph_searches);
+  out.member("queries_from", report.from_rows ? "stored_rows" : "request");
+  out.member("field", report.field);
+  out.member("k", uint64_t{report.k});
   out.end_object();
   return out.take();
 }
 
-Status compare_queries(Call& call, JsonList queries, uint32_t k, Results& results) {
+Status compare_queries(const Call& call, JsonList queries, Report& report) {
   for (size_t i = 0; i < queries.size(); ++i) {
     auto* query = std::get_if<Floats>(&queries[i].data);
     if (query == nullptr) return invalid("each query must be a list of numbers");
-    VW_TRY(compare(call, std::move(*query), k, results).with_context("query " + std::to_string(i)));
+    VW_TRY(compare(call, std::move(*query), report).with_context("query " + std::to_string(i)));
   }
   return {};
 }
 
-Status compare_samples(Call& call, uint32_t samples, uint32_t k, Results& results) {
-  RowReader collection(call.database, call.collection);
-  VW_ASSIGN(const std::string field, collection.default_vector());
+Status compare_samples(const Call& call, uint32_t samples, Report& report) {
   VW_ASSIGN(const std::vector<std::string> ids, sample_ids(call, samples));
   for (const std::string& id : ids) {
-    VW_ASSIGN(std::optional<Floats> query, stored_vector(call, id, field));
-    if (query) VW_TRY(compare(call, std::move(*query), k, results));
+    VW_ASSIGN(std::optional<Floats> query, stored_vector(call, id, report.field));
+    if (query) VW_TRY(compare(call, std::move(*query), report));
   }
   return {};
+}
+
+// The named field, or the default field of the collection.
+Result<std::string> vector_field(const Call& call, const std::optional<std::string>& name) {
+  if (!name) return RowReader(call.database, call.collection).default_vector();
+  VW_ASSIGN(const CollectionSpec spec, spec_of(call.database, call.collection));
+  // Without this check, a typing mistake would look like a field that no row has.
+  if (std::ranges::find(spec.vectors, *name, &VectorFieldSpec::name) != spec.vectors.end()) return *name;
+  return Status(Code::kNotFound, "there is no vector field " + in_quotes(*name));
 }
 
 }  // namespace
@@ -153,20 +166,22 @@ Status compare_samples(Call& call, uint32_t samples, uint32_t k, Results& result
 CallResult quality(Call& call) {
   std::optional<uint32_t> samples;
   std::optional<JsonList> queries;
-  uint32_t k = 10;
+  std::optional<std::string> field;
+  Report report;
   VW_TRY(call.fields.read("samples", samples));
   VW_TRY(call.fields.read("queries", queries));
-  VW_TRY(call.fields.read("k", k));
+  VW_TRY(call.fields.read("field", field));
+  VW_TRY(call.fields.read("k", report.k));
   VW_TRY(call.fields.finish());
   if (samples && queries) return invalid("a quality report needs either 'samples' or 'queries'");
   const size_t wanted = queries ? queries->size() : samples.value_or(kEnoughSamples);
   if (wanted == 0) return invalid("a quality report needs at least one sample");
   if (wanted > kMaxSamples) return Status(Code::kTooLarge, "a quality report has at most 10,000 samples");
-  Results results;
-  const bool from_rows = !queries;
-  VW_TRY(from_rows ? compare_samples(call, static_cast<uint32_t>(wanted), k, results)
-                   : compare_queries(call, std::move(*queries), k, results));
-  return report(results, k, from_rows);
+  VW_ASSIGN(report.field, vector_field(call, field));
+  report.from_rows = !queries;
+  VW_TRY(report.from_rows ? compare_samples(call, static_cast<uint32_t>(wanted), report)
+                          : compare_queries(call, std::move(*queries), report));
+  return to_json(report);
 }
 
 }  // namespace vw::service

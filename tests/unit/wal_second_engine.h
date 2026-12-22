@@ -14,7 +14,7 @@ namespace vw::second {
 
 struct Counters {
   uint64_t opens = 0, reads = 0, crashes_in_open = 0, torn_ends = 0, went_on_with_old_log = 0, rotations = 0, flushes = 0,
-           kills = 0, power_cuts = 0, reads_with_several_logs = 0, reads_after_a_kill = 0;
+           kills = 0, power_cuts = 0, reads_with_several_logs = 0, reads_after_a_kill = 0, changed_while_reading = 0;
 };
 
 struct Manifest {
@@ -77,7 +77,12 @@ class Engine {
     if (chance(30)) {
       fs.process_kill();
       ++c.kills;
-      if (failed) must_have = confirmed;
+      if (failed) {
+        must_have = confirmed;
+        // Opens that stop before they change anything. After a failed sync, the disk can go back to
+        // the old bytes during one of these reads.
+        for (int i = 0; i < 4 && error.empty(); ++i) check_read();
+      }
     } else {
       fs.power_cut();
       ++c.power_cuts;
@@ -117,28 +122,45 @@ class Engine {
   std::optional<CodeAnswer> check_read() {
     const auto m = load();
     if (!m || m->oldest == 0) return std::nullopt;
-    const Logs logs = logs_of(fs, "db");
+    const Logs before = logs_of(fs, "db");
     CodeAnswer code = read_with_code(fs, "db", id, m->oldest, m->first, m->durable);
-    const Answer expected = read_logs(logs, id, m->oldest, m->first, m->durable);
+    const Logs after = logs_of(fs, "db");
+    const Answer expected = read_logs(before, id, m->oldest, m->first, m->durable);
     ++c.reads;
-    if (logs.size() > 1) ++c.reads_with_several_logs;
+    if (before.size() > 1) ++c.reads_with_several_logs;
     if (expected.bad_file != 0) ++c.torn_ends;
     if (must_have > confirmed) ++c.reads_after_a_kill;
     if (!code.status.ok()) return fail("refused after a pure crash: " + code.status.to_string() + " / second reader: " + expected.why);
-    if (!expected.ok) return fail("the second reader refuses, the code does not: " + expected.why);
-    if (code.groups != expected.groups || code.report.next_group != expected.next) return fail("other groups than the second reader");
-    if (code.report.groups != code.groups.size()) return fail("wrong count in the report");
-    const std::string bad_file = expected.bad_file == 0 ? "" : wal::log_name(expected.bad_file);
-    if (code.report.dropped_file != bad_file || code.report.dropped_at != expected.bad_at) return fail("wrong place of the torn end");
-    if (expected.next - 1 < confirmed) return fail("confirmed group " + std::to_string(confirmed) + " is lost");
-    if (expected.next - 1 < must_have) return fail("a killed process lost group " + std::to_string(must_have));
-    uint64_t next = m->first;
-    for (const Group& g : code.groups) {
-      const auto sent = truth.find(g.h.group);
-      if (g.h.group != next++) return fail("a gap or a repeated group");
-      if (sent == truth.end() || !(sent->second == g)) return fail("a group that nobody sent: " + std::to_string(g.h.group));
+    if (const std::string wrong = against_truth(code, m->first); !wrong.empty()) return fail(wrong);
+    if (before == after) {
+      if (const std::string wrong = difference(code, expected); !wrong.empty()) return fail(wrong);
+      return code;
+    }
+    // After a failed sync, the disk can show the old bytes a few reads later. Then src/wal and the
+    // copy for the second reader do not show the same disk. So both readers get a copy of each state.
+    ++c.changed_while_reading;
+    for (const Logs& state : {before, after}) {
+      const CodeAnswer still = read_with_code(state, id, m->oldest, m->first, m->durable);
+      if (!still.status.ok()) return fail("refused after a pure crash: " + still.status.to_string());
+      std::string wrong = against_truth(still, m->first);
+      if (wrong.empty()) wrong = difference(still, read_logs(state, id, m->oldest, m->first, m->durable));
+      if (!wrong.empty()) return fail(wrong + " (copy of a disk that changed)");
     }
     return code;
+  }
+
+  // "" or what is missing or too much.
+  std::string against_truth(const CodeAnswer& code, uint64_t first) const {
+    const uint64_t last = code.report.next_group - 1;
+    if (last < confirmed) return "confirmed group " + std::to_string(confirmed) + " is lost";
+    if (last < must_have) return "a killed process lost group " + std::to_string(must_have);
+    uint64_t next = first;
+    for (const Group& g : code.groups) {
+      const auto sent = truth.find(g.h.group);
+      if (g.h.group != next++) return "a gap or a repeated group";
+      if (sent == truth.end() || !(sent->second == g)) return "a group that nobody sent: " + std::to_string(g.h.group);
+    }
+    return next == code.report.next_group ? "" : "the next group does not follow the last one";
   }
 
   // --- Opening, section 7 ---

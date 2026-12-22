@@ -4,7 +4,7 @@
 // Design: docs/API.md section 2.
 #pragma once
 
-#include "engine/types.h"
+#include "engine/database.h"
 #include "service/fields.h"
 #include "service/json_writer.h"
 
@@ -13,5 +13,11 @@ namespace vw::service {
 Result<CollectionSpec> read_spec(Fields& fields);
 Result<SchemaChange> read_change(Fields& fields);
 void write_spec(JsonWriter& out, const CollectionSpec& spec);
+
+// kNotFound if there is no such collection.
+Result<CollectionSpec> spec_of(const Database& database, const std::string& collection);
+// True if both have the same fields with the same properties, in any order. The order says when a
+// field was added, and it changes no answer. The names of the collections do not count.
+bool same_schema(CollectionSpec a, CollectionSpec b);
 
 }  // namespace vw::service

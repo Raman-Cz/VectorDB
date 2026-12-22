@@ -137,7 +137,7 @@ std::function<bool()> time_limit(Clock& clock, uint32_t limit_ms) {
 }  // namespace
 
 Result<SearchResponse> search_rows(const Snapshot& snapshot, const std::string& collection,
-                                   const SearchRequest& request, Clock& clock) {
+                                   const SearchRequest& request, Clock& clock, const TakeHit& take) {
   VW_ASSIGN(const CollectionView* found_view, snapshot.collection(collection));
   const CollectionView& view = *found_view;
   VW_ASSIGN(const SearchPlan plan, plan_search(*view.schema, request));
@@ -176,7 +176,12 @@ Result<SearchResponse> search_rows(const Snapshot& snapshot, const std::string& 
   for (const Found& row : found) best.add(row);
   for (const Found& row : best.take()) {
     VW_ASSIGN(Row content, read_row(view, row.place, request.include));
-    response.hits.push_back({std::move(content), row.score, row.vector_score, row.text_score});
+    SearchHit hit{std::move(content), row.score, row.vector_score, row.text_score};
+    if (!take) {
+      response.hits.push_back(std::move(hit));
+    } else if (!take(std::move(hit))) {
+      break;
+    }
   }
   return response;
 }

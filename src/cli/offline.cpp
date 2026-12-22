@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 #include "base/plant.h"
 #include "cli/commands.h"
@@ -47,24 +48,18 @@ Status salvage(const Arguments& arguments) {
 }
 
 Status export_rows(const Arguments& arguments) {
-  // Rows can be small or have 4 MiB of text, so the size of the last page decides about the next.
-  constexpr uint32_t kFirstPage = 10;
-  constexpr uint32_t kLargestPage = 10'000;
-  constexpr size_t kSmallPageBytes = size_t{4} << 20;
-  constexpr size_t kLargePageBytes = size_t{32} << 20;
   VW_ASSIGN(const std::shared_ptr<Database> database, open_existing(arguments.values[0]));
   const service::Service service(database);
-  std::string after;
-  uint32_t limit = kFirstPage;
+  const std::string& collection = arguments.values[1];
+  VW_ASSIGN(const std::string schema, service.schema_line(collection));
+  VW_TRY(write_out(schema));
   uint64_t rows = 0;
-  while (true) {
-    VW_ASSIGN(const service::Service::Page page, service.list_lines(arguments.values[1], after, limit));
+  std::optional<std::string> after = "";
+  while (after) {
+    VW_ASSIGN(service::Service::Page page, service.list_lines(collection, *after));
     VW_TRY(write_out(page.lines));
     rows += page.rows;
-    if (!page.next) break;
-    after = *page.next;
-    if (page.lines.size() < kSmallPageBytes) limit = std::min(limit * 2, kLargestPage);
-    if (page.lines.size() > kLargePageBytes) limit = std::max(limit / 2, 1U);
+    after = std::move(page.next);
   }
   VW_TRY(database->close());
   std::fprintf(stderr, "%llu rows\n", static_cast<unsigned long long>(rows));
@@ -89,7 +84,7 @@ Status put_batch(service::Service& service, const std::string& collection, Batch
   if (!status.ok()) {
     const std::string place = wrong ? "line " + std::to_string(batch.numbers[*wrong])
                                     : "lines " + std::to_string(batch.numbers.front()) + " to " + std::to_string(batch.numbers.back());
-    return {status.code(), place + ": " + status.message() + ". " + std::to_string(stored) + " lines before are stored"};
+    return status.with_context(place);
   }
   stored += batch.lines.size();
   batch = {};
@@ -98,28 +93,41 @@ Status put_batch(service::Service& service, const std::string& collection, Batch
 
 bool is_blank(std::string_view line) { return line.find_first_not_of(" \t\r") == std::string_view::npos; }
 
-}  // namespace
-
-Status import_rows(const Arguments& arguments) {
-  VW_ASSIGN(const std::shared_ptr<Database> database, open_existing(arguments.values[0]));
-  service::Service service(database);
-  const std::string& collection = arguments.values[1];
-  if (!database->stats().collections.contains(collection)) return {Code::kNotFound, "there is no collection '" + collection + "'"};
+// `stored` is right after an error too.
+Status import_lines(service::Service& service, const std::string& collection, uint64_t& stored) {
   LineReader input(stdin);
   Batch batch;
-  uint64_t stored = 0;
+  bool is_first = true;
   while (true) {
     VW_ASSIGN(std::optional<std::string> line, input.next());
     if (!line) break;
     if (is_blank(*line)) continue;
+    if (std::exchange(is_first, false)) {
+      const Result<bool> was_schema = service.use_schema_line(collection, *line);
+      if (!was_schema.ok()) return was_schema.status().with_context("line " + std::to_string(input.number()));
+      if (was_schema.value()) continue;
+    }
     batch.bytes += line->size();
     batch.numbers.push_back(input.number());
     batch.lines.push_back(std::move(*line));
     if (batch.lines.size() == Batch::kRows || batch.bytes >= Batch::kBytes) VW_TRY(put_batch(service, collection, batch, stored));
   }
   VW_TRY(put_batch(service, collection, batch, stored));
+  // An empty input into a collection that is not there is more likely a mistake than a success.
+  return service.schema_line(collection).status();
+}
+
+}  // namespace
+
+Status import_rows(const Arguments& arguments) {
+  VW_ASSIGN(const std::shared_ptr<Database> database, open_existing(arguments.values[0]));
+  service::Service service(database);
+  uint64_t stored = 0;
+  const Status status = import_lines(service, arguments.values[1], stored);
+  const std::string count = std::to_string(stored) + " rows are stored";
+  if (!status.ok()) return {status.code(), status.message() + ". " + count + ". You can start the same import again: it replaces them"};
   VW_TRY(database->close());
-  std::fprintf(stderr, "%llu rows\n", static_cast<unsigned long long>(stored));
+  std::fprintf(stderr, "%s\n", count.c_str());
   return {};
 }
 
