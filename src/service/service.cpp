@@ -3,9 +3,12 @@
 #include <algorithm>
 #include <chrono>
 
+#include "base/plant.h"
+#include "engine/request.h"
 #include "service/calls.h"
 #include "service/json_writer.h"
 #include "service/rows_json.h"
+#include "service/schema_json.h"
 
 namespace vw::service {
 namespace {
@@ -92,6 +95,17 @@ bool Stopper::wait_ms(uint32_t ms) {
   return changed_.wait_for(lock, std::chrono::milliseconds(ms), [&] { return stopped_; });
 }
 
+bool Stopper::take_place() {
+  std::lock_guard lock(mutex_);
+  if (free_places_ == 0 && !VW_PLANT("service.every_purge_may_wait")) return false;
+  --free_places_;
+  return true;
+}
+void Stopper::give_place_back() {
+  std::lock_guard lock(mutex_);
+  ++free_places_;
+}
+
 std::vector<std::string> Service::call_names() {
   std::vector<std::string> names;
   for (const Entry& entry : kCalls) names.emplace_back(entry.name);
@@ -131,24 +145,57 @@ Status Service::put_lines(const std::string& collection, const std::vector<std::
   return put_all(*database_, collection, std::move(rows), Durability::kDisk, wrong_line).status();
 }
 
-Result<Service::Page> Service::list_lines(const std::string& collection, const std::string& after, uint32_t limit) const {
+Result<Service::Page> Service::list_lines(const std::string& collection, const std::string& after) const {
   ListRequest request;
   request.after = after;
-  request.limit = limit;
+  request.limit = kMaxRowsPerRequest;
   request.include = {true, true, true};
-  VW_ASSIGN(ListResult result, database_->list(collection, request));
   Page page;
-  page.rows = result.rows.size();
-  page.next = std::move(result.next);
-  for (const Row& row : result.rows) {
+  const TakeRow take = [&](const Row& row) {
     JsonWriter out;
-    out.begin_object();
     write_row(out, row, request.include);
-    out.end_object();
     page.lines += out.take();
     page.lines += '\n';
-  }
+    ++page.rows;
+    return page.lines.size() < kFullPage;
+  };
+  VW_ASSIGN(ListResult result, database_->list(collection, request, take));
+  page.next = std::move(result.next);
   return page;
+}
+
+Result<std::string> Service::schema_line(const std::string& collection) const {
+  VW_ASSIGN(const CollectionSpec spec, spec_of(*database_, collection));
+  JsonWriter out;
+  out.begin_object();
+  out.member("collection", collection);
+  out.key("schema");
+  write_spec(out, spec);
+  out.end_object();
+  return out.take() + "\n";
+}
+
+Result<bool> Service::use_schema_line(const std::string& collection, std::string_view line) {
+  std::optional<uint64_t> unused;
+  VW_ASSIGN(Json json, parse_json(line, unused));
+  VW_ASSIGN(Fields fields, Fields::of(std::move(json), "the first line"));
+  std::optional<Json> schema = fields.take("schema");
+  if (!schema) return false;
+  std::string name_in_line;
+  VW_TRY(fields.require("collection", name_in_line));
+  VW_TRY(fields.finish());
+  VW_ASSIGN(Fields of_schema, Fields::of(std::move(*schema), "the schema"));
+  VW_ASSIGN(CollectionSpec wanted, read_spec(of_schema));
+  VW_TRY(of_schema.finish());
+  wanted.name = collection;
+  const Result<CollectionSpec> existing = spec_of(*database_, collection);
+  if (existing.status().code() == Code::kNotFound) {
+    VW_TRY(database_->create_collection(wanted).status());
+    return true;
+  }
+  VW_TRY(existing.status());
+  if (same_schema(existing.value(), wanted) || VW_PLANT("service.other_schema_accepted")) return true;
+  return Status(Code::kAlreadyExists, "the collection " + in_quotes(collection) + " exists and has another schema than the first line");
 }
 
 }  // namespace vw::service

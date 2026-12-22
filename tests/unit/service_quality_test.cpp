@@ -1,6 +1,8 @@
 // The quality report, the time limit of a search, and the end of long calls.
+#include <atomic>
 #include <chrono>
 #include <future>
+#include <thread>
 
 #include "service/calls.h"
 #include "service/quality.h"
@@ -96,6 +98,21 @@ TEST_CASE("a quality report with fewer rows than samples, and with none") {
   CHECK(empty.at("enough_data") == false);
 }
 
+TEST_CASE("a quality report on another vector field") {
+  World world;
+  create_circle(world, 20);
+  world.ask_text("collections/fields", R"({"collection": "c", "add_vector": {"name": "v2", "dim": 3, "metric": "dot"}})");
+  world.ask_text("rows/set", R"({"collection": "c", "rows": [{"id": "1", "vectors": {"v2": [1, 2, 3]}}, {"id": "2", "vectors": {"v2": [3, 2, 1]}}]})");
+  CHECK(world.ask_text("quality", R"({"collection": "c"})").at("field") == "v");
+  const json report = world.ask_text("quality", R"({"collection": "c", "field": "v2"})");
+  CHECK(report.at("field") == "v2");
+  CHECK(report.at("sample_size") == 2);  // two rows have this field
+  CHECK(world.ask_text("quality", R"({"collection": "c", "field": "v2", "queries": [[1, 0, 0]]})").at("sample_size") == 1);
+  // A typing mistake must not look like a field that no row has.
+  CHECK(world.code_text("quality", R"({"collection": "c", "field": "v3"})") == "not_found");
+  CHECK(world.code_text("quality", R"({"collection": "c", "field": ""})") == "not_found");
+}
+
 TEST_CASE("what a quality report refuses") {
   World world;
   create_circle(world, 3);
@@ -173,6 +190,38 @@ TEST_CASE("the wait for a purge ends when it is done, when it cannot finish, and
   CHECK(waiting.wait_for(std::chrono::milliseconds(60)) == std::future_status::timeout);
   stopper.stop();
   CHECK(waiting.get().code() == Code::kOutcomeUnknown);
+}
+
+TEST_CASE("at most four purges wait at once, and the next one does not start") {
+  service::Stopper stopper;
+  std::atomic<uint64_t> purged = 0;
+  std::atomic<int> started = 0;
+  const auto start = [&]() -> Result<uint64_t> { return ++started, uint64_t{7}; };
+  const auto stats = [&] {
+    Stats now;
+    now.purged_seq = purged;
+    return now;
+  };
+  std::vector<std::future<service::CallResult>> waiting;
+  for (int i = 0; i < 4; ++i) waiting.push_back(std::async(std::launch::async, [&] { return service::purge_with(start, stats, true, stopper); }));
+  while (started < 4) std::this_thread::yield();
+
+  std::future<service::CallResult> fifth = std::async(std::launch::async, [&] { return service::purge_with(start, stats, true, stopper); });
+  const bool answered = fifth.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+  CHECK(answered);
+  if (answered) {
+    const Status refused = fifth.get().status();
+    CHECK(refused.code() == Code::kResourceExhausted);
+    CHECK(refused.message().find("ask GET /v1/stats") != std::string::npos);
+    CHECK(started == 4);
+  }
+  CHECK(service::purge_with(start, stats, false, stopper).value() == R"({"target_seq":7})");  // it does not wait
+
+  purged = 7;
+  for (auto& one : waiting) CHECK(one.get().ok());
+  CHECK(service::purge_with(start, stats, true, stopper).ok());  // the places are free again
+  const auto broken = []() -> Result<uint64_t> { return invalid("no"); };
+  for (int i = 0; i < 9; ++i) CHECK_CODE(service::purge_with(broken, stats, true, stopper).status(), Code::kInvalidArgument);
 }
 
 TEST_CASE("API 7: purge gives its target, and waits if the user wants it") {

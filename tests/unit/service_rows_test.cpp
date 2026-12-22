@@ -168,13 +168,11 @@ TEST_CASE("the lines of an export are rows, and an import reads them") {
   World world;
   world.create_docs();
   world.ask_text("rows/put", R"({"collection": "docs", "rows": [{"id": "a", "vector": [1, 0], "text": "one\ntwo"}, {"id": "b"}, {"id": "c"}]})");
-  const service::Service::Page first = must(world.service->list_lines("docs", "", 2));
-  CHECK(first.rows == 2);
-  CHECK(first.next == "b");
-  CHECK(std::ranges::count(first.lines, '\n') == 2);
-  const service::Service::Page second = must(world.service->list_lines("docs", *first.next, 2));
-  CHECK(second.lines == "{\"id\":\"c\",\"vectors\":{},\"text\":{},\"metadata\":{}}\n");
-  CHECK_FALSE(second.next.has_value());
+  const service::Service::Page first = must(world.service->list_lines("docs", ""));
+  CHECK(first.rows == 3);
+  CHECK_FALSE(first.next.has_value());
+  CHECK(std::ranges::count(first.lines, '\n') == 3);
+  CHECK(must(world.service->list_lines("docs", "b")).lines == "{\"id\":\"c\",\"vectors\":{},\"text\":{},\"metadata\":{}}\n");
 
   const std::string line = first.lines.substr(0, first.lines.find('\n'));
   std::optional<uint64_t> wrong_line;

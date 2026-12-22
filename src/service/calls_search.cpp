@@ -44,7 +44,7 @@ Status read_time_limit(Fields& fields, SearchRequest& request) {
 
 void write_hit(JsonWriter& out, const SearchHit& hit, Include include) {
   out.begin_object();
-  write_row(out, hit.row, include);
+  write_row_members(out, hit.row, include);
   out.member("score", hit.score);
   if (hit.vector_score) out.member("vector_score", *hit.vector_score);
   if (hit.text_score) out.member("text_score", *hit.text_score);
@@ -67,15 +67,21 @@ CallResult search(Call& call) {
     VW_ASSIGN(request.filter, to_filter(std::move(*json)));
   }
   VW_TRY(call.fields.finish());
-  VW_ASSIGN(const SearchResponse response, call.database.search(call.collection, request));
 
   JsonWriter out;
   out.begin_object();
   out.key("results");
   out.begin_list();
-  for (const SearchHit& hit : response.hits) write_hit(out, hit, request.include);
+  uint64_t returned = 0;
+  const TakeHit take = [&](const SearchHit& hit) {
+    write_hit(out, hit, request.include);
+    ++returned;
+    return out.size() <= kMaxAnswer;
+  };
+  VW_ASSIGN(const SearchResponse response, call.database.search(call.collection, request, take));
+  if (out.size() > kMaxAnswer) return answer_too_large("Use a smaller 'k'");
   out.end_list();
-  out.member("returned", uint64_t{response.hits.size()});
+  out.member("returned", returned);
   out.member("expected", response.expected);
   out.member("exact", response.exact);
   out.member("method", name_of(response.method));

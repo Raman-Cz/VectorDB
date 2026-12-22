@@ -5,6 +5,7 @@
 #include "base/check.h"
 #include "base/plant.h"
 #include "engine/rows.h"
+#include "service/schema_json.h"
 
 namespace vw::service {
 namespace {
@@ -163,10 +164,7 @@ Result<filter::Filter> to_filter(Json json) {
 
 Status RowReader::load_spec() {
   if (spec_) return {};
-  const Stats stats = database_.stats();
-  const auto found = stats.collections.find(collection_);
-  if (found == stats.collections.end()) return {Code::kNotFound, "there is no collection " + in_quotes(collection_)};
-  spec_ = found->second.spec;
+  VW_ASSIGN(spec_, spec_of(database_, collection_));
   return {};
 }
 
@@ -275,6 +273,12 @@ void write_value(JsonWriter& out, const filter::Value& value) {
 }  // namespace
 
 void write_row(JsonWriter& out, const Row& row, Include include) {
+  out.begin_object();
+  write_row_members(out, row, include);
+  out.end_object();
+}
+
+void write_row_members(JsonWriter& out, const Row& row, Include include) {
   out.member("id", row.id);
   if (include.vectors) {
     out.key("vectors");

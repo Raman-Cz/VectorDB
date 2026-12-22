@@ -37,13 +37,16 @@ const std::vector<Command>& commands() {
        "It prints one line for each part that it could not read. Then the exit code is 1.\n"},
       {"export", {{"<folder>", "<collection>"}, {}}, export_rows,
        "vecwell export <folder> <collection> > rows.jsonl\n\n"
-       "Writes all rows of a collection as JSON Lines: one row on each line, in the shape of a put.\n"
+       "Writes a collection as JSON Lines. The first line has the schema. Each other line is one row,\n"
+       "in the shape of a put.\n"
        "No other program may have the database open.\n"},
       {"import", {{"<folder>", "<collection>"}, {}}, import_rows,
        "vecwell import <folder> <collection> < rows.jsonl\n\n"
-       "Puts the rows from JSON Lines into a collection, which must exist. A row replaces the row with\n"
-       "the same id. The rows go in many requests. After an error, the rows before the wrong line can\n"
-       "be stored already. It is safe to start the same import again.\n"},
+       "Puts the rows from JSON Lines into a collection of an existing database. If the first line has\n"
+       "a schema, as in an export, it creates the collection. If the collection exists, its schema must\n"
+       "be the same. Without this line, the collection must exist.\n\n"
+       "A row replaces the row with the same id. The rows go in many requests, so a part of them can be\n"
+       "stored after an error. The program says how many. You can start the same import again.\n"},
   };
   return kCommands;
 }

@@ -79,11 +79,9 @@ CallResult list_collections(Call& call) {
 
 CallResult show_collection(Call& call) {
   VW_TRY(call.fields.finish());
-  const Stats stats = call.database.stats();
-  const auto found = stats.collections.find(call.collection);
-  if (found == stats.collections.end()) return Status(Code::kNotFound, "there is no collection " + in_quotes(call.collection));
+  VW_ASSIGN(const CollectionSpec spec, spec_of(call.database, call.collection));
   JsonWriter out;
-  write_spec(out, found->second.spec);
+  write_spec(out, spec);
   return out.take();
 }
 
@@ -167,13 +165,29 @@ Status wait_until_purged(const std::function<Stats()>& stats, uint64_t target, S
   }
 }
 
+CallResult purge_with(const std::function<Result<uint64_t>()>& start, const std::function<Stats()>& stats, bool wait, Stopper& stopper) {
+  if (!wait) {
+    VW_ASSIGN(const uint64_t target, start());
+    return one_number("target_seq", target);
+  }
+  // We ask for the place first. After an error, no purge has started.
+  if (!stopper.take_place()) {
+    return Status(Code::kResourceExhausted, std::to_string(Stopper::kPlaces) + " purges wait already. Nothing changed. Start this one without 'wait' and ask GET /v1/stats until 'purged_seq' reaches 'target_seq'");
+  }
+  const struct Place {
+    Stopper& stopper;
+    ~Place() { stopper.give_place_back(); }
+  } place{stopper};
+  VW_ASSIGN(const uint64_t target, start());
+  VW_TRY(wait_until_purged(stats, target, stopper));
+  return one_number("target_seq", target);
+}
+
 CallResult purge(Call& call) {
   bool wait = false;
   VW_TRY(call.fields.read("wait", wait));
   VW_TRY(call.fields.finish());
-  VW_ASSIGN(const uint64_t target, call.database.purge());
-  if (wait) VW_TRY(wait_until_purged([&] { return call.database.stats(); }, target, call.stopper));
-  return one_number("target_seq", target);
+  return purge_with([&] { return call.database.purge(); }, [&] { return call.database.stats(); }, wait, call.stopper);
 }
 
 CallResult check(Call& call) {

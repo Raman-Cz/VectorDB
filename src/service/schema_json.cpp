@@ -1,5 +1,7 @@
 #include "service/schema_json.h"
 
+#include <algorithm>
+
 namespace vw::service {
 namespace {
 
@@ -125,6 +127,27 @@ void write_spec(JsonWriter& out, const CollectionSpec& spec) {
   for (const IndexedFieldSpec& field : spec.fields) out.member(field.name, filter::field_type_name(field.type));
   out.end_object();
   out.end_object();
+}
+
+Result<CollectionSpec> spec_of(const Database& database, const std::string& collection) {
+  Stats stats = database.stats();
+  const auto found = stats.collections.find(collection);
+  if (found == stats.collections.end()) return Status(Code::kNotFound, "there is no collection " + in_quotes(collection));
+  return std::move(found->second.spec);
+}
+
+bool same_schema(CollectionSpec a, CollectionSpec b) {
+  // The JSON has every property, so a new one cannot be forgotten here.
+  const auto text_of = [](CollectionSpec& spec) {
+    spec.name.clear();
+    std::ranges::sort(spec.vectors, {}, &VectorFieldSpec::name);
+    std::ranges::sort(spec.texts);
+    std::ranges::sort(spec.fields, {}, &IndexedFieldSpec::name);
+    JsonWriter out;
+    write_spec(out, spec);
+    return out.take();
+  };
+  return text_of(a) == text_of(b);
 }
 
 }  // namespace vw::service
