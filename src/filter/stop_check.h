@@ -1,5 +1,6 @@
 // Asks the caller now and then whether the search must end.
-// Promise: between two questions there is far less than 10 ms of work.
+// Promise: between two questions there is less than 10 ms of work. The skipped test "speed: the
+// longest time between two stop questions" measures it.
 // Design: docs/API.md section 5 (time_limit_ms).
 #pragma once
 
