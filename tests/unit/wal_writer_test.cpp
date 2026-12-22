@@ -183,7 +183,9 @@ TEST_CASE("a disk that is full during a group is an io_error, because a part may
   check_every_call_fails(log);
 }
 
-TEST_CASE("a disk that is full during create leaves no file, and the old log goes on") {
+TEST_CASE("a disk that is full during create leaves no file and the old log goes on, or it is an io_error") {
+  int gone = 0;
+  int stayed = 0;
   for (uint64_t seed = 1; seed <= 50; ++seed) {
     CAPTURE(seed);
     Disk disk(seed);
@@ -191,17 +193,27 @@ TEST_CASE("a disk that is full during create leaves no file, and the old log goe
     static_cast<void>(must(log.append(1, 1, 1, bytes_of("one"))));
     REQUIRE_OK(log.sync());
     disk.fs.set_capacity(2 * kBlock + 100);
-    CHECK_CODE(LogWriter::create(disk.fs, "db", sample_identity(), 13, 1, 2).status(), Code::kResourceExhausted);
-    CHECK(must(disk.fs.list("db")) == std::vector<std::string>{"00000012.wal"});
-    disk.fs.set_capacity(UINT64_MAX);
-    static_cast<void>(must(log.append(1, 2, 1, bytes_of("two"))));
-    REQUIRE_OK(log.sync());
+    const Status status = LogWriter::create(disk.fs, "db", sample_identity(), 13, 1, 2).status();
+    const bool stays = disk.fs.content("db/00000013.wal").has_value();
+    if (stays) {
+      // The full disk refused the remove too. The caller must stop.
+      CHECK_CODE(status, Code::kIoError);
+      CHECK(status.message().find("remove 00000013.wal after a full disk") != std::string::npos);
+    } else {
+      CHECK_CODE(status, Code::kResourceExhausted);
+      disk.fs.set_capacity(UINT64_MAX);
+      static_cast<void>(must(log.append(1, 2, 1, bytes_of("two"))));
+      REQUIRE_OK(log.sync());
+    }
+    ++(stays ? stayed : gone);
     // The removed name can come back. It must not disturb the reading.
     disk.fs.power_cut();
     const Read read = disk.read(12);
     REQUIRE_OK(read.status);
-    CHECK(read.numbers() == Numbers{1, 2});
+    CHECK(read.numbers() == (stays ? Numbers{1} : Numbers{1, 2}));
   }
+  CHECK(gone > 10);
+  CHECK(stayed > 5);
 }
 
 TEST_CASE("a full disk where the new file cannot be removed is an error that stops the engine") {
