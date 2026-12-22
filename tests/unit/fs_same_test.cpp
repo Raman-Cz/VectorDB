@@ -70,6 +70,7 @@ struct Side {
       case 4: return {"remove", fs.remove(path(a))};
       case 5: return {"create_folder", fs.create_folder(path(a))};
       case 6: return {"sync_folder", fs.sync_folder(path(a))};
+      case 14: return {"remove_folder", fs.remove_folder(path(a))};
       case 7: return list(a == "0" ? folder : path(a));
       case 8:
         if (number % 2 == 0) lock.reset();
@@ -100,7 +101,7 @@ TEST_CASE("without faults, the simulated disk gives the same answers as the real
     // Only "sub" can become a folder, because the simulated disk renames no folders.
     const std::vector<std::string> names = {"0", "1", "2", "sub/0", "sub/1", "sub", "no/0", "no", "LOCK"};
     for (int i = 0; i < 150; ++i) {
-      const uint64_t what = random() % 14;
+      const uint64_t what = random() % 15;
       std::string a = names[random() % names.size()];
       const std::string b = names[random() % names.size()];
       if (what == 3 && a == "sub") a = "0";
@@ -118,7 +119,7 @@ TEST_CASE("without faults, the simulated disk gives the same answers as the real
        {"create ok", "create already_exists", "create not_found", "create io_error", "create_or_replace ok",
         "create_or_replace not_found", "create_or_replace io_error", "open_read ok", "open_read damaged", "open_read not_found",
         "open_read io_error", "rename ok", "rename not_found", "rename io_error", "remove ok", "remove not_found", "remove io_error",
-        "create_folder ok", "create_folder invalid_argument", "create_folder not_found", "create_folder io_error", "sync_folder ok",
+        "remove_folder ok", "remove_folder not_found", "remove_folder io_error", "create_folder ok", "create_folder invalid_argument", "create_folder not_found", "create_folder io_error", "sync_folder ok",
         "sync_folder not_found", "sync_folder io_error", "list ok", "list not_found", "list io_error", "lock ok", "lock locked",
         "lock not_found", "lock io_error", "write ok", "write io_error", "sync ok", "read ok"}) {
     CAPTURE(answer);

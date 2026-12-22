@@ -191,6 +191,19 @@ Status SimFs::create_folder(const std::string& folder) {
   return error_of(step, "create folder " + folder);
 }
 
+Status SimFs::remove_folder(const std::string& folder) {
+  std::lock_guard guard(mutex_);
+  if (stopped_) return stopped_error();
+  VW_TRY(need_folder(folder));
+  const auto below = names_now_.upper_bound(folder + "/");
+  if (below != names_now_.end() && below->first.starts_with(folder + "/")) {
+    return {Code::kIoError, folder + " is not empty"};
+  }
+  const Step step = begin_name_change("remove folder " + folder);
+  if (step == Step::kGo || (step == Step::kCrash && coin())) set_name(folder, nullptr);
+  return error_of(step, "remove folder " + folder);
+}
+
 Status SimFs::sync_folder(const std::string& folder) {
   std::lock_guard guard(mutex_);
   if (stopped_) return stopped_error();

@@ -14,7 +14,7 @@
 
 namespace vw::model {
 
-enum class Verb { kCreate, kWrite, kSync, kRename, kRemove, kCreateFolder, kSyncFolder, kLock, kRead };
+enum class Verb { kCreate, kWrite, kSync, kRename, kRemove, kCreateFolder, kRemoveFolder, kSyncFolder, kLock, kRead };
 
 struct DiskEvent {
   uint64_t number = 0;  // the operation number of SimFs
@@ -59,6 +59,7 @@ class WatchFs final : public Fs {
   Status remove(const std::string& path) override;
   Result<std::vector<std::string>> list(const std::string& folder) override;
   Status create_folder(const std::string& folder) override;
+  Status remove_folder(const std::string& folder) override;
   Status sync_folder(const std::string& folder) override;
   Result<uint64_t> free_space(const std::string& folder) override;
   Result<std::unique_ptr<FolderLock>> lock(const std::string& folder, const std::string& note) override;

@@ -21,6 +21,7 @@ const char* verb_name(Verb verb) {
     case Verb::kRename: return "rename to";
     case Verb::kRemove: return "remove";
     case Verb::kCreateFolder: return "create folder";
+    case Verb::kRemoveFolder: return "remove folder";
     case Verb::kSyncFolder: return "sync folder";
     case Verb::kLock: return "lock";
     case Verb::kRead: return "read";
@@ -206,6 +207,9 @@ Status WatchFs::remove(const std::string& path) {
 }
 Status WatchFs::create_folder(const std::string& folder) {
   return record({0, Verb::kCreateFolder, folder, 0, 0, Code::kOk, false}, [&] { return disk_.create_folder(folder); });
+}
+Status WatchFs::remove_folder(const std::string& folder) {
+  return record({0, Verb::kRemoveFolder, folder, 0, 0, Code::kOk, false}, [&] { return disk_.remove_folder(folder); });
 }
 Status WatchFs::sync_folder(const std::string& folder) {
   return record({0, Verb::kSyncFolder, folder, 0, 0, Code::kOk, false}, [&] { return disk_.sync_folder(folder); });

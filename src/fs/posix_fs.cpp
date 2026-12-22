@@ -237,6 +237,11 @@ class PosixFs final : public Fs {
     return {};
   }
 
+  Status remove_folder(const std::string& folder) override {
+    if (::rmdir(folder.c_str()) != 0) return os_error("remove folder " + folder, errno);
+    return {};
+  }
+
   Status sync_folder(const std::string& folder) override {
     const Descriptor fd(calls_, retry([&] { return calls_.open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0); }));
     if (fd.get() < 0) return os_error("open folder " + folder, errno);

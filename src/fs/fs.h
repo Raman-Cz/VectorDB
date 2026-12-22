@@ -67,6 +67,9 @@ class Fs {
   // Creates one folder with mode 0700. An existing folder is fine if it belongs to this user and
   // nobody else can write to it. The folder above it must exist.
   virtual Status create_folder(const std::string& folder) = 0;
+  // Only an empty folder. One with content is kIoError, and nothing changes. The engine calls this
+  // when it could not make the name of a new folder safe (docs/DESIGN.md section 7).
+  virtual Status remove_folder(const std::string& folder) = 0;
   // Makes created, renamed and removed names in this folder safe from a power cut, and in no other
   // folder. A failure is kIoError as for File::sync, and it has the same meaning.
   virtual Status sync_folder(const std::string& folder) = 0;
