@@ -30,7 +30,7 @@ If the code and this file disagree, one of them has a bug.
 | `io_error` | 500 | The operating system reported an error. Nothing changed |
 | `read_only` | 503 | A write or sync of the disk failed earlier. Reads still work. Reopen the database |
 | `damaged` | 500 | Stored data failed a check |
-| `locked` | none | Another process owns the folder. Library only |
+| `locked` | none | Another process owns the folder, or this process opened it with another path. Library only |
 | `internal` | 500 | A bug in vecwell |
 
 ## 2. Collections and fields
@@ -85,7 +85,7 @@ Answer: `{"seq": 912, "epoch": 3, "durability": "disk", "inserted": 1, "replaced
 - `durability`: `disk` (default) or `os`. `disk` survives a power cut. `os` survives a killed process, except after a failed sync of the disk.
 - Creating, changing and dropping a collection always reaches `disk`.
 - `epoch` goes up at each open of the database. After a power cut, a lost `os` write can leave its `seq` to a new write. So only `epoch` and `seq` together are unique. Every write answer has both.
-- A write that changes nothing gets no `seq` of its own.
+- A write that changes nothing gets no `seq` of its own: it answers with the current one. With `disk`, everything up to this `seq` is on the disk before the answer, also earlier `os` writes.
 - For `cosine`, the row keeps the unit vector, and `get` returns this one.
 
 **Set:** `POST .../rows/set`. The body looks like `put`. Named parts change, and other parts stay.
@@ -101,7 +101,7 @@ Answer: `{"seq": 912, "epoch": 3, "durability": "disk", "inserted": 1, "replaced
 ```
 - Answer: `{"seq": 914, "durability": "disk", "deleted": 2}`. A dry run answers `{"matching": 37}` and changes nothing.
 - `deleted` is the true number of rows that existed.
-- A filter for a delete may use declared fields only. An empty filter is refused.
+- A filter for a delete may use declared fields only: another name gives `not_found`. An empty filter is refused.
 
 ## 4. Reading rows
 

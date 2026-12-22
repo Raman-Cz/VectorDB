@@ -306,7 +306,7 @@ A backup needs no flush. It costs up to 256 MiB of log for each live log.
 - An `fcntl` lock on `LOCK`, plus a table of open folders inside the process. The table uses the device and inode number of `LOCK`, not the path, and the engine asks the table before it opens `LOCK`.
 - The owner opens `LOCK` once and uses this one handle for everything. No other code opens it. *The OS drops the lock when any handle to the file is closed.*
 - Every file has the "close on exec" flag.
-- Opening the same folder twice in one process gives the same database.
+- Opening the same path twice in one process gives the same database. Another path to the same folder, for example through a link, gives `locked`. *The lock file already protects the data, so a name for each folder is not worth a new disk call.*
 - The process number is stored at open. A call from another process number (after a fork) fails at once.
 - `LOCK` holds the process number and the server address. The error message prints both and names the server option.
 

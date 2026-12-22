@@ -124,6 +124,11 @@ Status Database::Impl::sync_now() {
   return {};
 }
 
+Status Database::Impl::nothing_changed(Durability level) {
+  if (level != Durability::kDisk || VW_PLANT("model.no_change_not_synced")) return {};
+  return sync_now();
+}
+
 Status Database::Impl::finish_purge() {
   merge_built = false;  // it stays wanted until it is done
   VW_TRY(save(state, Durability::kDisk, folder));
