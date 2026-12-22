@@ -1,6 +1,8 @@
 // Vector search inside one segment: exact scan and graph.
 // Promise: scan() returns the true best rows. search_graph() can miss rows, and says how much
-// work it did. Nothing here touches the disk. Everything is safe for many readers at once.
+// work it did. Both check at the entry that query, codes, filter and graph fit the vectors, so a
+// wrong size is an error and never a read outside an array.
+// Nothing here touches the disk. Everything is safe for many readers at once.
 // Design: docs/DESIGN.md section 9, docs/DECISIONS.md D14, D17, D18.
 //
 // Rows that lack a vector are not in here: the caller maps rows to slots 0..count-1.
@@ -32,9 +34,9 @@ struct VectorSet {
   const float* at(uint32_t slot) const { return data + static_cast<size_t>(slot) * dim; }
 };
 
-// Checks and prepares a vector from a user: finite numbers, the length rules of DESIGN.md
-// section 3, and unit length for kCosine (computed in 64-bit).
-Result<std::vector<float>> prepare_vector(std::span<const float> input, Metric metric);
+// Checks and prepares a vector from a user: exactly `dim` finite numbers, the length rules of
+// DESIGN.md section 3, and unit length for kCosine (computed in 64-bit).
+Result<std::vector<float>> prepare_vector(std::span<const float> input, uint32_t dim, Metric metric);
 
 // Higher is better: cosine, dot product, or minus the distance (not squared).
 struct Hit {
@@ -44,7 +46,7 @@ struct Hit {
 
 struct SearchOptions {
   uint32_t k = 10;
-  // Only these slots may be returned. Null means all.
+  // Only these slots may be returned. Null means all. Its size must be the row count.
   const Bitmap* allowed = nullptr;
   // Orders two slots with equal scores (the caller compares ids). Empty means by slot number.
   std::function<bool(uint32_t, uint32_t)> tie_before;
@@ -63,6 +65,7 @@ struct SearchResult {
 // 8-bit codes with one scale and one error length for each row, after subtracting the mean.
 class CodeSet {
  public:
+  // `vectors` comes from the engine itself, so its shape is asserted and not returned as an error.
   static CodeSet build(const VectorSet& vectors, ThreadPool& pool);
   void write(ByteWriter& out) const;
   // Checks every size, and that scales and errors are finite and not negative.
@@ -78,13 +81,13 @@ class CodeSet {
   std::vector<float> scales;    // x - mean is about scale * code
   std::vector<float> errors;    // at least |x - mean - scale * code|, rounded up
   std::vector<float> lengths;   // |scale * code|, rounded up
-  std::vector<float> squares;   // |x - mean|^2, needed for kL2
 };
 
 // Exact. `codes` may be null (memtable, small sets): then every row is compared in full.
-// `query` must come from prepare_vector.
-SearchResult scan(const VectorSet& vectors, const CodeSet* codes, std::span<const float> query,
-                  const SearchOptions& options);
+// `query` must come from prepare_vector. kInvalidArgument if the query, the codes or the filter do
+// not have the size, dimension and metric of `vectors`.
+Result<SearchResult> scan(const VectorSet& vectors, const CodeSet* codes, std::span<const float> query,
+                          const SearchOptions& options);
 
 struct GraphParams {
   uint32_t links = 16;             // M: links per node and level; level 0 has twice as many
@@ -102,7 +105,8 @@ class Graph {
 
   // Equal vectors share one node. For kDot the longest vectors are added first, with one extra
   // number kept outside the codes. Unreachable nodes are listed. `cancel` stops the build with
-  // kResourceExhausted and the message "cancelled".
+  // kResourceExhausted and the message "cancelled". kInvalidArgument if codes and vectors do not
+  // match, or a parameter is outside its range.
   static Result<Graph> build(const VectorSet& vectors, const CodeSet& codes, const GraphParams& params,
                              ThreadPool& pool, const std::atomic<bool>* cancel = nullptr);
   void write(ByteWriter& out) const;
@@ -116,8 +120,8 @@ class Graph {
   uint64_t memory_bytes() const;
 
  private:
-  friend SearchResult search_graph(const Graph&, const VectorSet&, const CodeSet&, std::span<const float>,
-                                   uint32_t, uint64_t, const SearchOptions&);
+  friend Result<SearchResult> search_graph(const Graph&, const VectorSet&, const CodeSet&,
+                                           std::span<const float>, uint32_t, uint64_t, const SearchOptions&);
   struct Data;
   explicit Graph(std::unique_ptr<Data> data);
   std::unique_ptr<Data> data_;
@@ -125,8 +129,9 @@ class Graph {
 
 // Walks by code, then ranks every candidate with full vectors. With `allowed`, the list of
 // allowed rows decides when to stop. After `work_limit` compared rows it gives up.
-SearchResult search_graph(const Graph& graph, const VectorSet& vectors, const CodeSet& codes,
-                          std::span<const float> query, uint32_t effort, uint64_t work_limit,
-                          const SearchOptions& options);
+// kInvalidArgument as for scan, and if the graph has another row count than `vectors`.
+Result<SearchResult> search_graph(const Graph& graph, const VectorSet& vectors, const CodeSet& codes,
+                                  std::span<const float> query, uint32_t effort, uint64_t work_limit,
+                                  const SearchOptions& options);
 
 }  // namespace vw::index

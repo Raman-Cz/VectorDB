@@ -11,7 +11,11 @@ constexpr double kMaxLength = 1e18;
 
 }  // namespace
 
-Result<std::vector<float>> prepare_vector(std::span<const float> input, Metric metric) {
+Result<std::vector<float>> prepare_vector(std::span<const float> input, uint32_t dim, Metric metric) {
+  if (input.size() != dim) {
+    return invalid("the vector has " + std::to_string(input.size()) + " numbers, but the field needs " +
+                   std::to_string(dim));
+  }
   if (input.empty()) return invalid("a vector needs at least one number");
   double squares = 0;  // the largest float squared, 8,192 times, is far inside the range of a double
   for (size_t i = 0; i < input.size(); ++i) {

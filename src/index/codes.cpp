@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <string>
 
@@ -45,6 +46,7 @@ bool all_lengths(const std::vector<float>& values) {
 }  // namespace
 
 CodeSet CodeSet::build(const VectorSet& vectors, ThreadPool& pool) {
+  assert(vectors.dim > 0 && (vectors.count == 0 || vectors.data != nullptr));
   CodeSet set;
   set.count = vectors.count;
   set.dim = vectors.dim;

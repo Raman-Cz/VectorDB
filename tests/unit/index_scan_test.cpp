@@ -52,8 +52,8 @@ double rounding_allowance(const index::VectorSet& set, const std::vector<float>&
 
 void check_exact(const Data& data, const CodeSet& codes, const SearchOptions& options) {
   for (const std::vector<float>& query : data.queries) {
-    const SearchResult by_codes = index::scan(data.set(), &codes, query, options);
-    const SearchResult in_full = index::scan(data.set(), nullptr, query, options);
+    const SearchResult by_codes = must(index::scan(data.set(), &codes, query, options));
+    const SearchResult in_full = must(index::scan(data.set(), nullptr, query, options));
     CHECK(same_hits(by_codes.hits, in_full.hits));
     CHECK_FALSE(by_codes.stopped);
     const uint32_t matches = options.allowed == nullptr ? data.count() : options.allowed->count();
@@ -135,7 +135,7 @@ TEST_CASE("equal scores are ordered by the rule of the caller") {
   SearchOptions options;
   options.tie_before = [](uint32_t a, uint32_t b) { return a > b; };
   check_exact(data, codes, options);
-  const SearchResult result = index::scan(data.set(), &codes, data.queries[0], options);
+  const SearchResult result = must(index::scan(data.set(), &codes, data.queries[0], options));
   for (size_t i = 1; i < result.hits.size(); ++i) {
     const Hit& before = result.hits[i - 1];
     const Hit& after = result.hits[i];
@@ -171,8 +171,8 @@ TEST_CASE("rows that differ less than the float rounding are ranked by their flo
   CHECK(codes.mean == std::vector<float>(kDim, 1000.0F));
   CHECK(*std::max_element(codes.errors.begin(), codes.errors.end()) < 1e-12F);
   for (const std::vector<float>& query : data.queries) {
-    const SearchResult by_codes = index::scan(data.set(), &codes, query, {});
-    const SearchResult in_full = index::scan(data.set(), nullptr, query, {});
+    const SearchResult by_codes = must(index::scan(data.set(), &codes, query, {}));
+    const SearchResult in_full = must(index::scan(data.set(), nullptr, query, {}));
     CHECK(same_hits(by_codes.hits, in_full.hits));
   }
 }
@@ -183,7 +183,7 @@ TEST_CASE("codes save most of the full comparisons on ordinary data") {
     const Data data = make_data(shapes::random, 5000, 10, 64, metric, seed_or(16));
     const CodeSet codes = CodeSet::build(data.set(), pool);
     for (const std::vector<float>& query : data.queries) {
-      const SearchResult result = index::scan(data.set(), &codes, query, {});
+      const SearchResult result = must(index::scan(data.set(), &codes, query, {}));
       CHECK(result.visited == 5000);
       CHECK(result.full_checks >= 10);
       CHECK(result.full_checks < 250);
@@ -199,12 +199,43 @@ TEST_CASE("should_stop ends a scan early, and the result says so") {
     int questions = 0;
     SearchOptions options;
     options.should_stop = [&] { return ++questions == 2; };
-    const SearchResult result = index::scan(data.set(), used, data.queries[0], options);
+    const SearchResult result = must(index::scan(data.set(), used, data.queries[0], options));
     CHECK(result.stopped);
     CHECK(result.visited + result.full_checks < 10000);
     CHECK(result.hits.size() == 10);
     options.should_stop = [] { return false; };
-    CHECK_FALSE(index::scan(data.set(), used, data.queries[0], options).stopped);
+    CHECK_FALSE(must(index::scan(data.set(), used, data.queries[0], options)).stopped);
+  }
+}
+
+TEST_CASE("a scan refuses a query, codes or a filter that do not fit the vectors") {
+  ThreadPool pool(0);
+  for (const Metric metric : kMetrics) {
+    CAPTURE(name_of(metric));
+    const Data data = make_data(shapes::random, 70, 1, 20, metric, seed_or(19));
+    const CodeSet codes = CodeSet::build(data.set(), pool);
+    const auto status = [&](const CodeSet* used, const std::vector<float>& query, const Bitmap* allowed) {
+      SearchOptions options;
+      options.allowed = allowed;
+      return index::scan(data.set(), used, query, options).status();
+    };
+    for (const CodeSet* used : {&codes, static_cast<const CodeSet*>(nullptr)}) {
+      for (const size_t size : {size_t{19}, size_t{21}, size_t{0}, size_t{200}}) {
+        CAPTURE(size);
+        CHECK_CODE(status(used, std::vector<float>(size, 0.5F), nullptr), Code::kInvalidArgument);
+      }
+      for (const uint32_t size : {69U, 71U}) {
+        const Bitmap allowed(size, true);
+        CHECK_CODE(status(used, data.queries[0], &allowed), Code::kInvalidArgument);
+      }
+      CHECK_CODE(status(used, data.queries[0], nullptr), Code::kOk);
+    }
+    const Metric other = metric == Metric::kL2 ? Metric::kDot : Metric::kL2;
+    for (const Data& wrong : {make_data(shapes::random, 69, 0, 20, metric, 1), make_data(shapes::random, 70, 0, 19, metric, 1),
+                              make_data(shapes::random, 70, 0, 20, other, 1)}) {
+      const CodeSet wrong_codes = CodeSet::build(wrong.set(), pool);
+      CHECK_CODE(status(&wrong_codes, data.queries[0], nullptr), Code::kInvalidArgument);
+    }
   }
 }
 
@@ -213,14 +244,15 @@ TEST_CASE("many threads can scan the same codes") {
   const Data data = make_data(shapes::random, 2000, 4, 16, Metric::kDot, seed_or(18));
   const CodeSet codes = CodeSet::build(data.set(), pool);
   std::vector<SearchResult> expected;
-  for (const std::vector<float>& query : data.queries) expected.push_back(index::scan(data.set(), &codes, query, {}));
+  for (const std::vector<float>& query : data.queries) expected.push_back(must(index::scan(data.set(), &codes, query, {})));
   std::atomic<int> wrong{0};
   std::vector<std::thread> readers;
   for (int t = 0; t < 6; ++t) {
     readers.emplace_back([&] {
       for (size_t i = 0; i < 40; ++i) {
         const size_t q = i % expected.size();
-        if (!same_hits(index::scan(data.set(), &codes, data.queries[q], {}).hits, expected[q].hits)) ++wrong;
+        const Result<SearchResult> result = index::scan(data.set(), &codes, data.queries[q], {});
+        if (!result.ok() || !same_hits(result->hits, expected[q].hits)) ++wrong;
       }
     });
   }

@@ -136,7 +136,7 @@ TEST_CASE("changed codes never make a scan read outside its data") {
       const Result<CodeSet> read = CodeSet::read(changed, 100, 7, metric);
       if (!read.ok()) continue;
       ++accepted;
-      const index::SearchResult result = index::scan(data.set(), &read.value(), data.queries[0], {});
+      const index::SearchResult result = must(index::scan(data.set(), &read.value(), data.queries[0], {}));
       CHECK(result.hits.size() == 10);
     }
     CHECK(accepted > 100);

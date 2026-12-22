@@ -54,7 +54,7 @@ inline Data make_data(const Shape& shape, uint32_t count, uint32_t queries, uint
   for (uint32_t i = 0; i < count + queries; ++i) {
     shape(numbers, i, wide);
     std::vector<float> narrow(wide.begin(), wide.end());
-    const std::vector<float> ready = must(index::prepare_vector(narrow, metric));
+    const std::vector<float> ready = must(index::prepare_vector(narrow, dim, metric));
     if (i < count) {
       data.rows.insert(data.rows.end(), ready.begin(), ready.end());
     } else {

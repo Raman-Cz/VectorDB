@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "base/plant.h"
+#include "index/check.h"
 #include "index/code_math.h"
 #include "index/index.h"
 #include "index/ranking.h"
@@ -231,9 +232,10 @@ SearchResult scan_codes(const VectorSet& vectors, const CodeSet& codes, std::spa
 
 }  // namespace
 
-SearchResult scan(const VectorSet& vectors, const CodeSet* codes, std::span<const float> query,
-                  const SearchOptions& options) {
-  if (options.k == 0 || vectors.count == 0) return {};
+Result<SearchResult> scan(const VectorSet& vectors, const CodeSet* codes, std::span<const float> query,
+                          const SearchOptions& options) {
+  VW_TRY(check_search(vectors, codes, query, options));
+  if (options.k == 0 || vectors.count == 0) return SearchResult{};
   // If every matching row is returned, codes cannot save any work.
   const uint32_t matches = options.allowed == nullptr ? vectors.count : options.allowed->count();
   if (codes == nullptr || matches <= options.k) return scan_full(vectors, query, options);

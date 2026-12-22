@@ -57,7 +57,9 @@ TEST_CASE("prepare_vector refuses vectors that would give infinite or undefined 
   const float nan = std::numeric_limits<float>::quiet_NaN();
   for (const Metric metric : {Metric::kCosine, Metric::kDot, Metric::kL2}) {
     CAPTURE(name_of(metric));
-    const auto prepare = [&](std::vector<float> v) { return index::prepare_vector(v, metric).status(); };
+    const auto prepare = [&](std::vector<float> v) {
+      return index::prepare_vector(v, static_cast<uint32_t>(v.size()), metric).status();
+    };
     CHECK_CODE(prepare({}), Code::kInvalidArgument);
     CHECK_CODE(prepare({1, nan}), Code::kInvalidArgument);
     CHECK_CODE(prepare({inf, 1}), Code::kInvalidArgument);
@@ -71,9 +73,18 @@ TEST_CASE("prepare_vector refuses vectors that would give infinite or undefined 
 TEST_CASE("cosine vectors get length one, also when a float length would be zero or infinite") {
   for (const float size : {1e-45F, 1e-23F, 1.0F, 1e20F, 3e38F}) {
     CAPTURE(size);
-    const std::vector<float> unit = must(index::prepare_vector(std::vector<float>(4, size), Metric::kCosine));
+    const std::vector<float> unit = must(index::prepare_vector(std::vector<float>(4, size), 4, Metric::kCosine));
     for (const float x : unit) CHECK(x == doctest::Approx(0.5));
   }
-  const std::vector<float> kept = must(index::prepare_vector(std::vector<float>{3, 4}, Metric::kL2));
+  const std::vector<float> kept = must(index::prepare_vector(std::vector<float>{3, 4}, 2, Metric::kL2));
   CHECK(kept == std::vector<float>{3, 4});
+}
+
+TEST_CASE("prepare_vector names both numbers when the dimension is wrong") {
+  for (const size_t size : {size_t{0}, size_t{2}, size_t{4}, size_t{30}}) {
+    const Status status = index::prepare_vector(std::vector<float>(size, 1.0F), 3, Metric::kDot).status();
+    CHECK_CODE(status, Code::kInvalidArgument);
+    CHECK(status.message().find("has " + std::to_string(size) + " numbers") != std::string::npos);
+    CHECK(status.message().find("needs 3") != std::string::npos);
+  }
 }
