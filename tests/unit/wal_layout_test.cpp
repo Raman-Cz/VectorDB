@@ -29,13 +29,14 @@ TEST_CASE("the writer produces exactly the bytes of the format table") {
   REQUIRE_OK(log.seal(904, 1236));
 
   Bytes expected = raw_header(12, 7, 41);
-  const auto add = [&](const Bytes& bytes) {
+  const auto add = [&](const wal::GroupHeader& header, const Bytes& payload) {
+    const Bytes bytes = raw_group({12, expected.size()}, header, payload);
     expected.insert(expected.end(), bytes.begin(), bytes.end());
     expected.resize((expected.size() + 4095) / 4096 * 4096);
   };
-  add(raw_group({3, 7, 41, 900, 40, 1234}, first));
-  add(raw_group({1, 7, 42, 903, 41, 1235}, second));
-  add(raw_group({0, 7, 43, 904, 42, 1236}, {}));
+  add({3, 7, 41, 900, 40, 1234}, first);
+  add({1, 7, 42, 903, 41, 1235}, second);
+  add({0, 7, 43, 904, 42, 1236}, {});
   CHECK(disk.fs.content("db/00000012.wal") == expected);
   CHECK(log.size() == expected.size());
 }
@@ -49,7 +50,7 @@ TEST_CASE("the format table has the positions that the test helper writes") {
   CHECK(header[40] == 0x22);
   CHECK(header[48] == 0x44);
   CHECK(header[56] == 0x66);
-  const Bytes group = raw_group({0x0A0B, 0x1C1D, 0x2E2F, 0x3031, 0x4243, 0x5455}, bytes_of("xyz"));
+  const Bytes group = raw_group({12, 4096}, {0x0A0B, 0x1C1D, 0x2E2F, 0x3031, 0x4243, 0x5455}, bytes_of("xyz"));
   CHECK(group.size() == 67);
   CHECK(as_text(ByteSpan(group).first(4)) == "vwlg");
   CHECK(group[8] == 3);
@@ -60,4 +61,14 @@ TEST_CASE("the format table has the positions that the test helper writes") {
   CHECK(group[40] == 0x43);
   CHECK(group[48] == 0x55);
   CHECK(group[64] == 'x');
+}
+
+TEST_CASE("the checksum of a group is the one that another program computed") {
+  // From a bit by bit CRC32C in Python: secret, file number 12, position 4096, bytes 8 to 66.
+  Disk disk;
+  auto log = must(LogWriter::create(disk.fs, "db", sample_identity(), 12, 7, 41));
+  REQUIRE(log.append(3, 900, 1234, bytes_of("xyz")).ok());
+  uint32_t stored = 0;
+  std::memcpy(&stored, disk.fs.content("db/00000012.wal")->data() + 4096 + 4, sizeof stored);
+  CHECK(stored == 0x5FA679B4U);
 }

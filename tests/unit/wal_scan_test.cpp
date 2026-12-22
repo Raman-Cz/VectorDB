@@ -9,6 +9,8 @@ using namespace vw::test;
 
 namespace {
 
+constexpr uint64_t kScanned = 10;  // the number of the file in the tests of the search
+
 // A disk that counts the bytes that were read and fails reads behind a position in one file.
 class WatchedFs final : public Fs {
  public:
@@ -60,21 +62,17 @@ class WatchedFs final : public Fs {
   Fs& below_;
 };
 
-// The simple search: test each block, and jump over each valid group.
+// The simple search: test each block by itself.
 std::vector<uint64_t> simple_scan(const Bytes& file, uint64_t from) {
   std::vector<uint64_t> found;
-  for (uint64_t at = from; at < file.size();) {
+  for (uint64_t at = from; at + 64 <= file.size(); at += kBlock) {
     const ByteSpan rest = ByteSpan(file).subspan(at);
     uint32_t length = 0;
-    if (rest.size() >= 64) std::memcpy(&length, rest.data() + 8, sizeof length);
-    bool valid = rest.size() >= 64 && as_text(rest.first(4)) == "vwlg" && length <= rest.size() - 64;
-    if (valid) {
-      uint32_t stored = 0;
-      std::memcpy(&stored, rest.data() + 4, sizeof stored);
-      valid = crc32c_portable(rest.subspan(8, 56 + length), crc32c_portable(sample_identity().secret)) == stored;
-    }
-    if (valid) found.push_back(at);
-    at += valid ? (64 + length + kBlock - 1) / kBlock * kBlock : kBlock;
+    uint32_t stored = 0;
+    std::memcpy(&length, rest.data() + 8, sizeof length);
+    std::memcpy(&stored, rest.data() + 4, sizeof stored);
+    if (as_text(rest.first(4)) != "vwlg" || length > rest.size() - 64) continue;
+    if (raw_checksum({kScanned, at}, rest.subspan(8, 56 + length)) == stored) found.push_back(at);
   }
   return found;
 }
@@ -84,7 +82,7 @@ std::vector<uint64_t> fast_scan(const Bytes& bytes, uint64_t from) {
   disk.put("f", bytes);
   auto file = must(disk.fs.open_read("db/f"));
   std::vector<uint64_t> found;
-  const auto end = wal::scan_groups(*file, "f", sample_identity(), from, bytes.size(), [&](const wal::FoundGroup& group) {
+  const auto end = wal::scan_groups(*file, kScanned, sample_identity(), from, bytes.size(), [&](const wal::FoundGroup& group) {
     found.push_back(group.at);
     return Status();
   });
@@ -92,6 +90,7 @@ std::vector<uint64_t> fast_scan(const Bytes& bytes, uint64_t from) {
   uint64_t used = bytes.size();
   while (used > from && bytes[used - 1] == 0) --used;
   CHECK(end.value() == used);
+  std::ranges::sort(found);
   return found;
 }
 
@@ -107,22 +106,31 @@ TEST_CASE("skipping zeros in the checksum gives the same as adding zeros") {
 
 TEST_CASE("the search finds the same groups as a simple search, in random files") {
   const uint64_t base = seed_or(1);
+  size_t groups = 0;
+  size_t moved = 0;
   for (uint64_t seed = base; seed < base + 15; ++seed) {
     CAPTURE(seed);
     std::mt19937_64 random(seed);
     const auto pick = [&](uint64_t bound) { return random() % bound; };
-    Image image(1, 3, 1);
+    Image image(kScanned, 3, 1);
     std::vector<Bytes> earlier;
     for (uint64_t i = 1; image.bytes().size() < 2'500'000; ++i) {
-      // Some payloads are full of groups, valid ones and damaged ones, on block boundaries.
+      // Some payloads are full of groups on block boundaries. The test knows the secret, so a part
+      // of them is valid at this place. The others are copies from another place.
+      const uint64_t payload_at = image.next().at + 64;
       Bytes payload(pick(3) == 0 ? pick(700'000) : pick(9000));
       for (uint64_t at = kBlock - 64; at + kBlock < payload.size(); at += kBlock * (1 + pick(3))) {
         if (earlier.empty()) break;
-        const Bytes& copy = earlier[pick(earlier.size())];
+        Bytes copy = earlier[pick(earlier.size())];
+        if (pick(2) == 0) {
+          copy = raw_group({kScanned, payload_at + at}, {1, 3, i, i, i, 1}, ByteSpan(copy).subspan(64));
+        } else {
+          ++moved;
+        }
         std::copy_n(copy.begin(), std::min<uint64_t>(copy.size(), payload.size() - at),
                     payload.begin() + static_cast<std::ptrdiff_t>(at));
       }
-      const Bytes group = raw_group({1, 3, i, i, i - 1, 1}, payload);
+      const Bytes group = raw_group(image.next(), {1, 3, i, i, i - 1, 1}, payload);
       if (group.size() < 20000) earlier.push_back(group);
       image.add(group);
       if (pick(3) == 0) image.damage(i - 1);
@@ -130,8 +138,13 @@ TEST_CASE("the search finds the same groups as a simple search, in random files"
     Bytes bytes = image.bytes();
     bytes.resize(bytes.size() - pick(3 * kBlock));
     const uint64_t from = pick(20) * kBlock;
-    CHECK(fast_scan(bytes, from) == simple_scan(bytes, from));
+    const std::vector<uint64_t> found = simple_scan(bytes, from);
+    CHECK(fast_scan(bytes, from) == found);
+    groups += found.size();
   }
+  // Over all files, because one file can consist of a few huge groups.
+  CHECK(groups > 1000);
+  CHECK(moved > 1000);
 }
 
 TEST_CASE("a log full of blocks that claim to be huge groups is read a fixed number of times") {
@@ -140,7 +153,7 @@ TEST_CASE("a log full of blocks that claim to be huge groups is read a fixed num
   image.group(1, 0);
   Bytes bytes = image.bytes();
   const uint64_t blocks = 4096;
-  Bytes claim = raw_group({1, 3, 9, 9, 8, 1}, {});
+  Bytes claim = raw_group({10, 2 * kBlock}, {1, 3, 9, 9, 8, 1}, {});
   const uint32_t length = 8U << 20;
   std::memcpy(claim.data() + 8, &length, sizeof length);
   const uint64_t start = bytes.size();
@@ -160,7 +173,7 @@ TEST_CASE("a log full of blocks that claim to be huge groups is read a fixed num
 TEST_CASE("a stored length is never used before it was compared with the limit and the file") {
   for (const uint64_t length : {uint64_t{UINT32_MAX}, wal::kMaxPayload + 1, wal::kMaxPayload, uint64_t{8192}}) {
     CAPTURE(length);
-    Bytes claim = raw_group({1, 3, 2, 9, 1, 1}, {});
+    Bytes claim = raw_group({10, 2 * kBlock}, {1, 3, 2, 9, 1, 1}, {});
     std::memcpy(claim.data() + 8, &length, 4);
     Disk disk;
     disk.put(Image(10, 3, 1).group(1, 0).add(claim));

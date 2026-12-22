@@ -20,11 +20,12 @@ struct FoundGroup {
 };
 
 // Reads the file from `from`, a multiple of the block size, to `size`. Calls `found` for each group
-// with a correct checksum, in the order of the positions. A group that lies inside another valid
-// group is the data of a user and is left out. An error from `found` ends the scan.
+// with a correct checksum, in the order in which the groups end. The checksum covers the place, so a
+// copy of a group in the data of a user is not found. An error from `found` ends the scan.
+// `number` is the number in the name of the file.
 // Returns the position after the last byte that is not zero, or `from` if all bytes are zero.
-Result<uint64_t> scan_groups(File& file, const std::string& name, const Identity& identity, uint64_t from,
-                             uint64_t size, const std::function<Status(const FoundGroup&)>& found);
+Result<uint64_t> scan_groups(File& file, uint64_t number, const Identity& identity, uint64_t from, uint64_t size,
+                             const std::function<Status(const FoundGroup&)>& found);
 
 // Fills `out` from the file. Any error, and a file that is shorter than its own size, is kIoError.
 Status read_fully(File& file, const std::string& name, uint64_t offset, std::span<uint8_t> out);

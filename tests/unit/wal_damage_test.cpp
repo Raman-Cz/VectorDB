@@ -179,13 +179,13 @@ TEST_CASE("hostile files with correct checksums give an answer, not a crash or a
       Image image(file, value(3), value(group));
       for (uint64_t i = random() % 4; i > 0; --i) {
         const uint64_t number = value(group++);
-        Bytes bytes = raw_group({static_cast<uint32_t>(value(1)), value(3), number, value(1), value(number - 1), value(1)},
+        Bytes bytes = raw_group(image.next(), {static_cast<uint32_t>(value(1)), value(3), number, value(1), value(number - 1), value(1)},
                                 pattern(random() % 9000, seed));
         if (random() % 8 == 0) {
           // A length that does not fit the bytes, with a checksum over the bytes that are there.
           const uint32_t length = static_cast<uint32_t>(value(random() % 100000));
           std::memcpy(bytes.data() + 8, &length, sizeof length);
-          const uint32_t checksum = crc32c(ByteSpan(bytes).subspan(8), crc32c(sample_identity().secret));
+          const uint32_t checksum = raw_checksum(image.next(), ByteSpan(bytes).subspan(8));
           std::memcpy(bytes.data() + 4, &checksum, sizeof checksum);
         }
         image.add(bytes);
@@ -284,9 +284,8 @@ TEST_CASE("random damage gives a refusal exactly when something proves that a lo
   }
 }
 
-TEST_CASE("a block that a disk wrote to the wrong place never changes a group silently") {
-  // The copy can also be a file header at a wrong place, or a group with a wrong number where
-  // another one must be. A refusal is therefore always allowed. An answer must still be right.
+TEST_CASE("a block at a wrong place is damage there, and never counts as a group") {
+  // The disk wrote a block to another block or another file. It can be a file header too.
   const uint64_t base = seed_or(1);
   int refused = 0;
   int answered = 0;
@@ -310,13 +309,9 @@ TEST_CASE("a block that a disk wrote to the wrong place never changes a group si
     const Bytes source = *engine.fs.content(from);
     engine.fs.overwrite(to, to_at, ByteSpan(source).subspan(from_at, kBlock));
     const Read read = engine.read();
-    if (read.status.code() == Code::kDamaged) {
-      ++refused;
-      continue;
-    }
-    ++answered;
     const std::string problem = compare(engine, read);
     REQUIRE_MESSAGE(problem.empty(), problem);
+    ++(read.status.ok() ? answered : refused);
   }
   CHECK(refused > 25);
   CHECK(answered > 10);

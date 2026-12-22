@@ -69,8 +69,8 @@ Result<uint64_t> LogWriter::write_group(GroupHeader header, ByteSpan payload) {
   header.epoch = epoch_;
   header.group = next_group_;
   header.durable_group = durable_group_ + (VW_PLANT("wal.durable_group_too_high") ? 1 : 0);
-  const Bytes group = make_group(identity_, header, payload);
   const uint64_t at = offset_;
+  const Bytes group = make_group(identity_, {number_, at}, header, payload);
   // Before the write: a group that was written in part has used up its place and its number.
   offset_ += group.size();
   ++next_group_;

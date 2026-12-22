@@ -232,40 +232,108 @@ TEST_CASE("the manifest proves that groups up to safe_group existed") {
   CHECK(read_images({Image(10, 3, 51)}, 51, 51).refused("the manifest says that every group up to 51 was synced"));
 }
 
-TEST_CASE("a payload that contains a valid group of this database is only data") {
-  // The inner group starts on a block boundary and says that group 90 was safe.
-  Bytes payload(kBlock - 64);
-  const Bytes inner = raw_group({1, 3, 91, 1, 90, 1}, bytes_of("restored"));
-  payload.insert(payload.end(), inner.begin(), inner.end());
-  payload.resize(3 * kBlock);
-  const Read whole = nothing_dropped(read_images({Image(10, 3, 1).group(1, 0, payload)}));
-  CHECK(whole.numbers() == Numbers{1});
-  // Group 2 is torn. The inner group lies in the valid group 3, so it is not a proof.
-  const Read inside_valid = read_images({Image(10, 3, 1).group(1, 0).group(2, 1).group(3, 1, payload).damage(1)});
-  REQUIRE_OK(inside_valid.status);
-  CHECK(inside_valid.numbers() == Numbers{1});
-  // Known limit: inside the torn group itself nothing tells it from a real group. We refuse.
-  CHECK(read_images({Image(10, 3, 1).group(1, 0).group(2, 1, payload).damage(1)}).refused("group 91 in 00000010.wal at byte 12288"));
+namespace {
+
+// The block of group 91 in a log 00000010.wal of this database. It says that group 90 was safe.
+// The real writer wrote it, at byte 12288. A user can have it in a restored or copied log file.
+Bytes block_of_group_91() {
+  Disk original;
+  auto log = must(wal::LogWriter::create(original.fs, "db", sample_identity(), 10, 3, 89));
+  for (int i = 0; i < 3; ++i) {
+    REQUIRE(log.append(1, 1, 1, bytes_of("restored")).ok());
+    REQUIRE_OK(log.sync());
+  }
+  const Bytes file = *original.fs.content("db/00000010.wal");
+  return Bytes(file.begin() + 3 * kBlock, file.begin() + 4 * kBlock);
 }
 
-TEST_CASE("a payload that a user made up cannot look like a group") {
-  // Correct magic, epoch and numbers. The user does not know the secret and leaves it out.
-  Bytes payload(kBlock - 64);
-  ByteWriter fake;
-  fake.put_bytes(as_bytes("vwlg"));
-  const Bytes real = raw_group({1, 3, 91, 1, 90, 1}, bytes_of("fake"));
-  fake.put(crc32c(ByteSpan(real).subspan(8)));
-  fake.put_bytes(ByteSpan(real).subspan(8));
-  payload.insert(payload.end(), fake.span().begin(), fake.span().end());
-  // The real writer stores it, so writer and reader agree about the checksum. Then group 2 is torn.
+// Group 1 is good. Group 2 has `inner` in its payload, at byte 12288 + `shift` of the file, and its
+// first block is lost. Nothing was synced, so this is a plain crash.
+Read read_torn_group_with(const Bytes& inner, uint64_t shift) {
+  Bytes payload(kBlock - 64 + shift);
+  payload.insert(payload.end(), inner.begin(), inner.end());
   Disk disk;
   auto log = must(wal::LogWriter::create(disk.fs, "db", sample_identity(), 10, 3, 1));
   REQUIRE(log.append(1, 1, 1, bytes_of("one")).ok());
   REQUIRE(log.append(1, 2, 1, payload).ok());
+  const Read whole = nothing_dropped(disk.read(10));
+  CHECK(whole.numbers() == Numbers{1, 2});
+  CHECK(whole.payloads[1] == payload);
   disk.fs.overwrite("db/00000010.wal", 2 * kBlock, Bytes(kBlock));
-  const Read read = disk.read(10);
+  return disk.read(10);
+}
+
+}  // namespace
+
+TEST_CASE("a copy of a later group inside a torn payload is only data") {
+  for (const uint64_t blocks : Numbers{1, 2, 7}) {
+    const Read read = read_torn_group_with(block_of_group_91(), blocks * kBlock);
+    REQUIRE_OK(read.status);
+    CHECK(read.numbers() == Numbers{1});
+    CHECK(read.report.dropped_at == 2 * kBlock);
+  }
+  // Known limit: a copy at exactly its old position, in a file with its old number, is a group.
+  CHECK(read_torn_group_with(block_of_group_91(), 0).refused("group 91 in 00000010.wal at byte 12288"));
+}
+
+TEST_CASE("a payload that a user made up cannot look like a group") {
+  // Correct magic, epoch, numbers and place. The user does not know the secret and leaves it out.
+  Bytes fake = raw_group({10, 3 * kBlock}, {1, 3, 91, 1, 90, 1}, bytes_of("fake"));
+  ByteWriter covered;
+  covered.put(uint64_t{10});
+  covered.put(uint64_t{3 * kBlock});
+  covered.put_bytes(ByteSpan(fake).subspan(8));
+  const uint32_t checksum = crc32c(covered.span());
+  std::memcpy(fake.data() + 4, &checksum, sizeof checksum);
+  const Read read = read_torn_group_with(fake, 0);
   REQUIRE_OK(read.status);
   CHECK(read.numbers() == Numbers{1});
+}
+
+TEST_CASE("a group that was copied to another block or to another file is not valid") {
+  // Group 3 says that group 2 was safe. Group 2 is lost.
+  const auto with_group_3 = [](uint64_t file_number, uint64_t to_block, bool keep_original) {
+    Disk disk;
+    auto log = must(wal::LogWriter::create(disk.fs, "db", sample_identity(), 10, 3, 1));
+    for (int i = 0; i < 3; ++i) {
+      REQUIRE(log.append(1, 1, 1, bytes_of("group")).ok());
+      REQUIRE_OK(log.sync());
+    }
+    const Bytes file = *disk.fs.content("db/00000010.wal");
+    const Bytes group_3(file.begin() + 3 * kBlock, file.end());
+    disk.fs.overwrite("db/00000010.wal", 2 * kBlock, Bytes(keep_original ? kBlock : 2 * kBlock));
+    // The header of the other file is broken, so a valid group in it would be a reason to refuse.
+    if (file_number != 10) disk.put(wal::log_name(file_number), Bytes(6 * kBlock));
+    disk.fs.overwrite("db/" + wal::log_name(file_number), to_block * kBlock, group_3);
+    return disk.read(10);
+  };
+  CHECK(with_group_3(10, 3, false).refused("group 3 in 00000010.wal at byte 12288"));  // its own place
+  for (const uint64_t block : Numbers{2, 4, 5}) {
+    CAPTURE(block);
+    const Read same_file = with_group_3(10, block, false);
+    REQUIRE_OK(same_file.status);
+    CHECK(same_file.numbers() == Numbers{1});
+  }
+  for (const uint64_t block : Numbers{1, 3, 5}) {
+    CAPTURE(block);
+    const Read other_file = with_group_3(11, block, false);
+    REQUIRE_OK(other_file.status);
+    CHECK(other_file.numbers() == Numbers{1});
+  }
+  CHECK(with_group_3(11, 3, true).refused("group 3 in 00000010.wal at byte 12288"));  // the original still counts
+}
+
+TEST_CASE("a log file that was renamed to another number is refused with both names") {
+  Disk disk;
+  auto first = must(wal::LogWriter::create(disk.fs, "db", sample_identity(), 10, 3, 1));
+  REQUIRE(first.append(1, 1, 1, bytes_of("one")).ok());
+  REQUIRE_OK(first.sync());
+  auto second = must(wal::LogWriter::create(disk.fs, "db", sample_identity(), 11, 3, 2));
+  REQUIRE(second.append(1, 2, 1, bytes_of("two")).ok());
+  REQUIRE_OK(second.sync());
+  CHECK(nothing_dropped(disk.read(10)).numbers() == Numbers{1, 2});
+  REQUIRE_OK(disk.fs.rename("db/00000011.wal", "db/00000012.wal"));
+  CHECK(disk.read(10).refused("00000012.wal does not belong here: it was written as 00000011.wal"));
 }
 
 TEST_CASE("an error of the caller ends the reading and comes back unchanged") {

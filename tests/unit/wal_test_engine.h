@@ -132,7 +132,7 @@ class LogEngine {
   }
 
   void note_group(const wal::GroupHeader& header, const Bytes& payload) {
-    files.at(log_->number()).groups.push_back({header.durable_group, log_->size(), raw_group(header, payload)});
+    files.at(log_->number()).groups.push_back({header.durable_group, log_->size(), raw_group({log_->number(), log_->size()}, header, payload)});
     history.push_back(payload);
     last_is_seal_ = header.count == 0;
   }
@@ -174,29 +174,7 @@ inline bool holds(const Bytes& file, uint64_t at, const Bytes& part) {
   return at + part.size() <= file.size() && std::equal(part.begin(), part.end(), file.begin() + static_cast<std::ptrdiff_t>(at));
 }
 
-// Every written group whose bytes stand on a block boundary of `file`, from `at` on. It can be at its
-// own place, or be a copy in the payload of a damaged group: that copy still tells the truth about
-// what was synced. A copy inside a complete group is only data, so the search jumps over the group.
-struct FoundCopy {
-  uint64_t epoch;
-  const WrittenGroup* group;
-};
-inline std::vector<FoundCopy> find_groups(const LogEngine& engine, const Bytes& file, uint64_t at) {
-  std::vector<FoundCopy> found;
-  while (at < file.size()) {
-    const size_t before = found.size();
-    for (const auto& [number, written] : engine.files) {
-      for (const WrittenGroup& g : written.groups) {
-        if (found.size() == before && holds(file, at, g.bytes)) found.push_back({written.epoch, &g});
-      }
-    }
-    const uint64_t bytes = found.size() == before ? 1 : found.back().group->bytes.size();
-    at += (bytes + kBlock - 1) / kBlock * kBlock;
-  }
-  return found;
-}
-
-// The simple reference. It parses nothing: it knows what was written and compares bytes.
+// The simple reference. It parses nothing: it knows what was written where, and compares bytes.
 inline Expected expect(const LogEngine& engine) {
   Expected out;
   bool oldest_seen = false;
@@ -207,28 +185,33 @@ inline Expected expect(const LogEngine& engine) {
     const auto content = engine.fs.content("db/" + wal::log_name(number));
     if (number < engine.manifest.oldest || !content.has_value()) continue;
     const bool header = holds(*content, 0, written.header);
+    // A complete header of another file: the file was renamed, or a block went to the wrong file.
+    for (const auto& [other_number, other] : engine.files) {
+      if (other_number == number || !holds(*content, 0, other.header)) continue;
+      out.reasons.push_back("does not belong here: it was written as " + wal::log_name(other_number));
+      if (number == engine.manifest.oldest) return out;
+    }
     if (number == engine.manifest.oldest) {
       if (!header) return {{"the header of the oldest live log"}, 0, false};
       oldest_seen = true;
     }
     if (!oldest_seen) break;
+    const auto complete = [&](const WrittenGroup& g) { return holds(*content, g.at, g.bytes); };
     if (!header) {
-      if (!find_groups(engine, *content, 0).empty()) out.reasons.push_back("It was complete once");
+      if (std::ranges::any_of(written.groups, complete)) out.reasons.push_back("It was complete once");
       continue;
     }
     if (written.first_group != next) out.torn = true;
     if (!out.torn) epoch = written.epoch;
     if (out.torn && written.epoch == epoch) proofs.emplace_back(written.first_group - 1, "says that every group before");
-    uint64_t at = kBlock;
     for (const WrittenGroup& g : written.groups) {
-      if (out.torn) break;
-      at = g.at;
-      out.torn = !holds(*content, g.at, g.bytes);
-      if (!out.torn) ++next;
-    }
-    if (!out.torn) continue;
-    for (const FoundCopy& copy : find_groups(engine, *content, at)) {
-      if (copy.epoch == written.epoch) proofs.emplace_back(copy.group->durable, "was written when every group up to");
+      if (!complete(g)) {
+        out.torn = true;
+      } else if (out.torn) {
+        proofs.emplace_back(g.durable, "was written when every group up to");
+      } else {
+        ++next;
+      }
     }
   }
   if (!oldest_seen) return {{"the oldest live log"}, 0, false};

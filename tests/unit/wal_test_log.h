@@ -66,10 +66,25 @@ inline void repair_header(Bytes& file) {
   std::memcpy(file.data() + kBlock - 4, &checksum, sizeof checksum);
 }
 
-// The group without the zeros behind it.
-inline Bytes raw_group(const wal::GroupHeader& header, ByteSpan payload, const wal::Id16& secret = sample_identity().secret) {
+// Where a group stands: the checksum covers it.
+struct Spot {
+  uint64_t file;
+  uint64_t at;
+};
+inline uint32_t raw_checksum(const Spot& spot, ByteSpan from_byte_8) {
   ByteWriter out;
-  out.put_bytes(secret);
+  out.put_bytes(sample_identity().secret);
+  out.put(spot.file);
+  out.put(spot.at);
+  out.put_bytes(from_byte_8);
+  return crc32c_portable(out.span());
+}
+
+// The group without the zeros behind it.
+inline Bytes raw_group(const Spot& spot, const wal::GroupHeader& header, ByteSpan payload) {
+  ByteWriter out;
+  out.put_bytes(as_bytes("vwlg"));
+  out.put(uint32_t{0});
   out.put(static_cast<uint32_t>(payload.size()));
   out.put(header.count);
   out.put(header.epoch);
@@ -79,12 +94,8 @@ inline Bytes raw_group(const wal::GroupHeader& header, ByteSpan payload, const w
   out.put(header.time_ms);
   out.put(uint64_t{0});
   out.put_bytes(payload);
-  const uint32_t checksum = crc32c_portable(out.span());
-  ByteWriter group;
-  group.put_bytes(as_bytes("vwlg"));
-  group.put(checksum);
-  group.put_bytes(out.span().subspan(secret.size()));
-  return group.take();
+  out.patch(4, raw_checksum(spot, out.span().subspan(8)));
+  return out.take();
 }
 
 // A log file that a test builds by hand, with any numbers it likes.
@@ -96,7 +107,7 @@ class Image {
     return group_of_epoch(epoch_, group, durable, payload);
   }
   Image& group_of_epoch(uint64_t epoch, uint64_t group, uint64_t durable, const Bytes& payload = bytes_of("payload")) {
-    return add(raw_group({1, epoch, group, group * 10, durable, 5}, payload));
+    return add(raw_group(next(), {1, epoch, group, group * 10, durable, 5}, payload));
   }
   // Any bytes, and zeros up to the next block.
   Image& add(const Bytes& bytes) {
@@ -119,6 +130,7 @@ class Image {
     return *this;
   }
   uint64_t number() const { return number_; }
+  Spot next() const { return {number_, bytes_.size()}; }  // where the next group will stand
   uint64_t start(size_t index) const { return starts_.at(index); }
   const Bytes& bytes() const { return bytes_; }
 

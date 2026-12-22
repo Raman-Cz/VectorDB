@@ -17,6 +17,7 @@ namespace vw::wal {
 namespace {
 
 struct Log {
+  uint64_t number = 0;
   std::string name;
   std::unique_ptr<File> file;
   uint64_t size = 0;
@@ -98,6 +99,7 @@ class Reading {
 
   Result<Log> open(uint64_t number) {
     Log log;
+    log.number = number;
     log.name = log_name(number);
     auto file = fs_.open_read(join_path(folder_, log.name));
     if (!file.ok()) return Status(Code::kIoError, "open " + log.name + ": " + file.status().message());
@@ -126,7 +128,7 @@ class Reading {
       return damaged("the header of " + log.name + " is damaged: " + log.parsed.problem + ". It was complete once, because " +
                      numbered(group.header.group) + " is in " + place(log.name, group.at));
     };
-    VW_ASSIGN(const uint64_t used_end, scan_groups(*log.file, log.name, identity_, 0, log.size, refuse));
+    VW_ASSIGN(const uint64_t used_end, scan_groups(*log.file, log.number, identity_, 0, log.size, refuse));
     if (torn_) report_.dropped_bytes += used_end;
     VW_PROBE("wal.broken_header_ignored");
     return {};
@@ -180,7 +182,8 @@ class Reading {
     const GroupHeader& header = group->header;
     const uint64_t bytes = kGroupHeaderSize + group->length;
     VW_ASSIGN(const ByteSpan stored, window.get(log.end, bytes));
-    if (crc32c(stored.subspan(kGroupChecksumFrom), checksum_start(identity_)) != group->checksum) return false;
+    const uint32_t start = checksum_start(identity_, {log.number, log.end});
+    if (crc32c(stored.subspan(kGroupChecksumFrom), start) != group->checksum) return false;
     if (!epoch_fits(header, log)) return false;
     if (header.group > report_.next_group) {
       // A torn write cannot look like this: nothing with a higher number was ever at this place.
@@ -247,7 +250,7 @@ class Reading {
                             " was written when every group up to " + std::to_string(group.header.durable_group) +
                             " was synced");
     };
-    return scan_groups(*log.file, log.name, identity_, from, log.size, check);
+    return scan_groups(*log.file, log.number, identity_, from, log.size, check);
   }
 
   Fs& fs_;

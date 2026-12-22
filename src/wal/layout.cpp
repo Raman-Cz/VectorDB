@@ -28,7 +28,7 @@
 // | Position | Bytes  | Field         | Rule                                                       |
 // |----------|--------|---------------|------------------------------------------------------------|
 // | 0        | 4      | magic         | the letters "vwlg"                                         |
-// | 4        | 4      | checksum      | CRC32C of the 16 secret bytes, then of the bytes 8 to 63 + length |
+// | 4        | 4      | checksum      | CRC32C, see below                                          |
 // | 8        | 4      | length        | payload bytes, at most 68157440 (65 MiB)                   |
 // | 12       | 4      | count         | requests in the payload. 0 means a seal                    |
 // | 16       | 8      | epoch         | equal to the epoch in the file header                      |
@@ -39,6 +39,16 @@
 // | 56       | 8      | zero          | a reader ignores it. The checksum covers it                |
 // | 64       | length | payload       | any bytes                                                  |
 // |          |        | zeros         | up to the next multiple of 4096. No checksum covers them. A reader ignores them, and they can be missing at the end of the file |
+//
+// Checksum of a group: CRC32C of these bytes, one after the other. The first three are not stored in
+// the group.
+//
+// | Bytes       | Part                                                                               |
+// |-------------|------------------------------------------------------------------------------------|
+// | 16          | the secret of the database, from the manifest                                      |
+// | 8           | the file number                                                                    |
+// | 8           | the position of the group in the file                                              |
+// | 56 + length | the bytes 8 to 63 + length of the group                                            |
 #include "wal/layout.h"
 
 #include <algorithm>
@@ -131,11 +141,17 @@ ParsedFileHeader parse_file_header(ByteSpan block, const Identity& identity, uin
   return {ParsedFileHeader::State::kValid, header, ""};
 }
 
-uint32_t checksum_start(const Identity& identity) {
-  return VW_PLANT("wal.secret_left_out") ? 0 : crc32c(identity.secret);
+uint32_t checksum_start(const Identity& identity, const Place& place) {
+  ByteWriter start;
+  if (!VW_PLANT("wal.secret_left_out")) start.put_bytes(identity.secret);
+  if (!VW_PLANT("wal.place_left_out")) {
+    start.put(place.file_number);
+    start.put(place.at);
+  }
+  return crc32c(start.span());
 }
 
-Bytes make_group(const Identity& identity, const GroupHeader& header, ByteSpan payload) {
+Bytes make_group(const Identity& identity, const Place& place, const GroupHeader& header, ByteSpan payload) {
   VW_CHECK(payload.size() <= kMaxPayload);
   ByteWriter out;
   out.put_bytes(as_bytes(kGroupMagic));
@@ -149,7 +165,7 @@ Bytes make_group(const Identity& identity, const GroupHeader& header, ByteSpan p
   out.put(header.time_ms);
   out.put(uint64_t{0});
   VW_CHECK(out.size() == kGroupHeaderSize);
-  const uint32_t head = crc32c(out.span().subspan(kGroupChecksumFrom), checksum_start(identity));
+  const uint32_t head = crc32c(out.span().subspan(kGroupChecksumFrom), checksum_start(identity, place));
   out.patch(4, crc32c(payload, head));
   // One allocation of the final size. A payload can have 65 MiB, and a growing buffer would need twice that.
   Bytes group(round_up_to_block(kGroupHeaderSize + payload.size()));

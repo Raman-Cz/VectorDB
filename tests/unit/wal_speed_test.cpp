@@ -35,9 +35,9 @@ void measure_reading(uint64_t payload_size, bool torn) {
     auto file = must(fs.create(path));
     Bytes image = Image(2, 1, 1).group(1, 0).damage(0).bytes();
     REQUIRE_OK(file->write_at(0, image));
-    const Bytes group = raw_group({1, 1, 2, 1, 0, 1}, payload);
     uint64_t at = image.size();
     while (at < (uint64_t{256} << 20)) {
+      const Bytes group = raw_group({2, at}, {1, 1, 2, 1, 0, 1}, payload);
       REQUIRE_OK(file->write_at(at, group));
       at += (group.size() + kBlock - 1) / kBlock * kBlock;
     }
@@ -68,7 +68,7 @@ void measure_claims() {
   const TempFolder folder;
   Fs& fs = real_env().fs;
   Bytes image = raw_header(2, 1, 1);
-  Bytes claim = raw_group({1, 1, 2, 1, 1, 1}, {});
+  Bytes claim = raw_group({2, 0}, {1, 1, 2, 1, 1, 1}, {});
   const auto length = static_cast<uint32_t>(wal::kMaxPayload);
   std::memcpy(claim.data() + 8, &length, sizeof length);
   claim.resize(kBlock);
