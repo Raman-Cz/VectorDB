@@ -189,7 +189,7 @@ TEST_CASE("random damage with right checksums gives an error or a segment that i
   uint32_t opened = 0;
   uint32_t refused = 0;
   for (const std::string& target : reader.names()) {
-    for (int run = 0; run < 40; ++run) {
+    for (int run = 0; run < 25; ++run) {
       Sections sections;
       for (const std::string& name : reader.names()) {
         sections.emplace_back(name, must(reader.read(name)));

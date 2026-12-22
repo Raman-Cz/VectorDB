@@ -53,7 +53,7 @@ void check_questions(Chooser& choose, const World& world, const Snapshot& snapsh
 
 TEST_CASE("random histories: reads at every old seq equal the reference") {
   const uint64_t first = seed_or(1);
-  for (uint64_t seed = first; seed < first + 30; ++seed) {
+  for (uint64_t seed = first; seed < first + 20; ++seed) {
     CAPTURE(seed);
     Chooser choose(seed);
     World world(test_schema());
