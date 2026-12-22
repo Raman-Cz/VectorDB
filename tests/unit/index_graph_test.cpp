@@ -348,8 +348,9 @@ TEST_CASE("several threads can replace the entry of a graph during the build") {
     params.check_queries = 2;
     params.seed = seed;
     const Graph graph = must(Graph::build(data.set(), codes, params, pool));
-    const Result<SearchResult> all =
-        index::search_graph(graph, data.set(), codes, data.queries[0], 1500, kNoLimit, {.k = 1500});
+    SearchOptions options;
+    options.k = 1500;
+    const auto all = index::search_graph(graph, data.set(), codes, data.queries[0], 1500, kNoLimit, options);
     CHECK(must(all).hits.size() == 1500);  // every row is reachable or listed
   }
 }
