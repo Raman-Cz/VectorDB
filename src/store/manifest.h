@@ -1,7 +1,7 @@
-// The one small file that says what the database consists of.
+// The one small file that says what the database consists of. It has at most kMaxManifestSize bytes.
 // Promise: publish() replaces the manifest in one step. After a crash the folder holds the old
 // one or the new one, complete. A damaged manifest is an error and never "an empty database".
-// Design: docs/DESIGN.md sections 6 and 7.
+// Design: docs/DESIGN.md sections 6 and 7. The stored form is the table at the top of manifest.cpp.
 #pragma once
 
 #include <cstdint>
@@ -46,17 +46,33 @@ struct Manifest {
   friend bool operator==(const Manifest&, const Manifest&) = default;
 };
 
-// Rules that hold for every manifest: unique numbers and names, marks inside their segment and
-// in rising order, segments of known collections, numbers below next_file_number.
+// Rules that hold for every manifest. A broken one is kInvalidArgument.
+// - Each schema passes check_schema. Collection numbers and names are unique, and the numbers are
+//   below next_collection.
+// - File numbers (segments, graphs, oldest log) are above 0, unique and below next_file_number.
+// - A segment belongs to a known collection. Its marks rise and are below its row count. Without
+//   marks, oldest_mark_ms is 0.
+// - A graph belongs to a vector field of the schema, or to a field number that was given out once
+//   and is not in the schema any more. A drop changes only the schema: the segment keeps the graph
+//   of the dropped field until a merge rewrites it, and the manifest must be valid until then.
+// - first_group is above 0 and at most durable_group + 1, because a log is synced before the next
+//   one starts.
+// - purge_completed <= purge_started <= flushed_seq.
 Status check_manifest(const Manifest& manifest);
 
-// kNotFound if there is no manifest, kDamaged if it fails any check.
+// kNotFound if there is no manifest, kDamaged if it fails any check, also if it is empty or cut.
+// kIoError if a read failed. A left-over MANIFEST.tmp is ignored.
+// Memory: a mark takes at least 1 bit in the file and 4 bytes in SegmentEntry::marks. So 64 MiB hold
+// at most 536,870,912 marks, and they take at most 2 GiB. Only a hostile file comes near to that.
 Result<Manifest> read_manifest(Fs& fs, const std::string& folder);
 
 // Writes MANIFEST.tmp, syncs it, renames it to MANIFEST, syncs the folder. Every file that the
 // manifest names must already be safe.
-// Error kResourceExhausted: the disk was full while MANIFEST.tmp was written. The function removed
-// it, the old manifest still counts, and the caller may go on and try again later.
+// Error kResourceExhausted: the disk was full while MANIFEST.tmp was written. The old manifest still
+// counts, and the caller may go on and try again later. The function removes MANIFEST.tmp. A full
+// disk can refuse that too, but a left-over file does no harm: the next publish removes it first.
+// Error kTooLarge: the manifest needs more than kMaxManifestSize. The rest is as for a full disk.
+// Error kInvalidArgument: the manifest breaks a rule of check_manifest. The disk was not touched.
 // Any other error: the state on disk is unknown. The caller stops writing and deletes nothing.
 Status publish_manifest(Fs& fs, const std::string& folder, const Manifest& manifest);
 
