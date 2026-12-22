@@ -11,6 +11,7 @@
 #include "engine/segment.h"
 #include "fuzz_files.h"
 #include "fuzz_sections.h"
+#include "store/manifest.h"
 
 namespace vw::fuzz {
 
@@ -68,6 +69,24 @@ inline store::SegmentContent seed_content(const store::Schema& schema, uint32_t 
   auto content = build_content(schema, {pick}, kKey, pool);
   VW_CHECK(content.ok());
   return std::move(content).value();
+}
+
+// The manifest of a database with one segment of 40 rows and a log.
+inline store::Manifest base_manifest(uint64_t segment_bytes) {
+  store::Manifest manifest;
+  manifest.database_id = kDatabase;
+  manifest.secret.fill(9);
+  manifest.generation = 3;
+  manifest.epoch = 5;
+  manifest.next_file_number = 91;
+  manifest.next_collection = 2;
+  manifest.flushed_seq = 50;
+  manifest.oldest_log = 90;
+  manifest.first_group = 4;
+  manifest.durable_group = 3;
+  manifest.schemas = {fuzz_schema()};
+  manifest.segments = {{kSegmentNumber, 1, 40, segment_bytes, {}, {1, 5, 20}, 5}};
+  return manifest;
 }
 
 }  // namespace vw::fuzz

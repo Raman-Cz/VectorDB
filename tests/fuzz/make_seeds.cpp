@@ -6,6 +6,7 @@
 #include <map>
 #include <random>
 
+#include "engine/request.h"
 #include "engine/segment_sections.h"
 #include "fs/sim_fs.h"
 #include "fuzz_schema.h"
@@ -172,6 +173,43 @@ void segment_seeds() {
   }
 }
 
+Section group_of(const std::vector<Request>& requests) {
+  ByteWriter out;
+  out.put(static_cast<uint32_t>(requests.size()));
+  for (const Request& request : requests) write_request(out, request);
+  return {"group", out.take()};
+}
+void request_seeds() {
+  const store::Schema schema = fuzz_schema();
+  const auto rows = [&](uint32_t from, uint32_t to) {
+    PutRows put{1, {}};
+    for (uint32_t i = from; i < to; ++i) put.rows.push_back(must(prepare_row(schema, seed_row(i))).stored);
+    return put;
+  };
+  store::Schema second = schema;  // a new collection
+  second.collection = 2;
+  second.name = "second";
+  second.version = 52;
+  store::Schema changed = schema;  // one field less, and one more
+  changed.version = 53;
+  changed.vectors.pop_back();
+  changed.fields.push_back({9, "more", 2});
+  changed.next_field_id = 10;
+  PutRows other = rows(60, 62);
+  other.collection = 2;
+  add("requests", pack({group_of({rows(38, 44)})}));
+  add("requests", pack({group_of({rows(0, 1), DeleteRows{1, {"row-0", "row-7"}}}), group_of({rows(0, 1)})}));
+  add("requests", pack({group_of({DeleteRows{1, {"row-2"}}, SetSchema{second}, SetSchema{changed}}), group_of({other})}));
+  add("requests", pack({group_of({rows(50, 51), DropCollection{1}}), {"last log", {}}}));
+  SimFs disk(1);
+  VW_CHECK(disk.create_folder("db").ok());
+  const uint64_t bytes = must(store::write_segment(disk, "db", kDatabase, kSegmentNumber, kKey, seed_content(schema, 40)));
+  VW_CHECK(store::publish_manifest(disk, "db", base_manifest(bytes)).ok());
+  Sections manifest = sections_of(must(disk.open_read("db/MANIFEST")), {store::FileKind::kManifest, kDatabase, 0});
+  manifest.push_back(group_of({rows(38, 44)}));
+  add("requests", pack(manifest));
+}
+
 void word_seeds() {
   for (const char* text : {"Red blue, RED! x2 1.5", "\xC3\x89t\xC3\xA9 \xC5\x81\xC3\x93" "D\xC5\xB9 stra\xC3\x9F" "e",
                            "\xE4\xB8\xAD\xE6\x96\x87\xE5\xAD\x97 \xE3\x81\x8B\xE3\x81\xAA \xED\x95\x9C",
@@ -206,6 +244,7 @@ int main(int argc, char** argv) {
   text_seeds();
   field_seeds();
   segment_seeds();
+  request_seeds();
   word_seeds();
   choice_seeds();
   for (const auto& [target, inputs] : seeds) {
