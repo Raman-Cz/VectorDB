@@ -5,6 +5,7 @@
 #include <map>
 #include <thread>
 
+#include "store_test_disks.h"
 #include "store_test_memory.h"
 #include "store_test_segments.h"
 
@@ -61,7 +62,7 @@ TEST_CASE("after a power cut at any operation of write_segment, a segment gives 
   must(write_sample(plain, content));
   const auto lines = plain.trace();
   CHECK(std::ranges::count_if(lines, [](const std::string& line) { return line.find(" write ") != std::string::npos; }) >= 4);
-  std::map<Seen, int> count;
+  std::map<Seen, uint64_t> count;
   for (uint64_t op = before + 1; op <= plain.operations(); ++op) {
     for (uint64_t seed = 1; seed <= seeds(200); ++seed) {
       CAPTURE(op);
@@ -81,8 +82,8 @@ TEST_CASE("after a power cut at any operation of write_segment, a segment gives 
       ++count[seen];
     }
   }
-  CHECK(count[Seen::kRefused] > 50);
-  CHECK(count[Seen::kComplete] > 10);
+  CHECK(count[Seen::kRefused] > seeds(200));
+  CHECK(count[Seen::kComplete] > seeds(200) / 20);
 }
 
 TEST_CASE("a segment with a right end and a torn text opens, and only the torn text is damage") {
@@ -129,6 +130,16 @@ TEST_CASE("after a failed write, a failed sync or a full disk, the segment does 
     const Seen seen = look(fs, content);
     CHECK((seen == Seen::kNothing || seen == Seen::kRefused));
   }
+}
+
+TEST_CASE("a segment is synced once, completely, and after its last write") {
+  SimFs disk(1);
+  REQUIRE_OK(disk.create_folder("db"));
+  RecordingFs fs(disk);
+  must(write_sample(fs, content_for_faults()));
+  std::vector<std::string>& calls = fs.calls;
+  calls.erase(std::ranges::unique(calls).begin(), calls.end());  // several writes become one word
+  CHECK(calls == std::vector<std::string>{"create", "write", "sync full"});
 }
 
 TEST_CASE("an unreadable segment is a read error and not damage") {

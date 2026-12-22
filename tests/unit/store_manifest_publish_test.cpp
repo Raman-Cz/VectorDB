@@ -99,7 +99,7 @@ TEST_CASE("one sync for each file is enough: the manifest is complete, and no wr
   int valid_end = 0;
   int torn = 0;
   for (uint64_t op = 1; op <= 12; ++op) {
-    for (uint64_t seed = 1; seed <= 300; ++seed) {
+    for (uint64_t seed = 1; seed <= seeds(300); ++seed) {
       SimFs fs(seed);
       prepare(fs);
       fs.crash_at(fs.operations() + op);
@@ -125,5 +125,7 @@ TEST_CASE("one sync for each file is enough: the manifest is complete, and no wr
   }
   CAPTURE(valid_end);
   CHECK(valid_end > 0);
-  CHECK(torn > 0);  // the price of one sync: the end can arrive without the body
+  // The price of one sync: the end can arrive without the body. That is rare, so the few seeds of the
+  // debug build do not show it. The container test about the only sync shows it in every build.
+  if (seeds(300) == 300) CHECK(torn > 0);
 }

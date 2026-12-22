@@ -76,11 +76,10 @@ const std::vector<std::string> kNumberSections = {"rows", "ids.starts", "metadat
 TEST_CASE("one flipped bit in a segment is never a wrong answer") {
   const SegmentContent content = sample_content(4);
   const Bytes good = segment_bytes(content);
+  OneFile disk(good);
   for (uint64_t at = 0; at < good.size(); ++at) {
     CAPTURE(at);
-    Bytes bad = good;
-    bad[at] = static_cast<uint8_t>(bad[at] ^ (1U << (at % 8)));
-    OneFile disk(bad);
+    const OneFlip flip(disk, at * 8 + at % 8);
     const auto reader = open_sample(disk.fs());
     if (!reader.ok()) {
       CHECK_CODE(reader.status(), Code::kDamaged);
@@ -112,7 +111,7 @@ TEST_CASE("a segment of another number or database is refused") {
 TEST_CASE("every number of a segment can be replaced by any other without a crash") {
   const Bytes good = segment_bytes(sample_content(5));
   int refused = 0;
-  int opened = 0;
+  int opened = 0;  // of the files that really changed
   for (const std::string& name : kNumberSections) {
     CAPTURE(name);
     size_t size = 0;
@@ -126,19 +125,20 @@ TEST_CASE("every number of a segment can be replaced by any other without a cras
           put_at(bytes, at, value);
           if (name.ends_with("present")) bytes.resize(size);
         });
+        if (bad == good) continue;
         OneFile disk(bad);
         const auto reader = open_sample(disk.fs());
         ++(reader.ok() ? opened : refused);
         if (reader.ok()) {
           use_everything(*reader.value());
         } else {
-          CHECK_CODE(reader.status(), Code::kDamaged);
+          check_refused_by_a_rule(reader.status());
         }
       }
     }
   }
   CHECK(refused > 200);
-  CHECK(opened > 10);  // for example the value that was already there
+  CHECK(opened > 10);  // for example another valid row number
 }
 
 TEST_CASE("a section that is too short, too long or missing is refused") {
@@ -255,8 +255,9 @@ TEST_CASE("random changes of a segment with right checksums never crash the read
   const uint64_t seed = seed_or(17);
   CAPTURE(seed);
   std::mt19937_64 random(seed);
-  int opened = 0;
-  for (int run = 0; run < 4000; ++run) {
+  uint64_t opened = 0;
+  uint64_t refused = 0;
+  for (uint64_t run = 0; run < seeds(4000); ++run) {
     CAPTURE(run);
     Bytes bad = good;
     for (uint64_t changes = 1 + random() % 3; changes > 0; --changes) {
@@ -264,14 +265,16 @@ TEST_CASE("random changes of a segment with right checksums never crash the read
       bad[at] = random() % 2 == 0 ? static_cast<uint8_t>(random()) : static_cast<uint8_t>(random() % 2 * 0xFF);
     }
     repair(bad, l);
+    if (bad == good) continue;
     OneFile disk(bad);
     const auto reader = open_sample(disk.fs());
+    ++(reader.ok() ? opened : refused);
     if (reader.ok()) {
-      ++opened;
       use_everything(*reader.value());
     } else {
-      CHECK_CODE(reader.status(), Code::kDamaged);
+      check_refused_by_a_rule(reader.status());
     }
   }
-  CHECK(opened > 100);  // changed texts, metadata and floats are valid content
+  CHECK(opened > seeds(4000) / 40);  // changed texts, metadata and floats are valid content
+  CHECK(refused > seeds(4000) / 40);
 }

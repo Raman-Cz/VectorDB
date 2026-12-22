@@ -77,6 +77,19 @@ class OneFile {
   std::string path_;
 };
 
+// Flips one bit of the file, and flips it back at the end of the scope.
+class OneFlip {
+ public:
+  OneFlip(OneFile& file, uint64_t bit) : file_(file), bit_(bit) { REQUIRE(file_.fs().flip_bit(file_.path(), bit_)); }
+  ~OneFlip() { file_.fs().flip_bit(file_.path(), bit_); }
+  OneFlip(const OneFlip&) = delete;
+  OneFlip& operator=(const OneFlip&) = delete;
+
+ private:
+  OneFile& file_;
+  uint64_t bit_;
+};
+
 inline Bytes container_bytes(const Sections& sections, const FileIdentity& identity = sample_identity()) {
   SimFs fs(1);
   REQUIRE_OK(fs.create_folder("db"));

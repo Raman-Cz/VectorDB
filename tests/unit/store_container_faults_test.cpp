@@ -58,7 +58,7 @@ Seen look(SimFs& fs, const Sections& sections = kSections) {
 
 TEST_CASE("after a power cut at any operation, a file gives right bytes or damage, and never wrong bytes") {
   const auto [before, after] = operations_of_write();
-  std::map<Seen, int> count;
+  std::map<Seen, uint64_t> count;
   for (uint64_t op = before + 1; op <= after; ++op) {
     for (uint64_t seed = 1; seed <= seeds(200); ++seed) {
       CAPTURE(op);
@@ -78,8 +78,8 @@ TEST_CASE("after a power cut at any operation, a file gives right bytes or damag
       ++count[seen];
     }
   }
-  CHECK(count[Seen::kRefused] > 50);
-  CHECK(count[Seen::kComplete] > 10);
+  CHECK(count[Seen::kRefused] > seeds(200));
+  CHECK(count[Seen::kComplete] > seeds(200) / 20);
 }
 
 TEST_CASE("a power cut in the only sync can leave a right end behind a torn body, and check_all finds it") {
@@ -87,8 +87,9 @@ TEST_CASE("a power cut in the only sync can leave a right end behind a torn body
   // damaged one by one.
   const Sections sections = {{"body", pattern(3 * 4096)}};
   const uint64_t last = operations_of_write(sections).second;
-  std::map<Seen, int> count;
-  for (uint64_t seed = 1; seed <= 4000; ++seed) {
+  std::map<Seen, uint64_t> count;
+  const uint64_t last_seed = std::max<uint64_t>(1500, seeds(4000));  // about 1 of 120 gives such a file
+  for (uint64_t seed = 1; seed <= last_seed; ++seed) {
     CAPTURE(seed);
     SimFs fs(seed);
     prepared(fs);
@@ -99,7 +100,7 @@ TEST_CASE("a power cut in the only sync can leave a right end behind a torn body
   }
   CAPTURE(count[Seen::kRefused]);
   CAPTURE(count[Seen::kComplete]);
-  CHECK(count[Seen::kTorn] > 10);
+  CHECK(count[Seen::kTorn] > last_seed / 400);
 }
 
 TEST_CASE("a finished container in a synced folder survives every power cut") {

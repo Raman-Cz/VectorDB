@@ -21,6 +21,19 @@ void expect_damaged(const Bytes& bytes, const std::string& words) {
   CHECK_MESSAGE(result.status().message().find(words) != std::string::npos, result.status().message());
 }
 
+// Gives a schema so many fields of each kind, with valid numbers and names.
+void fill(Schema& schema, uint32_t vectors, uint32_t texts, uint32_t fields) {
+  schema.vectors.clear();
+  schema.texts.clear();
+  schema.fields.clear();
+  uint32_t next = 1;
+  for (uint32_t i = 0; i < vectors; ++i, ++next) schema.vectors.push_back({next, std::to_string(next), 4, 1, ""});
+  for (uint32_t i = 0; i < texts; ++i, ++next) schema.texts.push_back({next, std::to_string(next)});
+  for (uint32_t i = 0; i < fields; ++i, ++next) schema.fields.push_back({next, std::to_string(next), 1});
+  schema.next_field_id = next;
+  schema.default_vector = 0;
+}
+
 // The sample manifest with one changed section and correct checksums.
 Bytes with_section(const std::string& name, const std::function<void(Bytes&)>& change) {
   OneFile disk(manifest_bytes(sample_manifest()), "MANIFEST");
@@ -111,6 +124,16 @@ TEST_CASE("each rule of check_manifest is checked") {
   refused("purge", [](Manifest& m) { m.purge_completed = m.purge_started + 1; });
   refused("purge", [](Manifest& m) { m.purge_started = m.flushed_seq + 1; });
   refused("default vector", [](Manifest& m) { m.schemas[0].default_vector = 3; });  // check_schema is called
+  // The limits of a schema. The numbers are written here a second time.
+  const std::string long_name(513, 'n');
+  refused("collection name is empty or too long", [&](Manifest& m) { m.schemas[0].name = long_name; });
+  refused("name of a vector field is too long", [&](Manifest& m) { m.schemas[0].vectors[0].name = long_name; });
+  refused("name of a text field is too long", [&](Manifest& m) { m.schemas[0].texts[0].name = long_name; });
+  refused("name of a metadata field is too long", [&](Manifest& m) { m.schemas[0].fields[0].name = long_name; });
+  refused("model name of v1 is too long", [&](Manifest& m) { m.schemas[0].vectors[0].model = long_name; });
+  refused("too many vector fields", [](Manifest& m) { fill(m.schemas[0], 17, 0, 0); });
+  refused("too many text fields", [](Manifest& m) { fill(m.schemas[0], 0, 257, 0); });
+  refused("too many metadata fields", [](Manifest& m) { fill(m.schemas[0], 0, 0, 257); });
   refused("not below the next one", [](Manifest& m) { m.next_collection = 7; });
   refused("same number", [](Manifest& m) { m.schemas[1].collection = 7; });
   refused("same name", [](Manifest& m) { m.schemas[1].name = "docs"; });
@@ -147,7 +170,14 @@ TEST_CASE("the largest allowed numbers are not refused") {
   m.next_file_number = 41;
   m.segments[1].marks = {19};
   m.oldest_log = 40;
+  fill(m.schemas[0], 16, 256, 256);
+  const std::string longest(512, 'n');
+  m.schemas[0].name = longest;
+  m.schemas[0].vectors[0] = {1, longest, 8192, 1, longest};
+  m.schemas[0].texts[0].name = longest;
+  m.schemas[0].fields[0].name = longest;
   REQUIRE_OK(check_manifest(m));
+  round_trip(m);
 }
 
 TEST_CASE("a missing manifest is not found, and an empty or cut one is damaged") {
@@ -164,14 +194,16 @@ TEST_CASE("a missing manifest is not found, and an empty or cut one is damaged")
 
 TEST_CASE("one flipped bit at any byte of a manifest is damage") {
   const Bytes good = manifest_bytes(sample_manifest());
-  CHECK(must(read_bytes(good)) == sample_manifest());
+  OneFile disk(good, "MANIFEST");
+  CHECK(must(read_manifest(disk.fs(), "db")) == sample_manifest());
   for (uint64_t at = 0; at < good.size(); ++at) {
     CAPTURE(at);
     const bool each_bit = at < 64 || at >= kHeader - 4;
     for (unsigned bit = each_bit ? 0 : at % 8; bit < 8; bit += each_bit ? 1 : 8) {
-      Bytes bad = good;
-      bad[at] = static_cast<uint8_t>(bad[at] ^ (1U << bit));
-      expect_damaged(bad, "MANIFEST: ");
+      const OneFlip flip(disk, at * 8 + bit);
+      const auto result = read_manifest(disk.fs(), "db");
+      REQUIRE_FALSE(result.ok());
+      CHECK_CODE(result.status(), Code::kDamaged);
     }
   }
 }
@@ -252,8 +284,9 @@ TEST_CASE("random changes of a manifest with right checksums give damage or a va
   const uint64_t seed = seed_or(23);
   CAPTURE(seed);
   std::mt19937_64 random(seed);
-  int opened = 0;
-  for (int run = 0; run < 5000; ++run) {
+  uint64_t opened = 0;
+  uint64_t refused = 0;
+  for (uint64_t run = 0; run < seeds(5000); ++run) {
     CAPTURE(run);
     Bytes bad = good;
     for (uint64_t changes = 1 + random() % 3; changes > 0; --changes) {
@@ -261,13 +294,15 @@ TEST_CASE("random changes of a manifest with right checksums give damage or a va
       bad[at] = random() % 2 == 0 ? static_cast<uint8_t>(random()) : static_cast<uint8_t>(random() % 2 * 0xFF);
     }
     repair(bad, l);
+    if (bad == good) continue;
     const auto manifest = read_bytes(bad);
+    ++(manifest.ok() ? opened : refused);
     if (manifest.ok()) {
-      ++opened;
       REQUIRE_OK(check_manifest(manifest.value()));
     } else {
-      CHECK_CODE(manifest.status(), Code::kDamaged);
+      check_refused_by_a_rule(manifest.status());
     }
   }
-  CHECK(opened > 100);
+  CHECK(opened > seeds(5000) / 50);
+  CHECK(refused > seeds(5000) / 5);
 }

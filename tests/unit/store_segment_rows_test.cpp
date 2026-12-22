@@ -182,6 +182,15 @@ TEST_CASE("content that breaks a rule is refused before a file exists") {
   });
 }
 
+TEST_CASE("the largest number of sections and the longest name of index bytes work") {
+  SegmentContent c = rows_with_ids({"a"});  // 5 sections: rows, and starts and bytes of ids and metadata
+  c.extra[std::string(122, 'x')] = pattern(9);
+  for (int i = 0; c.extra.size() < 4096 - 5; ++i) c.extra[std::to_string(i)] = {};
+  round_trip(c);
+  c.extra["one more"] = {};
+  expect_refused(c, "too many fields");
+}
+
 TEST_CASE("file number 0, an existing file and a missing folder are refused") {
   SimFs fs(1);
   CHECK_CODE(write_sample(fs, {}).status(), Code::kNotFound);
