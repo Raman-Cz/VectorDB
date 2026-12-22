@@ -62,7 +62,7 @@ class Scan {
       open_.push({{block, parsed->header}, block + kGroupHeaderSize + parsed->length, parsed->checksum, ~run_});
     }
     VW_TRY(pass(end));
-    note_used(piece);
+    if (const uint64_t used = used_bytes(piece); used > 0) used_end_ = piece_at_ + used;
     return {};
   }
   uint64_t used_end() const { return used_end_; }
@@ -84,10 +84,6 @@ class Scan {
   void add_bytes(uint64_t position) {
     run_ = crc32c(piece_.subspan(position_ - piece_at_, position - position_), run_);
     position_ = position;
-  }
-  void note_used(ByteSpan piece) {
-    const auto last = std::find_if(piece.rbegin(), piece.rend(), [](uint8_t byte) { return byte != 0; });
-    if (last != piece.rend()) used_end_ = piece_at_ + static_cast<uint64_t>(piece.rend() - last);
   }
 
   const uint64_t number_;
@@ -113,6 +109,11 @@ uint32_t skip_zeros(uint32_t state, uint64_t count) {
     power = multiply(power, power);
   }
   return state;
+}
+
+uint64_t used_bytes(ByteSpan bytes) {
+  const auto last = std::find_if(bytes.rbegin(), bytes.rend(), [](uint8_t byte) { return byte != 0; });
+  return static_cast<uint64_t>(bytes.rend() - last);
 }
 
 Status read_fully(File& file, const std::string& name, uint64_t offset, std::span<uint8_t> out) {

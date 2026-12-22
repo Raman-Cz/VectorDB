@@ -236,20 +236,15 @@ inline Expected expect(const LogEngine& engine) {
     if (number < engine.manifest.oldest || !content.has_value()) continue;
     const bool only_header = content->size() <= kBlock;  // such a file never held a group
     const WrittenHeader* header = shown_header(engine, *content);
-    if (header != nullptr && header->number != number) {
-      // A long file was renamed, or a block went to the wrong file. A short one is only new.
-      if (!only_header) out.reasons.push_back("does not belong here: it was written as " + wal::log_name(header->number));
-      header = nullptr;
-    }
+    if (header != nullptr && header->number != number) header = nullptr;
     if (number == engine.manifest.oldest) {
-      if (!out.reasons.empty()) return out;
       if (header == nullptr) return {{"the header of the oldest live log"}, 0, false};
       oldest_seen = true;
     }
     if (!oldest_seen) break;
-    const auto complete = [&](const WrittenGroup& g) { return holds(*content, g.at, g.bytes); };
     if (header == nullptr) {
-      if (std::ranges::any_of(written.groups, complete)) out.reasons.push_back("It was complete once");
+      // The header was synced before the first group. A short file is only new.
+      if (!only_header) out.reasons.push_back("It was complete once");
       continue;
     }
     if (header->first_group < next) {
@@ -261,7 +256,7 @@ inline Expected expect(const LogEngine& engine) {
     if (!out.torn) epoch = header->epoch;
     if (out.torn && header->epoch == epoch) proofs.emplace_back(header->first_group - 1, "says that every group before");
     for (const WrittenGroup& g : written.groups) {
-      if (!complete(g)) {
+      if (!holds(*content, g.at, g.bytes)) {
         out.torn = true;
       } else if (out.torn) {
         proofs.emplace_back(g.durable, "was written when every group up to");

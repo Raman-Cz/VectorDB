@@ -7,8 +7,7 @@
 // | Groups | 4096, then the end of the group before   | 64 + length, plus zeros up to a multiple of 4096 |
 //
 // File header. Magic, format version, reader flags and checksum stay at these positions in every
-// later version. They are at the same positions as in the container file. Database id and file
-// number stay too, so that a reader can tell a log of a newer program from old bytes on the disk.
+// later version. They are at the same positions as in the container file.
 //
 // | Position | Bytes | Field          | Rule                                                       |
 // |----------|-------|----------------|------------------------------------------------------------|
@@ -70,8 +69,8 @@ constexpr uint32_t kFormatVersion = 1;
 constexpr uint64_t kUsedFileHeader = 64;
 constexpr uint64_t kFileChecksumAt = kBlockSize - 4;
 
-ParsedFileHeader broken(std::string problem) {
-  return {ParsedFileHeader::State::kBroken, {}, std::move(problem)};
+ParsedFileHeader wrong(std::string problem) {
+  return {ParsedFileHeader::State::kWrong, {}, std::move(problem)};
 }
 ParsedFileHeader refused(std::string problem) {
   return {ParsedFileHeader::State::kRefused, {}, std::move(problem)};
@@ -112,9 +111,9 @@ Bytes make_file_header(const Identity& identity, const FileHeader& header) {
 }
 
 ParsedFileHeader parse_file_header(ByteSpan block, const Identity& identity, uint64_t expected_number) {
-  if (block.size() < kBlockSize) return broken("the file has only " + std::to_string(block.size()) + " bytes");
+  if (block.size() < kBlockSize) return wrong("the file has only " + std::to_string(block.size()) + " bytes");
   ByteReader in(block);
-  if (as_text(in.get_bytes(kFileMagic.size())) != kFileMagic) return broken("its first 8 bytes are not those of a log");
+  if (as_text(in.get_bytes(kFileMagic.size())) != kFileMagic) return wrong("its first 8 bytes are not those of a log");
   const auto version = in.get<uint32_t>();
   const auto reader_flags = in.get<uint32_t>();
   static_cast<void>(in.get<uint32_t>());  // writer flags: we never change an existing log
@@ -125,13 +124,8 @@ ParsedFileHeader parse_file_header(ByteSpan block, const Identity& identity, uin
   header.epoch = in.get<uint64_t>();
   header.first_group = in.get<uint64_t>();
   ByteReader end(block.subspan(kFileChecksumAt, sizeof(uint32_t)));
-  if (crc32c(block.first(kFileChecksumAt)) != end.get<uint32_t>()) return broken("the header fails its checksum");
+  if (crc32c(block.first(kFileChecksumAt)) != end.get<uint32_t>()) return wrong("the header fails its checksum");
   // From here on the header is complete, exactly as somebody wrote it.
-  const auto foreign = [](const std::string& problem) {
-    return ParsedFileHeader{ParsedFileHeader::State::kForeign, {}, problem};
-  };
-  if (!std::ranges::equal(database_id, identity.database_id)) return foreign("it belongs to another database");
-  if (header.number != expected_number) return foreign("it was written as " + log_name(header.number));
   if (version != kFormatVersion) {
     return refused("it has format version " + std::to_string(version) + ", and this program reads version " +
                    std::to_string(kFormatVersion));
@@ -139,6 +133,8 @@ ParsedFileHeader parse_file_header(ByteSpan block, const Identity& identity, uin
   if (reader_flags != 0) {
     return refused("it uses a feature that this program does not know (reader flags " + std::to_string(reader_flags) + ")");
   }
+  if (!std::ranges::equal(database_id, identity.database_id)) return wrong("it belongs to another database");
+  if (header.number != expected_number) return wrong("it was written as " + log_name(header.number));
   if (header.first_group == 0 || header.first_group > kLastGroup) return refused("its first group number is impossible");
   return {ParsedFileHeader::State::kValid, header, ""};
 }

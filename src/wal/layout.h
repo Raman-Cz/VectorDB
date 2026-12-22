@@ -29,12 +29,11 @@ struct FileHeader {
 struct ParsedFileHeader {
   enum class State {
     kValid,
-    kBroken,   // incomplete or damaged: a crash can leave this behind
-    kForeign,  // complete, but written for another file or database. After a power cut, a new file
-               // can show it: the block belonged to a removed log
-    kRefused,  // written for this file, but this program cannot read it
+    kWrong,    // incomplete, damaged, or written for another file or database. A crash can leave
+               // this in a new file: after a power cut, a block can show the bytes of a removed log
+    kRefused,  // complete, but this program cannot read it
   };
-  State state = State::kBroken;
+  State state = State::kWrong;
   FileHeader header;    // only for kValid
   std::string problem;  // for all others
 };

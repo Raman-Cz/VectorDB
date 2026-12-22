@@ -22,9 +22,10 @@ struct Log {
   std::unique_ptr<File> file;
   uint64_t size = 0;
   ParsedFileHeader parsed;
+  uint64_t header_bytes = 0;  // without the zeros at its end
   uint64_t end = kBlockSize;  // position after the last valid group that was read
 
-  bool has_no_group() const { return size <= kBlockSize; }
+  bool only_header() const { return size <= kBlockSize; }
   bool has_header() const { return parsed.state == ParsedFileHeader::State::kValid; }
   uint64_t epoch() const { return parsed.header.epoch; }
   uint64_t first_group() const { return parsed.header.first_group; }
@@ -71,16 +72,16 @@ class Reading {
     }
     report_.last_number = numbers.back();
     for (const uint64_t number : numbers) {
+      const bool oldest = number == oldest_number;
       VW_ASSIGN(Log log, open(number));
-      if (number != oldest_number && is_old_header(log)) {
-        if (torn_) report_.dropped_bytes += log.size;
-      } else if (log.has_header()) {
-        report_.last_epoch = std::max(report_.last_epoch, log.epoch());
-        VW_TRY(number == oldest_number ? read_oldest(log) : read_next(log));
-        if (!torn_) last_ = std::move(log);
-      } else {
-        VW_TRY(check_broken(log, number == oldest_number));
+      if (!log.has_header()) VW_TRY(check_wrong_header(log, oldest));
+      if (!log.has_header() || (!oldest && shows_old_header(log))) {
+        if (torn_) report_.dropped_bytes += log.header_bytes;
+        continue;
       }
+      report_.last_epoch = std::max(report_.last_epoch, log.epoch());
+      VW_TRY(oldest ? read_oldest(log) : read_next(log));
+      if (!torn_) last_ = std::move(log);
     }
     // The logs can also simply end too early.
     if (!torn_) VW_TRY(check_safe_group(place(last_.name, last_.end)));
@@ -88,8 +89,6 @@ class Reading {
   }
 
  private:
-  using State = ParsedFileHeader::State;
-
   Result<std::vector<uint64_t>> live_logs(uint64_t oldest_number) {
     const auto names = fs_.list(folder_);
     if (!names.ok()) return Status(Code::kIoError, "list " + folder_ + ": " + names.status().message());
@@ -112,53 +111,38 @@ class Reading {
     const auto size = log.file->size();
     if (!size.ok()) return Status(Code::kIoError, "size of " + log.name + ": " + size.status().message());
     log.size = size.value();
-    Bytes block(std::min(log.size, kBlockSize));
+    Bytes block(std::min(log.size, kBlockSize));  // a log that is only being created can be shorter
     VW_TRY(read_fully(*log.file, log.name, 0, block));
+    log.header_bytes = used_bytes(block);
     log.parsed = parse_file_header(block, identity_, number);
-    VW_TRY(check_owner(log));
-    return log;
+    if (log.parsed.state != ParsedFileHeader::State::kRefused) return log;
+    return damaged(log.name + " is not readable: " + log.parsed.problem);
   }
 
-  // Rule 2, for complete headers. After a power cut, a new file can show the header of a removed
-  // log, because its block belonged to that log. Groups enter a file only after its own header was
-  // synced. So a file without any group can be such a new file, and a longer one was renamed or copied.
-  static Status check_owner(const Log& log) {
-    bool refuse = log.parsed.state == State::kRefused;
-    if (log.parsed.state == State::kForeign && log.has_no_group()) {
-      VW_PROBE("wal.header_of_a_removed_log");
-      refuse = VW_PLANT("wal.header_of_a_removed_log_refused");
-    } else if (log.parsed.state == State::kForeign) {
-      refuse = !VW_PLANT("wal.renamed_log_ignored");
-    }
-    if (!refuse) return {};
-    return damaged(log.name + " does not belong here: " + log.parsed.problem);
-  }
-
-  // The old header can have the right number too: a power cut took the name of a new file away, and
-  // the next open used the number again. If the logs before it go further than its first group, it
-  // is certainly old. If they do not, it is an empty log, or it has an older epoch and proves nothing.
-  bool is_old_header(const Log& log) const {
-    if (!log.has_header() || !log.has_no_group() || log.first_group() >= report_.next_group) return false;
-    VW_PROBE("wal.old_header_with_the_same_number");
-    return !VW_PLANT("wal.old_header_with_the_same_number_refused");
-  }
-
-  // Rule 2. A crash while a file is created leaves a bad header and no group. The manifest names
-  // a log only after its header was synced, so for the oldest log no crash explains it.
-  Status check_broken(const Log& log, bool oldest) {
+  // Rule 2. A crash while a file is created leaves a wrong header. Groups enter a file only after
+  // its header was synced, so a longer file had a correct header once, although no group may be left
+  // in it. The manifest names a log only after its header was synced, too.
+  static Status check_wrong_header(const Log& log, bool oldest) {
     if (oldest) {
-      return damaged("the header of the oldest live log " + log.name + " is damaged: " + log.parsed.problem +
+      return damaged("the header of the oldest live log " + log.name + " is wrong: " + log.parsed.problem +
                      ". It was complete when the manifest was written");
     }
-    const auto refuse = [&](const FoundGroup& group) -> Status {
-      if (VW_PLANT("wal.groups_behind_broken_header_ignored")) return {};
-      return damaged("the header of " + log.name + " is damaged: " + log.parsed.problem + ". It was complete once, because " +
-                     numbered(group.header.group) + " is in " + place(log.name, group.at));
-    };
-    VW_ASSIGN(const uint64_t used_end, scan_groups(*log.file, log.number, identity_, 0, log.size, refuse));
-    if (torn_) report_.dropped_bytes += used_end;
-    VW_PROBE("wal.broken_header_ignored");
-    return {};
+    if (log.only_header() || VW_PLANT("wal.long_log_with_wrong_header_ignored")) {
+      VW_PROBE("wal.wrong_header_ignored");
+      if (!VW_PLANT("wal.every_wrong_header_refused")) return {};
+    }
+    return damaged("the header of " + log.name + " is wrong: " + log.parsed.problem + ". It was complete once, because the file has " +
+                   std::to_string(log.size) + " bytes, and a group enters a file only after the header was synced");
+  }
+
+  // After a power cut, a new file can also show an old header with its own number: the name of a
+  // new file was lost before, and the next open used the number again. If the logs before it go
+  // further than its first group, it is certainly old. If they do not, it is an empty log, or it
+  // has an older epoch and proves nothing.
+  bool shows_old_header(const Log& log) const {
+    if (!log.only_header() || log.first_group() >= report_.next_group) return false;
+    VW_PROBE("wal.old_header_with_the_same_number");
+    return !VW_PLANT("wal.old_header_with_the_same_number_refused");
   }
 
   Status read_oldest(Log& log) {

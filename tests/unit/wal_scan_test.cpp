@@ -77,12 +77,12 @@ std::vector<uint64_t> simple_scan(const Bytes& file, uint64_t from) {
   return found;
 }
 
-std::vector<uint64_t> fast_scan(const Bytes& bytes, uint64_t from) {
+std::vector<uint64_t> fast_scan(const Bytes& bytes, uint64_t from, uint64_t number = kScanned) {
   Disk disk;
   disk.put("f", bytes);
   auto file = must(disk.fs.open_read("db/f"));
   std::vector<uint64_t> found;
-  const auto end = wal::scan_groups(*file, kScanned, sample_identity(), from, bytes.size(), [&](const wal::FoundGroup& group) {
+  const auto end = wal::scan_groups(*file, number, sample_identity(), from, bytes.size(), [&](const wal::FoundGroup& group) {
     found.push_back(group.at);
     return Status();
   });
@@ -145,6 +145,12 @@ TEST_CASE("the search finds the same groups as a simple search, in random files"
   // Over all files, because one file can consist of a few huge groups.
   CHECK(groups > 1000);
   CHECK(moved > 1000);
+}
+
+TEST_CASE("the search finds a group only in the file that it was written for") {
+  const Bytes bytes = Image(kScanned, 3, 1).group(1, 0).group(2, 1).group(3, 2).bytes();
+  CHECK(fast_scan(bytes, kBlock) == Numbers{kBlock, 2 * kBlock, 3 * kBlock});
+  CHECK(fast_scan(bytes, kBlock, kScanned + 1).empty());
 }
 
 TEST_CASE("a log full of blocks that claim to be huge groups is read a fixed number of times") {
