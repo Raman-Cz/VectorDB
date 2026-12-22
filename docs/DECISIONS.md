@@ -107,16 +107,19 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 - **Why:** pgvector, Milvus Lite and S3 Vectors can return too few rows without a warning.
 - **Rejected: one field `complete`.** Our first draft had it. It would have been true for a graph answer that missed better rows.
 
-### D17. Rows that the graph cannot reach are scanned exactly
-- **Why:** HNSW does not guarantee that each row can be reached. After each build we walk the graph and list the rows we did not meet.
-- **Rejected: repair links only.** Repair can fail. A list that is always scanned cannot miss.
-- **Limit:** "reachable" does not mean "found by every query". The live quality check covers that part.
+### D17. Rows that the graph loses become extra starts
+- **Why:** HNSW does not guarantee that a search finds each row. After each build we search every row once with its own vector. A row that is not found becomes a start for every search.
+- **Our first version was too weak.** It listed only the rows that no path reaches. The review built 100,000 rows with 50 small groups: 721 of the 1,500 rows in these groups were not found by their own vector, although a path existed. The graph rated itself 0.99.
+- **Rejected: compare every lost row in every search.** That is about 800 more comparisons for each search. One start for each lost group is enough.
+- **Rejected: repair links only.** Repair can fail, and nothing would show it.
+- **Cost:** the build searches each row once more. The review measured 17% to 44% of the build time.
+- **Limit:** a row is found by its own vector at effort 100 or more, without a filter. A query of another kind can still miss it (D18).
 
 ### D18. A graph must earn its place
 - **Choice:** after each build we compare the graph with an exact scan. Below 0.95 recall, the segment is scanned instead.
 - **Why:** graphs fail on some data without a sign. In the review, inner product with an added number gave recall 0.36 when row lengths varied. Inserting the longest rows first gave 0.99.
 - **Rejected: trust the build.** Two public reports (zvec #975, Milvus #51821) show low recall with inner product and no warning. We have not reproduced them.
-- **Limit:** the check uses stored rows as queries. Real queries can be harder.
+- **Limit:** the check uses stored rows as queries. Queries of another kind can be much harder. With queries from another direction, the review measured recall 0.58 where the check said 0.96. So the quality call accepts queries, and the documents say this openly.
 
 ### D19. Several named vector fields per collection, from the first version
 - **Why:** a new embedding model then means "add a field, fill it, switch the default, drop the old one".
@@ -162,6 +165,23 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 - **Checked:** the owner of the design tested both changes in the reviewer's model. The first version failed: a purge could wait forever for a file of a discarded part. With the rule "discarded work deletes its files" there were 0 failures in 1,829,018 runs.
 - **Cost:** a dropped collection cannot be brought back after the next flush.
 
+### D28. The id table is built at open, not stored
+- **Why:** a stored table must be checked by one search for each row. A hostile table with no empty place makes each search visit every place: about 10^12 steps for 1,000,000 rows.
+- **Measured** on this Mac, 1,000,000 ids: building takes 32 ms, checking a stored table takes 40 ms. The table would also add 8 MB to the file.
+- **Rule:** building stops with "damaged" after 16 steps for each row plus 1,024. Normal ids needed at most 1.5 steps for each row.
+- **Rejected: keep the table and limit the steps.** It keeps a part of the file that costs more than it saves.
+- **Change our mind if** ids no longer fit in memory. Then a table on disk is needed.
+
+### D29. Memtables and segments look the same to a reader
+- **Choice:** one interface (`RowSource`) for every place that holds rows. A search, a flush, a merge, a purge and `salvage` use only this interface. One function builds the content of every new segment.
+- **Why:** each rule then exists once. A row that is wrong in a merge would also be wrong in a flush, where the model test finds it sooner.
+- **Rejected: a special path for each case.** It can be faster, for example by copying whole sections in a merge. It doubles the places where a row can get lost.
+- **Cost:** a merge computes codes and keyword lists again.
+
+### D30. Several text fields: the scores are added
+- **Why:** it is the simplest rule that a user can check by hand, and each field keeps its own statistics.
+- **Rejected: one common statistic over all fields (BM25F).** It ranks titles against long bodies better, but it needs a weight for each field, and nobody has asked for weights yet.
+
 ## Process
 
 ### D24. Tests are checked too
@@ -170,3 +190,4 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 
 ### D25. We publish results that make us look bad
 - **Choice:** benchmark scripts, raw output, and a "when to use something else" page ship with the code. The label is `v0.1 alpha`, and the README says that AI agents wrote the code, and which parts the owner has reviewed.
+- **Rule for hnswlib:** it has fast distance code for Intel processors only. On ARM we compare with a version that uses NEON distance code (`bench/baseline/hnswlib_neon.cpp`), and we show both. With NEON code, hnswlib answered 1.2 to 1.5 times more queries per second on GloVe (100,000 rows, 50 numbers).

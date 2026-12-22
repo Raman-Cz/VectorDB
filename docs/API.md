@@ -145,6 +145,7 @@ Answer
 
 - Equal scores are ordered by id (by bytes).
 - A query text without any word is an error.
+- **Several text fields:** each field gets its own BM25 score, from the rows that have a text in this field. The scores are added.
 - **Hybrid:** each list gives its best `max(100, 4 × k)` rows. A row scores `1 / (60 + rank)` in each list, and the two are added.
 - **A filter is not access control.** For strict separation, use one collection or one folder for each tenant.
 
@@ -179,7 +180,7 @@ Answer
 |---|---|---|
 | `GET /v1/stats` | | `state` (`ready` or `read_only`), `seq`, `durable_seq`, `purged_seq`, `recovery`, memory, and rows, deleted rows, segments and graphs for each collection |
 | `GET /v1/health` | | `{"state": "ready"}` |
-| `POST /v1/collections/docs/quality` | `{"samples": 100, "k": 10}` | recall of the graph against an exact scan, a 95% range and the sample size |
+| `POST /v1/collections/docs/quality` | `{"samples": 100, "k": 10}` or `{"queries": [[0.1, 0.2]], "k": 10}` | recall of the graph against an exact scan, a 95% range and the sample size. Give your own queries if you can: samples are stored rows, and these are easier to find |
 | `POST /v1/admin/flush` | `{}` | `{"seq": 914}` |
 | `POST /v1/admin/merge` | `{}` | starts merges and answers at once |
 | `POST /v1/admin/purge` | `{"wait": false}` | `{"target_seq": 914}`. Done when `purged_seq >= target_seq` |
