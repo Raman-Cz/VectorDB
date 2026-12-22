@@ -76,6 +76,7 @@ One thread, the **committer**, makes every change to the shared state. Workers d
 - Before each group, the committer checks the free space. Below 256 MiB plus the group, it refuses the request before the log. Deletes need only 32 MiB plus the group. A full disk then rarely reaches the log.
 - A worker's new file: the worker deletes the file, and the engine continues. While the last flush failed this way, writes get `resource_exhausted`, and the engine tries the flush again at most once per second.
 - A new log or `MANIFEST.tmp`: the committer deletes the file and changes nothing in memory. The old snapshot, `flushed_seq` and marks stay. If no new log can be created, the memtable is not sealed.
+- A full disk can also refuse to delete a file. A left-over `MANIFEST.tmp` or data file does no harm: the committer keeps a list and tries again later. A left-over new log could later hide confirmed groups, so then the engine becomes read-only.
 - A sync that reports "disk full" is a failed sync, not a full disk.
 
 ## 5. Log
@@ -115,6 +116,8 @@ File name: `<number>.wal`. Integers are little-endian.
 **Reading at open.** The manifest names the oldest live log and its first group number.
 1. Ignore logs with a lower number. Refuse to open if the oldest live log is missing.
 2. A file with a bad header and no valid group in any block is ignored. If it holds a valid group, refuse.
+   A complete header with another file number or another database id counts as bad if the file has at most 4096 bytes. Otherwise refuse.
+   *After a power cut, a new file can show old bytes of a removed log. Groups enter a file only after its header was synced, so such a file never held one. A longer file is a log that somebody renamed or copied.*
 3. Read groups in order. Check magic, length, CRC, epoch and group number. The epoch of a group must equal the epoch in the header **of its own file**. The epoch in the manifest is not used here.
 4. If a read returns an error, refuse to open.
 5. At the first bad group `B`, look at all later blocks of this file and at all later files.
