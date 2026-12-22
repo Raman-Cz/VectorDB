@@ -1,5 +1,8 @@
 #include "server/http_server.h"
 
+#include <sys/resource.h>
+
+#include <algorithm>
 #include <atomic>
 #include <thread>
 
@@ -15,18 +18,22 @@ namespace {
 constexpr const char* kJsonType = "application/json";
 constexpr const char* kHealthPath = "/v1/health";
 
-// Each connection holds one thread for as long as it is open. Up to kMaxThreads are served, the next
-// kMaxWaiting wait, and the server closes all others at once.
-constexpr size_t kThreads = 8;
-constexpr size_t kMaxThreads = 64;
+// A connection between two requests holds no thread: the library watches all of them with one
+// thread. At most ServerOptions::max_in_work requests are in work, from the end of the head until the
+// answer is sent. So kReservedThreads are always left for `health`, `stats` and refusals. Without
+// them, nobody could ask a busy server what it does.
+constexpr size_t kReservedThreads = 8;
 constexpr size_t kMaxWaiting = 64;
 constexpr size_t kRequestsPerConnection = 100'000;
-constexpr time_t kSilenceSeconds = 5;  // for the whole head, for each read of a body, and between two requests
+constexpr time_t kSilenceSeconds = 5;  // for the whole head, for each read or write, and between two requests
+constexpr uint32_t kAnswerLimitMs = 30'000;
+constexpr size_t kPiece = 16384;  // a new connection takes this much without waiting for the client
 
 struct Route {
   const char* method;
   const char* path;
   const char* call;
+  bool always_answers = false;  // also when all places for requests are taken
 };
 constexpr Route kRoutes[] = {
     {"GET", "/v1/collections", "collections/list"},
@@ -41,8 +48,8 @@ constexpr Route kRoutes[] = {
     {"POST", "/v1/collections/:name/rows/list", "rows/list"},
     {"POST", "/v1/collections/:name/search", "search"},
     {"POST", "/v1/collections/:name/quality", "quality"},
-    {"GET", "/v1/stats", "stats"},
-    {"GET", kHealthPath, "health"},
+    {"GET", "/v1/stats", "stats", true},
+    {"GET", kHealthPath, "health", true},
     {"POST", "/v1/admin/flush", "admin/flush"},
     {"POST", "/v1/admin/merge", "admin/merge"},
     {"POST", "/v1/admin/purge", "admin/purge"},
@@ -73,6 +80,32 @@ Refusal refusal_of_library(const httplib::Request& request, int status) {
     case 500: return {500, "internal", "the server failed. If this was a write, nobody knows its outcome"};
     default: return {400, "invalid_argument", "this is not a correct HTTP request"};
   }
+}
+
+// One request in work. It ends when the last copy of the pointer is gone.
+class Place {
+ public:
+  // Nothing if `limit` requests are in work.
+  static std::shared_ptr<Place> take(std::atomic<size_t>& in_work, size_t limit) {
+    if (in_work.fetch_add(1) < limit || VW_PLANT("server.no_reserved_threads")) return std::make_shared<Place>(in_work);
+    --in_work;
+    return nullptr;
+  }
+  explicit Place(std::atomic<size_t>& in_work) : in_work_(in_work) {}  // for take()
+  ~Place() { --in_work_; }
+  Place(const Place&) = delete;
+  Place& operator=(const Place&) = delete;
+
+ private:
+  std::atomic<size_t>& in_work_;
+};
+
+// Connections may use half of the files that this process may open. The database needs the others.
+// The system gives a new socket the lowest free number, so a high number means many open files.
+bool leaves_files_for_the_database(socket_t socket) {
+  rlimit limit{};
+  if (getrlimit(RLIMIT_NOFILE, &limit) != 0) return false;
+  return static_cast<rlim_t>(socket) < limit.rlim_cur / 2 || VW_PLANT("server.connections_take_all_files");
 }
 
 }  // namespace
@@ -117,7 +150,11 @@ class HttpServer::Impl {
 
  private:
   void set_limits() {
-    http_.new_task_queue = [] { return std::make_unique<httplib::ThreadPool>(kThreads, kMaxThreads, kMaxWaiting).release(); };
+    http_.new_task_queue = [max_threads = options_.max_in_work + kReservedThreads] {
+      return std::make_unique<httplib::ThreadPool>(kReservedThreads, max_threads, kMaxWaiting).release();
+    };
+    http_.set_keep_alive_parking(!VW_PLANT("server.idle_connections_hold_threads"));
+    http_.set_accept_handler(leaves_files_for_the_database);
     http_.set_keep_alive_max_count(kRequestsPerConnection);
     http_.set_keep_alive_timeout(kSilenceSeconds);
     http_.set_read_timeout(kSilenceSeconds);
@@ -159,25 +196,51 @@ class HttpServer::Impl {
   }
 
   void answer(const Route& route, const httplib::Request& request, httplib::Response& response, const httplib::ContentReader* reader) {
-    if (const std::optional<Refusal> refusal = check_body_headers(request, route.method == std::string_view("POST"))) return refuse(response, *refusal);
+    const std::optional<Refusal> refusal = check_body_headers(request, route.method == std::string_view("POST"));
+    if (refusal) return refuse(response, *refusal);
+    std::shared_ptr<Place> place;
+    if (!route.always_answers) {
+      place = Place::take(in_work_, options_.max_in_work);
+      if (!place) return refuse(response, {429, "resource_exhausted", "the server is busy. Nothing changed. Send the request again later"});
+    }
     BodyBuffer body(all_bodies_, env_.clock, options_.body_time_limit_ms, stopping_);
     body.expect(request.get_header_value_u64("Content-Length"));
     if (reader != nullptr) {
       const bool complete = (*reader)([&](const char* bytes, size_t size) { return body.add({bytes, size}); });
-      if (response.status == 413) return;  // the library counted too many bytes
       if (!complete) return refuse(response, body.refusal());
     }
     std::optional<std::string> collection;
     if (const auto name = request.path_params.find("name"); name != request.path_params.end()) collection = name->second;
     service::Answer result = service_->call(route.call, body.text(), collection);
     response.status = result.http_status;
-    response.set_content(std::move(result.json), kJsonType);
+    send(response, std::move(result.json), std::move(place));
+  }
+
+  // The library sends the answer after our handler. A client that reads slowly would then hold a
+  // thread without a place, so a long answer keeps its place, and it has a time limit.
+  void send(httplib::Response& response, std::string json, std::shared_ptr<Place> place) {
+    if (json.size() <= kPiece) return response.set_content(std::move(json), kJsonType);
+    if (VW_PLANT("server.long_answer_without_place")) place.reset();
+    const auto text = std::make_shared<const std::string>(std::move(json));
+    response.set_content_provider(text->size(), kJsonType, [this, text, place](size_t, size_t, httplib::DataSink& sink) {
+      const uint64_t end_ms = env_.clock.steady_ms() + kAnswerLimitMs;
+      // All in one call: between two calls, the library would end the answer when the server stops.
+      for (std::string_view rest = *text; !rest.empty(); rest.remove_prefix(std::min(kPiece, rest.size()))) {
+        if (env_.clock.steady_ms() >= end_ms && !VW_PLANT("server.slow_reader_keeps_its_place")) return false;
+        if (!sink.write(rest.data(), std::min(kPiece, rest.size()))) return false;
+      }
+      return true;
+    });
   }
 
   // Everything that we can refuse before the body arrives.
   static std::optional<Refusal> check_body_headers(const httplib::Request& request, bool is_post) {
     if (request.target.find('?') != std::string::npos) return Refusal{400, "invalid_argument", "the address must not have a part behind '?'"};
-    const bool has_body = request.get_header_value_u64("Content-Length") > 0 || request.has_header("Transfer-Encoding");
+    // The library would read the sizes of the chunks without us, and so without our time limit.
+    if (request.has_header("Transfer-Encoding") && !VW_PLANT("server.chunked_body_accepted")) {
+      return Refusal{400, "invalid_argument", "the request must say the size of its body in 'Content-Length', without 'Transfer-Encoding'"};
+    }
+    const bool has_body = request.get_header_value_u64("Content-Length") > 0;
     if (has_body && request.method == "GET") return Refusal{400, "invalid_argument", "a GET request must not have a body"};
     if (is_post || has_body) {
       // A web form can only send other types, so the browser asks us first, and we never allow it.
@@ -196,6 +259,7 @@ class HttpServer::Impl {
   std::optional<AccessRules> access_;
   BodyMemory all_bodies_;
   std::atomic<bool> stopping_ = false;
+  std::atomic<size_t> in_work_ = 0;  // only a Place changes it
   std::shared_ptr<Database> database_;
   std::optional<service::Service> service_;
   httplib::Server http_;

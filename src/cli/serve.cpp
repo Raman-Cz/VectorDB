@@ -11,7 +11,8 @@
 namespace vw::cli {
 namespace {
 
-// macOS allows 256 open files at first. The database and 128 connections can need more.
+// macOS allows 256 open files at first. The server gives half of them to connections, and the
+// database can need more than the other half.
 void allow_more_files() {
   constexpr rlim_t kWanted = 4096;
   rlimit limit{};

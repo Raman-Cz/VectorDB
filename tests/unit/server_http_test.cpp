@@ -106,20 +106,17 @@ TEST_CASE("an upgrade to a WebSocket passes the same rules and never happens") {
   }
 }
 
-TEST_CASE("many requests on one connection, and a chunked body") {
+TEST_CASE("many requests on one connection") {
   const ServerWorld world;
   RawClient client(world.port);
   for (int i = 0; i < 200; ++i) {
     client.send(world.get_text("/v1/health"));
     REQUIRE(client.read().status == 200);
   }
-  client.send("POST /v1/collections HTTP/1.1\r\nHost: " + world.host +
-              "\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n9\r\n{\"name\": \r\n5\r\n\"new\"\r\n1\r\n}\r\n0\r\n\r\n");
-  CHECK(client.read().status == 200);
   // Two requests in one packet get two answers.
   client.send(world.get_text("/v1/health") + world.get_text("/v1/stats"));
   CHECK(client.read().body == R"({"state":"ready"})");
-  CHECK(json::parse(client.read().body).at("seq") == 1);
+  CHECK(json::parse(client.read().body).at("seq") == 0);
 }
 
 TEST_CASE("a body above 64 MiB is refused before it arrives") {
@@ -130,15 +127,18 @@ TEST_CASE("a body above 64 MiB is refused before it arrives") {
   CHECK(reply.code() == "too_large");
   reply = world.raw(head + "Content-Length: 18446744073709551615\r\n\r\n");
   CHECK(reply.status == 413);
-  // A chunked body does not tell its size, so the server counts.
+}
+
+TEST_CASE("a chunked body is refused, because it escapes the time limit") {
+  const ServerWorld world;
   RawClient client(world.port);
-  client.send(head + "Transfer-Encoding: chunked\r\n\r\n");
-  const std::string chunk = "100000\r\n" + std::string(1 << 20, ' ') + "\r\n";
-  for (int i = 0; i < 66 && client.send(chunk); ++i) {
-  }
-  reply = client.read();
-  CHECK(reply.status == 413);
-  CHECK(reply.code() == "too_large");
+  client.send("POST /v1/collections HTTP/1.1\r\nHost: " + world.host +
+              "\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\ne\r\n{\"name\": \"new\"}\r\n0\r\n\r\n");
+  const Reply reply = client.read();
+  CHECK(reply.status == 400);
+  CHECK(reply.body.find("Content-Length") != std::string::npos);
+  CHECK(client.closed());
+  CHECK(world.server->database().stats().seq == 0);
 }
 
 TEST_CASE("a body shorter than its length changes nothing") {
@@ -154,9 +154,7 @@ TEST_CASE("a body shorter than its length changes nothing") {
 }
 
 TEST_CASE("a client that sends its body very slowly loses its place") {
-  server::ServerOptions options;
-  options.body_time_limit_ms = 60'000;
-  ServerWorld world(options);
+  ServerWorld world;
   RawClient client(world.port);
   client.send("POST /v1/admin/flush HTTP/1.1\r\nHost: " + world.host + "\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n");
   // Every byte comes in time, but the whole body does not. The clock of the test does not wait.
@@ -183,25 +181,6 @@ TEST_CASE("a client that says nothing loses its place after 5 seconds") {
   const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   CHECK(seconds > 3.0);
   CHECK(seconds < 12.0);
-}
-
-TEST_CASE("the server closes connections above its limit and still answers") {
-  const ServerWorld world;
-  std::vector<std::unique_ptr<RawClient>> silent;
-  for (int i = 0; i < 200; ++i) silent.push_back(std::make_unique<RawClient>(world.port));
-  // 64 have a thread and 64 wait. The others are closed at once.
-  int closed = 0;
-  for (auto client = silent.rbegin(); client != silent.rbegin() + 40; ++client) closed += (*client)->closed() ? 1 : 0;
-  CHECK(closed == 40);
-  silent.clear();
-  Reply reply;
-  for (int i = 0; i < 100 && reply.status != 200; ++i) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    RawClient client(world.port);
-    client.send(world.get_text("/v1/health"));
-    reply = client.read();
-  }
-  CHECK(reply.status == 200);
 }
 
 TEST_CASE("all bodies together have a limit") {
