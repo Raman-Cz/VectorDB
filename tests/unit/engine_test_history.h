@@ -88,6 +88,7 @@ class History {
     std::vector<std::string> expected = {"LOCK", "MANIFEST", wal::log_name(manifest.oldest_log)};
     for (const store::SegmentEntry& entry : manifest.segments) {
       expected.push_back(store::file_name(store::FileKind::kSegment, entry.number));
+      for (const auto& [field, number] : entry.graphs) expected.push_back(store::file_name(store::FileKind::kGraph, number));
     }
     std::ranges::sort(expected);
     CHECK(m.files() == expected);

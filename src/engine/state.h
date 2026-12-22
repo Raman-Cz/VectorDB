@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "base/status.h"
@@ -55,6 +56,7 @@ struct Table {
 struct LiveSegment {
   std::shared_ptr<Segment> file;
   std::shared_ptr<const Share> memory;
+  std::shared_ptr<const Share> graph_memory;  // of graphs that were built after the segment; may be null
   store::SegmentEntry entry;  // without the marks; entries() adds them
 };
 
@@ -103,6 +105,21 @@ struct RewriteResult {
   std::vector<std::vector<uint32_t>> rows;  // for each source
   std::optional<LiveSegment> segment;       // empty: no row was left, and there is no file
 };
+
+// A new graph for one vector field of a segment.
+struct GraphBuild {
+  LiveSegment segment;
+  uint32_t field = 0;
+};
+struct GraphResult {
+  GraphBuild work;
+  uint64_t number = 0;  // of the file
+  LiveSegment segment;  // the same rows and marks, with the graph
+};
+
+// What the merge queue holds: one of these at a time.
+using Job = std::variant<Rewrite, GraphBuild>;
+using JobResult = std::variant<RewriteResult, GraphResult>;
 
 struct SegmentNumbers {
   uint64_t segments = 0;
@@ -169,6 +186,8 @@ class State {
   std::vector<LiveSegment> install(FlushResult flush);
   // Puts the new segment in the place of the old ones, and returns those.
   std::vector<LiveSegment> install(RewriteResult rewrite);
+  // Puts the segment with the graph in the place of the same segment without it.
+  void install(GraphResult graph);
 
   // A new view for the other threads. Collections without a change are shared with the last one.
   std::shared_ptr<const Published> publish();

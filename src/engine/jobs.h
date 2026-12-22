@@ -1,10 +1,11 @@
 // Who does what, and when: the queue of the callers, the committer's thread, the flush worker, and
-// the job worker for merges and purges (jobs_merge.cpp).
+// the job worker for merges, graphs and purges (jobs_merge.cpp).
 // Promise: manual mode runs the same steps as the threads do, but only when the test asks. Every
 // call ends, also when the disk has failed.
 // Design: docs/DESIGN.md sections 4, 8 and 16 (manual mode).
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -18,6 +19,7 @@
 
 #include "engine/committer.h"
 #include "engine/flush.h"
+#include "engine/graph_job.h"
 #include "engine/merge.h"
 #include "engine/types.h"
 
@@ -88,9 +90,9 @@ class Jobs {
   // --- Merges and purges. ---
   void run_worker();
   // These run on the committer's thread, or on the caller's in manual mode. They need turn_.
-  std::optional<Rewrite> next_job() const;
+  std::optional<Job> next_job() const;
   void look_for_job();  // gives the worker its next job, or runs the next steps of a purge
-  void offer_job(Rewrite work);
+  void offer_job(Job work);
   Status publish_job();
   uint64_t look_at_ms() const;
   // On the job worker, or on the caller's thread in manual mode.
@@ -120,9 +122,9 @@ class Jobs {
   Status last_failure_;
   bool stopping_ = false;
   Stage job_stage_ = Stage::kNone;
-  std::optional<Rewrite> job_;
+  std::optional<Job> job_;
   std::vector<uint64_t> job_sources_;
-  std::optional<Result<RewriteResult>> job_built_;
+  std::optional<Result<JobResult>> job_built_;
   Status job_status_;                // of the last one that ended
   // Mutable, because possible_steps() looks for a job too.
   mutable bool look_now_ = true;     // something changed that can start a job
@@ -132,6 +134,7 @@ class Jobs {
   // Only the committer's thread uses these two.
   uint64_t looked_at_ms_ = 0;        // steady clock
   uint64_t looked_seq_ = 0;
+  std::atomic<bool> stop_graph_{false};  // set by stop(): a build can take minutes
   bool stopped_ = false;  // only stop() uses it
   std::thread committer_thread_;
   std::thread flusher_thread_;

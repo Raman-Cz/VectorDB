@@ -1,16 +1,18 @@
-// The committer's part of merges and purges. The rules are in merge.h.
+// The committer's part of merges, graphs and purges. The rules are in merge.h and graph_job.h.
 #include <algorithm>
 #include <set>
 #include <utility>
 
 #include "base/plant.h"
+#include "engine/catalog.h"
 #include "engine/committer.h"
 #include "engine/flush.h"
+#include "engine/graph_job.h"
 #include "engine/merge.h"
 
 namespace vw {
 
-// --- Merges ---
+// --- Merges and graphs ---
 
 Rewrite Committer::rewrite_of(const Collection& collection, std::vector<LiveSegment> sources) const {
   return {collection.schema, state_.seq(), shared_.env.clock.wall_ms(), std::move(sources)};
@@ -21,7 +23,7 @@ bool Committer::may_try(uint64_t segment) const {
   return shared_.options.manual || failed == failed_.end() || shared_.env.clock.steady_ms() >= failed->second.again_ms;
 }
 
-std::optional<Rewrite> Committer::next_job() {
+std::optional<Job> Committer::next_job() {
   if (shared_.health.read_only()) return std::nullopt;
   const uint64_t now = shared_.env.clock.wall_ms();
   if (!VW_PLANT("engine.future_marks_never_age")) state_.bring_mark_times_back(now);
@@ -40,11 +42,27 @@ std::optional<Rewrite> Committer::next_job() {
       if (!sources.empty()) return rewrite_of(collection, std::move(sources));
     }
   }
+  // A merge would throw a graph away, so graphs come last.
+  for (const auto& [number, collection] : state_.collections()) {
+    if (collection.dropped_at != 0) continue;
+    if (auto graph = choose_graph(collection, shared_, first_new_file_, may_use)) return graph;
+  }
   return std::nullopt;
 }
 
-Status Committer::publish_job(RewriteResult result) {
+Status Committer::publish_job(JobResult result) {
   VW_TRY(check_health());
+  return std::visit([&](auto&& part) { return publish_part(std::move(part)); }, std::move(result));
+}
+
+Status Committer::publish_or_discard(store::Manifest next, const std::function<void()>& discard_files) {
+  const Status published = publish_manifest(std::move(next));
+  // Without the disk space of the new file, a flush has a better chance.
+  if (!published.ok() && !shared_.health.read_only()) discard_files();
+  return published;
+}
+
+Status Committer::publish_part(RewriteResult result) {
   const std::vector<LiveSegment>& sources = result.work.sources;
   const bool complete = std::ranges::all_of(sources, [&](const LiveSegment& s) { return state_.find_segment(s.entry.number).first != nullptr; });
   if (!complete && !VW_PLANT("engine.merge_of_gone_segments_published")) {
@@ -60,13 +78,34 @@ Status Committer::publish_job(RewriteResult result) {
     return std::ranges::any_of(sources, [&](const LiveSegment& s) { return s.entry.number == entry.number; });
   });
   if (result.segment.has_value()) next.segments.push_back(State::entry_with_marks(*result.segment));
-  if (const Status published = publish_manifest(std::move(next)); !published.ok()) {
-    // Without the disk space of the new file, a flush has a better chance.
-    if (!shared_.health.read_only()) discard(shared_, result);
-    return published;
-  }
+  VW_TRY(publish_or_discard(std::move(next), [&] { discard(shared_, result); }));
   for (const LiveSegment& source : sources) failed_.erase(source.entry.number);
   retire(state_.install(std::move(result)));
+  publish_view();
+  return delete_files();
+}
+
+Status Committer::publish_part(GraphResult result) {
+  const uint64_t segment = result.segment.entry.number;
+  const auto [collection, at] = state_.find_segment(segment);
+  // The object must be the same too. Another graph for it would be lost otherwise.
+  const bool same = collection != nullptr && collection->segments[at].file == result.work.segment.file &&
+                    find_vector(*collection->schema, result.work.field) != nullptr;
+  if (!same && !VW_PLANT("engine.graph_of_gone_segment_published")) {
+    VW_PROBE("engine.graph_discarded");
+    discard(shared_, result);
+    return delete_files();
+  }
+  store::Manifest next = manifest_;
+  next.segments = state_.entries(manifest_.flushed_seq);
+  for (store::SegmentEntry& entry : next.segments) {
+    if (entry.number == segment) entry.graphs[result.work.field] = result.number;
+  }
+  VW_TRY(publish_or_discard(std::move(next), [&] { discard(shared_, result); }));
+  failed_.erase(segment);
+  const auto old = result.work.segment.entry.graphs.find(result.work.field);
+  if (old != result.work.segment.entry.graphs.end()) shared_.unused.add(store::file_name(store::FileKind::kGraph, old->second));
+  state_.install(std::move(result));
   publish_view();
   return delete_files();
 }

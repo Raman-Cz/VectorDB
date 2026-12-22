@@ -1,4 +1,4 @@
-// The merge queue: one job worker, and one merge or one part of a purge at a time.
+// The merge queue: one job worker, and one merge, one graph or one part of a purge at a time.
 #include <algorithm>
 #include <utility>
 
@@ -7,6 +7,19 @@
 #include "engine/jobs.h"
 
 namespace vw {
+
+namespace {
+
+Result<JobResult> run_job(Shared& shared, Job work, const std::atomic<bool>& stop) {
+  if (auto* rewrite = std::get_if<Rewrite>(&work)) {
+    VW_ASSIGN(RewriteResult result, build_rewrite(shared, std::move(*rewrite)));
+    return JobResult(std::move(result));
+  }
+  VW_ASSIGN(GraphResult result, build_graph(shared, std::move(std::get<GraphBuild>(work)), stop));
+  return JobResult(std::move(result));
+}
+
+}  // namespace
 
 // --- Callers ---
 
@@ -49,7 +62,7 @@ Status Jobs::note_job(const Status& status) {
 
 // --- The committer ---
 
-std::optional<Rewrite> Jobs::next_job() const {
+std::optional<Job> Jobs::next_job() const {
   uint64_t target = 0;
   bool try_failed = false;
   {
@@ -96,11 +109,15 @@ void Jobs::look_for_job() {
   looked_seq_ = view().get()->snapshot.seq;
 }
 
-void Jobs::offer_job(Rewrite work) {
+void Jobs::offer_job(Job work) {
   {
     std::lock_guard lock(mutex_);
     job_sources_.clear();
-    for (const LiveSegment& source : work.sources) job_sources_.push_back(source.entry.number);
+    if (const auto* rewrite = std::get_if<Rewrite>(&work)) {
+      for (const LiveSegment& source : rewrite->sources) job_sources_.push_back(source.entry.number);
+    } else {
+      job_sources_.push_back(std::get<GraphBuild>(work).segment.entry.number);
+    }
     job_ = std::move(work);
     job_stage_ = Stage::kReady;
   }
@@ -108,7 +125,7 @@ void Jobs::offer_job(Rewrite work) {
 }
 
 Status Jobs::publish_job() {
-  std::optional<Result<RewriteResult>> built;
+  std::optional<Result<JobResult>> built;
   std::vector<uint64_t> sources;
   {
     std::lock_guard lock(mutex_);
@@ -128,14 +145,14 @@ Status Jobs::publish_job() {
 // --- The worker ---
 
 Status Jobs::build_job() {
-  std::optional<Rewrite> work;
+  std::optional<Job> work;
   {
     std::lock_guard lock(mutex_);
     VW_CHECK(job_stage_ == Stage::kReady);
     job_stage_ = Stage::kBuilding;
     work = std::exchange(job_, std::nullopt);
   }
-  auto built = build_rewrite(shared_, *std::move(work));
+  auto built = run_job(shared_, *std::move(work), stop_graph_);
   // A purge waits until nobody uses the old segments. This must not be the worker itself.
   work.reset();
   const Status status = built.status();

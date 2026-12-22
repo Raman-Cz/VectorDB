@@ -3,11 +3,13 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <deque>
 #include <future>
 #include <list>
 
 #include "engine/flush.h"
+#include "engine/graph_job.h"
 #include "engine/merge.h"
 #include "engine/recovery.h"
 #include "engine_test_machine.h"
@@ -57,10 +59,18 @@ class Bench {
     FlushResult built = must(build_flush(shared, committer().oldest_sealed()));
     REQUIRE_OK(committer().publish_flush(built));
   }
-  RewriteResult build_next_job() {
+  Rewrite next_rewrite() {
     auto work = committer().next_job();
     REQUIRE(work.has_value());
-    return must(build_rewrite(shared, *std::move(work)));
+    REQUIRE(std::holds_alternative<Rewrite>(*work));
+    return std::get<Rewrite>(*std::move(work));
+  }
+  RewriteResult build_next_job() { return must(build_rewrite(shared, next_rewrite())); }
+  GraphResult build_next_graph() {
+    auto work = committer().next_job();
+    REQUIRE(work.has_value());
+    REQUIRE(std::holds_alternative<GraphBuild>(*work));
+    return must(build_graph(shared, std::get<GraphBuild>(*std::move(work)), std::atomic<bool>(false)));
   }
   bool in_folder(uint64_t segment) {
     const std::vector<std::string> names = must(fs.list("db"));

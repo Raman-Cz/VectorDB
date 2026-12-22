@@ -30,6 +30,7 @@ Status Jobs::stop() {
     std::lock_guard lock(mutex_);
     stopping_ = true;
   }
+  if (!VW_PLANT("engine.close_waits_for_a_graph")) stop_graph_ = true;
   wake_committer_.notify_all();
   wake_flusher_.notify_all();
   wake_worker_.notify_all();

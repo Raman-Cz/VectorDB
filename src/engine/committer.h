@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <deque>
+#include <functional>
 #include <future>
 #include <map>
 #include <memory>
@@ -115,12 +116,12 @@ class Committer {
   Status note_failed_flush(const Status& error);
 
   // --- The merge queue: one job at a time. ---
-  // The next merge or rewrite, or nothing. A purge comes first, and it starts here. Call it only
-  // while no job runs.
-  std::optional<Rewrite> next_job();
+  // The next merge, rewrite or graph, or nothing. A purge comes first, and it starts here. Call it
+  // only while no job runs.
+  std::optional<Job> next_job();
   // Discards the result if one of its sources is gone, and that is not an error.
   // kResourceExhausted: nothing changed, and the result is discarded too.
-  Status publish_job(RewriteResult result);
+  Status publish_job(JobResult result);
   // These segments wait before the next try, and longer after each failure. In manual mode, the
   // test decides when to try again.
   Status note_failed_job(const std::vector<uint64_t>& sources, const Status& error);
@@ -155,10 +156,14 @@ class Committer {
   Rewrite rewrite_of(const Collection& collection, std::vector<LiveSegment> sources) const;
   void begin_purge();
   std::optional<Rewrite> next_purge_part();
+  Status publish_part(RewriteResult result);
+  Status publish_part(GraphResult result);
+  Status publish_or_discard(store::Manifest next, const std::function<void()>& discard_files);
   Status complete_purge();
   Status check_folder() const;
 
   Shared& shared_;
+  const uint64_t first_new_file_;  // files with a lower number are from before this open
   State state_;
   store::Manifest manifest_;  // the last one that was published
   wal::LogWriter log_;

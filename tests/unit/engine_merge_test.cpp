@@ -348,7 +348,7 @@ TEST_CASE("a merge reserves its share of the memory before it starts, and gives 
     const uint64_t left = bench.shared.budget->limit() - bench.shared.budget->used() - bench.shared.options.memory_budget / 64;
     const Reservation others = must(bench.shared.budget->reserve(left - 1000));
     const uint64_t operations = bench.fs.operations();
-    CHECK_CODE(build_rewrite(bench.shared, *bench.committer().next_job()).status(), Code::kResourceExhausted);
+    CHECK_CODE(build_rewrite(bench.shared, bench.next_rewrite()).status(), Code::kResourceExhausted);
     CHECK(bench.fs.operations() == operations);  // no file was started
   }
   REQUIRE_OK(bench.committer().publish_job(bench.build_next_job()));

@@ -11,9 +11,7 @@ namespace {
 
 // Every rewrite of a purge, without a Database.
 void run_parts(Bench& bench) {
-  while (auto work = bench.committer().next_job()) {
-    REQUIRE_OK(bench.committer().publish_job(must(build_rewrite(bench.shared, *std::move(work)))));
-  }
+  while (bench.committer().next_job().has_value()) REQUIRE_OK(bench.committer().publish_job(bench.build_next_job()));
 }
 
 void put_rows(Bench& bench) {

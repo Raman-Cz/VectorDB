@@ -10,7 +10,7 @@
 namespace vw {
 Committer::Committer(Shared& shared, State state, store::Manifest manifest, wal::LogWriter log,
                      std::vector<uint64_t> old_logs)
-    : shared_(shared), state_(std::move(state)), manifest_(std::move(manifest)), log_(std::move(log)) {
+    : shared_(shared), first_new_file_(shared.next_file.load()), state_(std::move(state)), manifest_(std::move(manifest)), log_(std::move(log)) {
   // The first publish, which is a part of the open, deletes the old ones. So nobody needs their length.
   for (const uint64_t number : old_logs) logs_.push_back({number, 0});
   logs_.push_back({log_.number(), 0});

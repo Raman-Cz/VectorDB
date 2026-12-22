@@ -20,12 +20,13 @@ void note_mark(uint64_t& oldest_mark_ms, uint64_t time_ms) {
 // A source that keeps its share of the budget as long as somebody uses it.
 std::shared_ptr<const RowSource> source_of(const std::shared_ptr<Table>& table) { return {table, &table->rows}; }
 std::shared_ptr<const RowSource> source_of(const LiveSegment& segment) {
-  struct Both {
+  struct Parts {
     std::shared_ptr<Segment> file;
     std::shared_ptr<const Share> memory;
+    std::shared_ptr<const Share> graph_memory;
   };
-  const auto both = std::make_shared<const Both>(segment.file, segment.memory);
-  return {both, both->file.get()};
+  const auto parts = std::make_shared<const Parts>(segment.file, segment.memory, segment.graph_memory);
+  return {parts, parts->file.get()};
 }
 
 }  // namespace
@@ -369,6 +370,14 @@ std::vector<LiveSegment> State::install(RewriteResult rewrite) {
   if (rewrite.segment.has_value()) collection.segments.push_back(*std::move(rewrite.segment));
   if (collection.dropped_at == 0) changed_[collection.schema->collection] = collection.schema->name;
   return std::move(rewrite.work.sources);
+}
+
+void State::install(GraphResult graph) {
+  Collection& collection = at(graph.segment.entry.collection);
+  LiveSegment& place = *std::ranges::find(collection.segments, graph.segment.entry.number, [](const LiveSegment& s) { return s.entry.number; });
+  graph.segment.entry.oldest_mark_ms = place.entry.oldest_mark_ms;  // marks can have come during the build
+  place = std::move(graph.segment);
+  if (collection.dropped_at == 0) changed_[collection.schema->collection] = collection.schema->name;
 }
 
 std::shared_ptr<const Published> State::publish() {

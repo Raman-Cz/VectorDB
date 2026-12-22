@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "base/plant.h"
+#include "engine/catalog.h"
 #include "engine/flush.h"
 #include "engine/state.h"
 
@@ -102,7 +103,7 @@ class Opening {
       segment.entry = entry;
       segment.entry.marks.clear();
       segment.file = std::move(file).value();
-      open_graphs(segment);
+      open_graphs(segment, *schema);
       segment.memory = std::make_shared<const Share>(Share{shared_.budget, shared_.budget->force(segment.file->memory_bytes())});
       state_.add_segment(entry.collection, std::move(segment));
     }
@@ -110,11 +111,16 @@ class Opening {
     return {};
   }
 
-  // A graph can be built again, so a damaged one is only reported. Its file goes away with the
-  // next publish.
-  void open_graphs(LiveSegment& segment) {
+  // A graph can be built again, so a damaged one is only reported. Its file goes away after the next
+  // publish.
+  void open_graphs(LiveSegment& segment, const store::Schema& schema) {
     const std::map<uint32_t, uint64_t> graphs = segment.entry.graphs;
     for (const auto& [field, number] : graphs) {
+      if (find_vector(schema, field) == nullptr) {  // the field was dropped, and so nobody needs it
+        segment.entry.graphs.erase(field);
+        old_graphs_.push_back(store::file_name(store::FileKind::kGraph, number));
+        continue;
+      }
       auto with_graph = segment.file->with_graph(fs_, shared_.folder, field, number);
       if (with_graph.ok()) {
         segment.file = std::move(with_graph).value();
@@ -122,7 +128,7 @@ class Opening {
       }
       ++opened_.report.damaged_graphs;
       segment.entry.graphs.erase(field);
-      damaged_graphs_.push_back(store::file_name(store::FileKind::kGraph, number));
+      old_graphs_.push_back(store::file_name(store::FileKind::kGraph, number));
     }
   }
 
@@ -246,8 +252,8 @@ class Opening {
     const Status published = opened_.committer->publish_flush(flush.value());                     // steps 7 and 8
     if (published.code() == Code::kResourceExhausted) discard(shared_, flush.value());
     if (!published.ok()) return give_up(published);
-    if (damaged_graphs_.empty()) return {};
-    for (std::string& name : damaged_graphs_) shared_.unused.add(std::move(name));
+    if (old_graphs_.empty()) return {};
+    for (std::string& name : old_graphs_) shared_.unused.add(std::move(name));
     return delete_unused(shared_);
   }
 
@@ -265,7 +271,7 @@ class Opening {
   Opened opened_;
   Files files_;
   store::Manifest manifest_;
-  std::vector<std::string> damaged_graphs_;  // the old manifest names them
+  std::vector<std::string> old_graphs_;  // the old manifest names them
   uint64_t next_group_ = 1;
   uint64_t epoch_ = 0;
 };
