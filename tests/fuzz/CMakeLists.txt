@@ -30,6 +30,10 @@ vw_fuzz_target(differential engine)
 vw_fuzz_target(filter filter)
 vw_fuzz_target(tokenizer text)
 
-# Writes the first inputs of all targets. It has its own main(), so it is no fuzz target.
-add_executable(make_seeds make_seeds.cpp)
-target_link_libraries(make_seeds PRIVATE vw_engine)
+# Writes the first inputs of all targets. It has its own main(), so it is no fuzz target. The
+# coverage build uses the inputs of the "fuzz" build. Without the memory checker, a program that is
+# no fuzz target has nobody who takes the counters.
+if(NOT VW_FUZZ_COVERAGE)
+  add_executable(make_seeds make_seeds.cpp)
+  target_link_libraries(make_seeds PRIVATE vw_engine)
+endif()
