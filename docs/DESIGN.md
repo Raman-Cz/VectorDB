@@ -254,6 +254,8 @@ If a graph finds fewer than `min(k, matches)` rows, scan that segment.
 
 - **Words:** runs of letters, marks and digits, in lower case. `E1234` and `404` are words. Chinese, Japanese and Korean text is split into pairs of characters. The Unicode tables are generated from Unicode data and stored in the code.
 - **Not done in v0.1:** Unicode normalization and word stems. `é` as one character and `é` as two characters are different words.
+  Thai, Lao, Khmer and Burmese are written without spaces. Such a text becomes one long word, cut at 128 bytes, so keyword search does not work for them.
+- An invisible joiner (U+200C, U+200D) inside a word is left out. Hindi and Persian words then stay whole.
 - **Score:** BM25 with `k1 = 1.2`, `b = 0.75`. Row count, average length and word counts use **only rows visible in the snapshot**, over all segments, without the filter. A merge then never changes a score.
 - A text query without any word is an error.
 - **Hybrid:** each side gives its best `max(100, 4 × k)` rows, after all segments are joined. Ranks start at 1. A row scores `1 / (60 + rank)` on each side.
@@ -262,6 +264,7 @@ If a graph finds fewer than `min(k, matches)` rows, scan that segment.
 
 The rules are in `API.md` section 6. Each rule gives true or false for a row, and `not` flips it.
 Declared fields use the field index. Other fields are read row by row. Both must give the same answer, and a test compares them.
+A filter asks the time limit while it runs. After a stop, only rows that were checked completely can be in the answer, and `stopped_early` is true. A delete by filter has no time limit, and it may use declared fields only.
 
 ## 12. Purge, backup, check, salvage
 
@@ -307,6 +310,7 @@ A backup needs no flush. It costs up to 256 MiB of log for each live log.
 - After a bulk load, a search visits several segments. The review measured 2.0 times the time of one graph at equal recall.
 - macOS ARM64 is tested. Linux has build files, but nothing has run there yet. Windows is not supported.
 - We cannot test a real power cut. We test a simulated one.
+- A file that somebody else wrote with correct checksums can hold an index that does not fit its rows. This can give wrong answers, but no access outside of memory. The check command compares the index with the rows.
 - If other programs fill the disk, an open can fail, because it must write the rows of the log. No data is lost. Free some space and open again.
 - A backup has the same database id and file numbers as the original. Do not copy single files from one folder to the other.
 - Do not place the folder in a synced or network folder.
