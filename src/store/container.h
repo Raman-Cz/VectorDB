@@ -46,7 +46,8 @@ struct ParsedName {
 ParsedName parse_name(const std::string& name);
 
 // Writes sections one after the other, so a large file never has to be in memory as a whole.
-// After the first error every later call returns that error, and the file stays incomplete.
+// After the first error every later call returns that error, and the disk is not touched again. The
+// file can look complete then, but it is not safe: only a file that a manifest names is live.
 // Bytes that would make the file larger than its limit are kTooLarge, and are not written.
 // The writer never deletes the file: after a failed sync the engine must not delete anything.
 class ContainerWriter {

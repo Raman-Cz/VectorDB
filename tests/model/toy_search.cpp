@@ -299,7 +299,8 @@ SearchResponse search(const Collection& collection, const SearchRequest& request
     hit.row = copy_parts(*scored.row, request.include);
     response.hits.push_back(std::move(hit));
   }
-  response.expected = std::min<uint64_t>(request.k, either.size());
+  response.expected = std::min<uint64_t>(request.k, response.stopped_early ? collection.rows.size() : either.size());
+  if (VW_PLANT("model.expected_too_low_after_stop")) response.expected = std::min<uint64_t>(request.k, either.size());
   if (VW_PLANT("model.expected_without_filter")) response.expected = std::min<uint64_t>(request.k, collection.rows.size());
   return response;
 }
