@@ -11,7 +11,8 @@
 //   rename is two changes, so both names can exist (then they are one file), or `from` is gone and
 //   `to` is still old. A lost folder takes everything below it along.
 // - Failed sync: a part of the data reaches the disk, the rest is lost, and the next sync says ok.
-//   Reads show the new content, or the old content at once, or the old content some reads later.
+//   Reads show the new content, or the old content at once, or the old content some reads later or
+//   after a kill. While a file is open, "later" does not change its length.
 // - Full disk (less than one block is free): new blocks are always refused, also in a hole. Half of
 //   all other changes are refused: create, rename, remove, lock and a write over old bytes.
 //   A removed file gives its space back after a sync of its folder, for half of the files only up to
@@ -144,6 +145,7 @@ class SimFs final : public Fs {
   uint64_t room_for(const Node& node, uint64_t offset, uint64_t size) const;
   static void put(Node& node, Bytes& target, const Write& write);
 
+  void drop_cache(Node& node, bool is_open);
   Bytes survive(const Node& node);
   void damage_block(std::span<uint8_t> block, uint64_t begin, const std::vector<const Write*>& writes);
 

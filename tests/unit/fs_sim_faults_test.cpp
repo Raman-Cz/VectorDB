@@ -51,6 +51,36 @@ TEST_CASE("a write after a failed sync stays visible when the old content comes 
   CHECK_SEEN(seen, 50, "new", "old");
 }
 
+TEST_CASE("lost bytes at the end of a file read as zeros while it is open, and are gone after a kill") {
+  const auto open = outcomes(600, [](SimFs& fs) {
+    auto file = new_file(fs, "db/a", block(1));
+    REQUIRE_OK(file->sync(SyncKind::kData));
+    REQUIRE_OK(file->write_at(kBlockSize, block(2)));
+    fs.fail_sync_at(fs.operations() + 1);
+    CHECK_CODE(file->sync(SyncKind::kData), Code::kIoError);
+    const uint64_t size = must(file->size());
+    std::string word = size == 2 * kBlockSize ? "the same length" : "shorter at once";
+    for (int i = 0; i < 10; ++i) {
+      Bytes out(kBlockSize);
+      CHECK(must(file->read_at(kBlockSize, out)) == size - kBlockSize);  // the length stays as it is
+      if (size == 2 * kBlockSize && out == block(0)) word = "zeros at the end";
+    }
+    return word;
+  });
+  CHECK_SEEN(open, 10, "the same length", "shorter at once", "zeros at the end");
+  const auto killed = outcomes(600, [](SimFs& fs) {
+    auto file = new_file(fs, "db/a", block(1));
+    REQUIRE_OK(file->sync(SyncKind::kData));
+    REQUIRE_OK(file->write_at(kBlockSize, block(2)));
+    fs.fail_sync_at(fs.operations() + 1);
+    CHECK_CODE(file->sync(SyncKind::kData), Code::kIoError);
+    const uint64_t size = must(file->size());
+    fs.process_kill();
+    return fs.content("db/a")->size() < size ? "shorter after the kill" : "the same";
+  });
+  CHECK_SEEN(killed, 10, "shorter after the kill", "the same");
+}
+
 TEST_CASE("a failed sync can leave blocks that are old, new, torn or garbage") {
   std::set<std::string> kinds;
   outcomes(400, [&](SimFs& fs) {
@@ -109,7 +139,7 @@ TEST_CASE("a failed write leaves none, a part or all of its bytes") {
     return content.size() == kBlockSize ? "all" : content.empty() ? "none" : "a part";
   });
   CHECK(seen.at("a part") > 50);
-  CHECK(seen.at("all") > 50);
+  CHECK(seen.at("all") > 15);
 }
 
 TEST_CASE("several faults can wait at the same time") {

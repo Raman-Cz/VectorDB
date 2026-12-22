@@ -61,6 +61,17 @@ void SimFs::put(Node& node, Bytes& target, const Write& write) {
   for (uint64_t block = write.offset / kBlockSize; block < blocks_for(end); ++block) node.blocks[block] = true;
 }
 
+// The system drops the pages of this file, so reads show what is on the disk, with the waiting writes
+// on top. It keeps the length of a file in memory as long as somebody has the file open.
+void SimFs::drop_cache(Node& node, bool is_open) {
+  const size_t size = node.cache.size();
+  node.cache = node.durable;
+  for (const Write& w : node.pending) put(node, node.cache, w);
+  if (is_open && node.cache.size() < size) node.cache.resize(size);
+  node.old_after = 0;
+  VW_PROBE("fs.sim_old_content_later");
+}
+
 // One block of the drive after a power cut, in which `writes` were not synced.
 void SimFs::damage_block(std::span<uint8_t> block, uint64_t begin, const std::vector<const Write*>& writes) {
   const auto garbage = [&](std::span<uint8_t> part) {
@@ -125,9 +136,10 @@ Status SimFs::file_write(const Handle& file, uint64_t offset, ByteSpan bytes) {
     full = true;  // a system that never writes over old data needs new space here too
     VW_PROBE("fs.sim_full_disk_refused_old_bytes");
   }
-  // After an error or a crash, any first part may have arrived, also all of it.
+  // After an error or a crash, any first part may have arrived, also all of it. A full disk mostly
+  // takes what still fits.
   uint64_t arrived = bytes.size();
-  if (step != Step::kGo || full) arrived = coin() ? room : pick(room + 1);
+  if (step != Step::kGo || full) arrived = pick(full ? 2 : 8) == 0 ? room : pick(room + 1);
   if (step == Step::kCrash && VW_PLANT("fs.sim_crash_leaves_no_part")) arrived = 0;
   if (arrived > 0) {
     const ByteSpan part = bytes.first(arrived);
@@ -169,11 +181,7 @@ Result<size_t> SimFs::file_read(const Handle& file, uint64_t offset, std::span<u
   VW_TRY(begin_read("read " + file.path));
   if (unreadable_.contains(file.path)) return Status(Code::kIoError, "simulated read error in " + file.path);
   Node& node = *file.node;
-  if (node.old_after > 0 && --node.old_after == 0) {
-    node.cache = node.durable;
-    for (const Write& w : node.pending) put(node, node.cache, w);
-    VW_PROBE("fs.sim_old_content_later");
-  }
+  if (node.old_after > 0 && --node.old_after == 0) drop_cache(node, true);
   if (offset >= node.cache.size()) return size_t{0};
   const size_t n = std::min<size_t>(out.size(), node.cache.size() - offset);
   std::ranges::copy(std::span(node.cache).subspan(offset, n), out.begin());

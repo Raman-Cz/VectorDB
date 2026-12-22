@@ -56,6 +56,10 @@ void SimFs::end_life(const std::string& what) {
 void SimFs::process_kill() {
   std::lock_guard guard(mutex_);
   end_life("process killed");
+  // Nobody has a file open now. The system can forget lost content and also the length.
+  for (const auto& [name, node] : names_now_) {
+    if (node->old_after > 0 && coin()) drop_cache(*node, false);
+  }
 }
 
 void SimFs::power_cut() {

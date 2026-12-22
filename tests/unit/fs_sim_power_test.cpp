@@ -142,7 +142,7 @@ TEST_CASE("a write that the crash hits leaves none, a part or all of its bytes")
     return content.size() == kBlockSize ? "all" : content.empty() ? "none" : "a part";
   });
   CHECK(seen.at("a part") > 50);
-  CHECK(seen.at("all") > 50);
+  CHECK(seen.at("all") > 15);
 }
 
 TEST_CASE("a sync that the crash hits promises nothing") {
