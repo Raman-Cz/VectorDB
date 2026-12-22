@@ -225,7 +225,7 @@ void word_seeds() {
 
 // For the targets that make their own case from the bytes. Any bytes are a legal input.
 void choice_seeds() {
-  for (const char* target : {"log", "filter"}) {
+  for (const char* target : {"log", "filter", "differential"}) {
     add(target, Bytes(200, 0));
     for (uint32_t seed = 1; seed <= 20; ++seed) add(target, random_bytes(seed, 30 * seed));
   }

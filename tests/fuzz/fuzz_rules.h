@@ -121,6 +121,14 @@ inline bool passes(const Filter& rule, const Object& row) {
   return order_holds(rule.op, *stored, rule.values[0]);
 }
 
+// A declared field takes its own type and null, and a float field also an integer.
+inline bool fits(filter::FieldType type, const Value& value) {
+  if (as<std::nullptr_t>(value) != nullptr) return true;
+  if (type == filter::FieldType::kString) return as<std::string>(value) != nullptr;
+  if (type == filter::FieldType::kBool) return as<bool>(value) != nullptr;
+  return as<int64_t>(value) != nullptr || (type == filter::FieldType::kFloat && as<double>(value) != nullptr);
+}
+
 // --- What is allowed. `level` is the level of the lists and objects around the value. ---
 inline bool allowed(const Object& object, uint32_t level);
 inline bool allowed(const Value& value, uint32_t level) {

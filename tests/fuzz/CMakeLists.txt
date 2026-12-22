@@ -26,6 +26,7 @@ vw_fuzz_target(text_index text section_mutator.cpp)
 vw_fuzz_target(field_index filter section_mutator.cpp)
 vw_fuzz_target(fields engine section_mutator.cpp)
 vw_fuzz_target(requests engine section_mutator.cpp)
+vw_fuzz_target(differential engine)
 vw_fuzz_target(filter filter)
 vw_fuzz_target(tokenizer text)
 
