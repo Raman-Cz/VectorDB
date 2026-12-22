@@ -177,3 +177,4 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 
 ### D25. We publish results that make us look bad
 - **Choice:** benchmark scripts, raw output, and a "when to use something else" page ship with the code. The label is `v0.1 alpha`, and the README says that AI agents wrote the code, and which parts the owner has reviewed.
+- **Rule for hnswlib:** it has fast distance code for Intel processors only. On ARM we compare with a version that uses NEON distance code (`bench/baseline/hnswlib_neon.cpp`), and we show both. Its own code would make us look up to two times faster than we are.
