@@ -27,6 +27,7 @@ If the code and this file disagree, one of them has a bug.
 | `unsupported_media_type` | 415 | The body is not `application/json` |
 | `resource_exhausted` | 429 | Memory or disk budget is full. Nothing changed. Try later |
 | `outcome_unknown` | 500 | The write may or may not exist after a reopen |
+| `io_error` | 500 | The operating system reported an error. Nothing changed |
 | `read_only` | 503 | A write or sync of the disk failed earlier. Reads still work. Reopen the database |
 | `damaged` | 500 | Stored data failed a check |
 | `locked` | none | Another process owns the folder. Library only |
@@ -60,7 +61,8 @@ Answer: `{"name": "docs", "seq": 1}`
 {"add_text": "title"}
 {"add_field": {"name": "lang", "type": "string"}}
 ```
-- The default vector field cannot be dropped.
+- The default vector field cannot be dropped. If a collection starts without a vector field, the first one that is added becomes the default.
+- A vector field, a text field and a metadata field may have the same name.
 - `default_vector` is refused while rows lack the new vector. The answer gives their number. `"force": true` switches anyway.
 - `add_field` is refused if a stored row has a value of another type. The answer names one such row.
 
@@ -74,16 +76,21 @@ Answer: `{"name": "docs", "seq": 1}`
            "metadata": {"tenant": "t1", "year": 2026}}],
  "durability": "disk"}
 ```
-Answer: `{"seq": 912, "durability": "disk", "inserted": 1, "replaced": 0}`
+Answer: `{"seq": 912, "epoch": 3, "durability": "disk", "inserted": 1, "replaced": 0}`
 
 - **Short forms:** `"vector": [...]` means the default vector field. `"text": "hello"` is allowed when the collection has one text field.
 - One request is applied completely or not at all.
 - If an id appears twice in one request, the last one wins.
 - `put` replaces the whole row. Parts that are not named are removed.
-- `durability`: `disk` (default) or `os`.
+- `durability`: `disk` (default) or `os`. `disk` survives a power cut. `os` survives a killed process, except after a failed sync of the disk.
+- Creating, changing and dropping a collection always reaches `disk`.
+- `epoch` goes up at each open of the database. After a power cut, a lost `os` write can leave its `seq` to a new write. So only `epoch` and `seq` together are unique. Every write answer has both.
+- A write that changes nothing gets no `seq` of its own.
+- For `cosine`, the row keeps the unit vector, and `get` returns this one.
 
 **Set:** `POST .../rows/set`. The body looks like `put`. Named parts change, and other parts stay.
-- In `metadata`, each named key changes. The value `null` removes the key.
+- In `metadata`, each named key changes. The value `null` removes the key. To store a null, use `put`.
+- If an id appears twice in one request, the last one wins, and the first one has no effect.
 - `"vectors": {"v1": null}` removes that vector.
 - Answer: `{"seq": 913, "durability": "disk", "changed": 1, "missing": ["zz"]}`. A missing row is not created.
 
@@ -107,7 +114,8 @@ Answer: `{"rows": [{"id": "a", "...": "..."}], "missing": ["zz"], "seq": 914}`
 ```
 Answer: `{"rows": [], "next": "k", "total": 1200, "seq": 914}`
 
-- Rows come in id order (by bytes). `after` is the last id of the page before. `next` is null at the end.
+- Rows come in id order (by bytes). `after` is the last id of the page before. `next` is null if no more row matches.
+- `get` gives one answer for each id of the request, also if an id is repeated.
 - A row that exists during the whole listing appears exactly once, also when merges run.
 
 ## 5. Searching
@@ -147,6 +155,8 @@ Answer
 - A query text without any word is an error.
 - **Several text fields:** each field gets its own BM25 score, from the rows that have a text in this field. The scores are added.
 - **Hybrid:** each list gives its best `max(100, 4 × k)` rows. A row scores `1 / (60 + rank)` in each list, and the two are added.
+- `vector_score` and `text_score` are there if the row is in the best list of that side.
+- A field that the collection does not have gives `not_found`.
 - **A filter is not access control.** For strict separation, use one collection or one folder for each tenant.
 
 ## 6. Filters
@@ -207,8 +217,13 @@ Answer
 | Metadata of one row | 1 MiB, depth 16 |
 | Text of one row | 4 MiB |
 | `k` | 1 to 1,000 |
+| `effort` | 10 to 4,096 |
+| Ids in one `get`, rows in one page of `list` | 1 to 10,000 |
 | Filter | depth 16, 1,024 parts, 10,000 values in all |
 | Collections | 1,000 |
+
+A value above a limit gives `too_large`. A value below the lowest one, or an `effort` outside of its range, gives `invalid_argument`.
+Every node of a filter counts as one part, also `and`, `or` and `not`.
 
 Python's `put_many` splits a large list into several requests. It is not one atomic change, and its documentation says so.
 

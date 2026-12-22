@@ -69,7 +69,7 @@ One thread, the **committer**, makes every change to the shared state. Workers d
 
 **Levels.** `disk`: answered after the sync. `os`: answered after the write; the committer syncs within 1 second. `os` survives a killed process, not a power cut.
 
-**Failure.** If a write or sync of the log fails, the callers get `outcome_unknown`. **After a failed write of the log, or a failed sync of any file or folder, the engine is read-only until it is reopened:** it accepts no write, publishes nothing, deletes nothing and calls no further sync. This includes flush, merge and purge. Reads continue.
+**Failure.** If a write or sync of the log fails, the callers get `outcome_unknown`. **After a failed write of the log, or a failed sync of any file or folder of the database, the engine is read-only until it is reopened:** it accepts no write, publishes nothing, deletes nothing and calls no further sync. This includes flush, merge and purge. Reads continue.
 *A group that was written in part would hide every later group at the next open, so the engine must not go on after it.*
 
 **Full disk**
@@ -78,6 +78,10 @@ One thread, the **committer**, makes every change to the shared state. Workers d
 - A new log or `MANIFEST.tmp`: the committer deletes the file and changes nothing in memory. The old snapshot, `flushed_seq` and marks stay. If no new log can be created, the memtable is not sealed.
 - A full disk can also refuse to delete a file. A left-over `MANIFEST.tmp` or data file does no harm: the committer keeps a list and tries again later. A left-over new log could later hide confirmed groups, so then the engine becomes read-only.
 - A sync that reports "disk full" is a failed sync, not a full disk.
+- A drop may use the space that is kept for deletes. Creating or changing a collection may not.
+
+**What does not make the engine read-only:** a failed read, list or question for free space (the call answers `io_error`), a failed remove (it is tried again), and any failure in the target folder of a backup.
+**In manual mode** nobody runs a flush for a waiting writer. If two sealed memtables wait, a write answers `resource_exhausted`.
 
 ## 5. Log
 
@@ -187,12 +191,13 @@ Only a flush or a recovery changes `flushed_seq`.
 ## 7. Opening
 
 **No manifest and no data file:** create the folder if it does not exist, take the lock, **sync the parent folder**, publish an empty manifest before any other file, then continue as below. It does not matter who created the folder.
+If that sync of the parent folder fails, remove `LOCK` and the new folder again, and report the error. *A second sync would report success although the name is not safe. A power cut could then take the whole database.*
 **No manifest, but data files exist:** refuse and delete nothing.
 
 1. Take the lock (section 13).
 2. Read the manifest and check it. If it is damaged, refuse and delete nothing.
 3. Check that every listed file exists, belongs to this database, and has a valid header and footer.
-4. Read the log (section 5) and apply it in memory. Nothing has been written so far.
+4. Read the log (section 5) and apply it in memory. Nothing has been written so far: every reason to refuse comes before the first write.
 5. Write the manifest that was just read once more, with a new epoch, generation and next file number. Add nothing else, and no marks from the log. *The one that was read may exist only in the OS cache.* Then delete orphans, except logs.
 6. Write the complete recovered state to new files: rows and schemas, with all marks in the manifest.
 7. Start a new log file. Publish a manifest with the new `flushed_seq` and the new oldest live log.
@@ -265,7 +270,7 @@ If a graph finds fewer than `min(k, matches)` rows, scan that segment.
 - **Not done in v0.1:** Unicode normalization and word stems. `é` as one character and `é` as two characters are different words.
   Thai, Lao, Khmer and Burmese are written without spaces. Such a text becomes one long word, cut at 128 bytes, so keyword search does not work for them.
 - An invisible joiner (U+200C, U+200D) inside a word is left out. Hindi and Persian words then stay whole.
-- **Score:** BM25 with `k1 = 1.2`, `b = 0.75`. Row count, average length and word counts use **only rows visible in the snapshot**, over all segments, without the filter. A merge then never changes a score.
+- **Score:** BM25 with `k1 = 1.2`, `b = 0.75`, `idf = ln(1 + (N - n + 0.5) / (n + 0.5))`, and the factor `k1 + 1` in the count part. An empty text is a text of length 0. Row count, average length and word counts use **only rows visible in the snapshot**, over all segments, without the filter. A merge then never changes a score.
 - A text query without any word is an error.
 - **Hybrid:** each side gives its best `max(100, 4 × k)` rows, after all segments are joined. Ranks start at 1. A row scores `1 / (60 + rank)` on each side.
 
