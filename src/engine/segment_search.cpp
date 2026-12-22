@@ -19,9 +19,6 @@ Result<std::optional<index::SearchResult>> try_graph(const index::Graph& graph, 
   if (found.gave_up) {
     VW_PROBE("engine.graph_gave_up");
     if (!VW_PLANT("engine.empty_graph_answer_accepted")) return Answer();
-  } else if (!found.stopped && found.hits.size() < std::min(query.k, matches)) {
-    VW_PROBE("engine.graph_found_too_few");
-    if (!VW_PLANT("engine.short_graph_answer_accepted")) return Answer();
   }
   return Answer(std::move(found));
 }

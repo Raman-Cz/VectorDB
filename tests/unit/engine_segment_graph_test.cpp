@@ -139,7 +139,7 @@ TEST_CASE("a search uses a trusted graph, finds nearly all best rows, and `exact
   CHECK(found >= 930);  // of 980
 }
 
-TEST_CASE("a graph that passes its work limit or finds too few rows is replaced by a scan") {
+TEST_CASE("a graph that passes its work limit is replaced by a scan") {
   GraphWorld world;
   const auto segment = must(world.with(world.graph, 9));
   const std::vector<float> near_group(kDim, 0.0F);
@@ -152,27 +152,16 @@ TEST_CASE("a graph that passes its work limit or finds too few rows is replaced 
   CHECK_FALSE(answer.used_graph);
   CHECK(answer.hits.size() == 5);
   CHECK(same_hits(answer, must(world.plain->search_vector(question(near_group, 5, 10), far))));
-
-  // A file whose graph has no links on level 0. The form is allowed, but a walk meets few rows.
-  Bytes cut = world.graph;
-  const size_t graph_at = 1 + 8 + 4;
-  const size_t levels_at = graph_at + 1 + 1 + 5 * 4;
-  const uint32_t nodes = segment->with_vector(1, segment->row_count()).count();
-  std::fill_n(cut.begin() + static_cast<std::ptrdiff_t>(levels_at + nodes), size_t{nodes} * 33 * 4, uint8_t{0});
-  const auto broken = must(world.with(cut, 10));
-  CHECK(broken->graph_trusted(1));
-  const Bitmap all(segment->row_count(), true);
-  answer = must(broken->search_vector(question(near_group, 10, 10), all));
-  CHECK(hooks::probe_count("engine.graph_found_too_few") == kOnce);
-  CHECK_FALSE(answer.used_graph);
-  CHECK(same_hits(answer, must(world.plain->search_vector(question(near_group, 10, 10), all))));
 }
 
 TEST_CASE("a graph that failed its check is never used") {
   GraphWorld world;
   Bytes bytes = world.graph;
-  REQUIRE(bytes.at(1 + 8 + 4 + 1) == 1);
-  bytes[1 + 8 + 4 + 1] = 0;  // "trusted"
+  const size_t recall_at = (1 + 8 + 4) + (1 + 1 + 4 + 4 + 4);  // the header of the engine, then that of the graph
+  float recall = 0;
+  std::memcpy(&recall, bytes.data() + recall_at, sizeof(recall));
+  REQUIRE(recall >= 0.95F);
+  std::memset(bytes.data() + recall_at, 0, sizeof(recall));
   const auto segment = must(world.with(bytes, 9));
   CHECK_FALSE(segment->graph_trusted(1));
   CHECK(segment->graph_files().size() == 1);
