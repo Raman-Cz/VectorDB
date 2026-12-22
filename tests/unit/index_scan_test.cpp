@@ -33,11 +33,6 @@ const std::vector<Named> kShapes = {
     {"huge numbers", shapes::huge},
 };
 
-bool same_hits(const std::vector<Hit>& a, const std::vector<Hit>& b) {
-  return std::equal(a.begin(), a.end(), b.begin(), b.end(),
-                    [](const Hit& x, const Hit& y) { return x.slot == y.slot && x.score == y.score; });
-}
-
 // How far two true scores can be apart when their float scores are equal.
 double rounding_allowance(const index::VectorSet& set, const std::vector<float>& query) {
   double longest = 0;

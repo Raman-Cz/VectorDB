@@ -103,6 +103,20 @@ inline void huge(Numbers& numbers, uint32_t, std::vector<double>& v) {
   for (double& x : v) x = 1e16 * numbers.normal();
 }
 
+// Every second row is the same vector. The others are random.
+inline void many_copies_of_one(Numbers& numbers, uint32_t position, std::vector<double>& v) {
+  if (position % 2 == 0) {
+    all_equal(numbers, position, v);
+  } else {
+    random(numbers, position, v);
+  }
+}
+// Each vector comes from a list of 60, so each one has many copies.
+inline void sixty_vectors(Numbers& numbers, uint32_t, std::vector<double>& v) {
+  Numbers one(5000 + numbers.below(60));
+  random(one, 0, v);
+}
+
 }  // namespace shapes
 
 // The score with 64-bit numbers and the plainest possible loop.
@@ -132,6 +146,12 @@ inline double recall_of(const index::VectorSet& set, const std::vector<float>& q
   size_t good = 0;
   for (const index::Hit& hit : hits) good += true_score(set, query, hit.slot) >= bar ? 1U : 0U;
   return static_cast<double>(good) / static_cast<double>(expected);
+}
+
+inline bool same_hits(const std::vector<index::Hit>& a, const std::vector<index::Hit>& b) {
+  return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const index::Hit& x, const index::Hit& y) {
+    return x.slot == y.slot && x.score == y.score;
+  });
 }
 
 }  // namespace vw::test

@@ -128,7 +128,8 @@ class Graph {
 };
 
 // Walks by code, then ranks every candidate with full vectors. With `allowed`, the list of
-// allowed rows decides when to stop. After `work_limit` compared rows it gives up.
+// allowed rows decides when to stop. After `work_limit` compared rows it gives up and returns no
+// hits. The unreachable nodes count too, because every search compares them.
 // kInvalidArgument as for scan, and if the graph has another row count than `vectors`.
 Result<SearchResult> search_graph(const Graph& graph, const VectorSet& vectors, const CodeSet& codes,
                                   std::span<const float> query, uint32_t effort, uint64_t work_limit,
