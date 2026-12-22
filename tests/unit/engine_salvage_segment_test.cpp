@@ -1,5 +1,6 @@
 // salvage() with damaged segments: a row stays without the part that is damaged, and the report says
 // what was lost and where.
+#include <algorithm>
 #include <limits>
 
 #include "base/plant.h"

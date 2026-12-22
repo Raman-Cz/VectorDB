@@ -1,5 +1,7 @@
 // What salvage can read from a damaged segment: only values that were stored, and everything whose
 // chunks are good.
+#include <algorithm>
+
 #include "base/plant.h"
 #include "store/segment_remains.h"
 #include "store_test_segments.h"
