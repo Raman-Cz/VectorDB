@@ -50,7 +50,7 @@ Result<std::shared_ptr<Segment>> Segment::with_graph(Fs& fs, const std::string& 
   if ((segment != number() || of_field != field) && !VW_PLANT("engine.graph_of_other_segment_accepted")) {
     return damaged(name + ": the graph belongs to segment " + std::to_string(segment) + ", field " + std::to_string(of_field));
   }
-  auto graph = index::Graph::read(in.get_bytes(in.remaining()), vectors->set.count);
+  auto graph = index::Graph::read(in.get_bytes(in.remaining()), vectors->codes);
   if (!graph.ok()) return graph.status().with_context(name);
   auto out = std::make_shared<Segment>(Token(), rows_, marks_);
   out->graphs_ = graphs_;
