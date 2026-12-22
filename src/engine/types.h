@@ -170,6 +170,9 @@ struct Stats {
   uint64_t memory_budget = 0;
   uint64_t waiting_memtables = 0;
   std::string job_error;  // of the last merge, graph build or purge step; empty if it worked
+  // Old files that wait for their removal, because a backup holds them or the disk refused it. They
+  // can hold deleted rows.
+  uint64_t old_files = 0;
   RecoveryReport recovery;
   std::map<std::string, CollectionStats> collections;
 };
@@ -179,7 +182,7 @@ enum class Step {
   kFlushBuild,    // a worker writes the segments of the oldest sealed memtable
   kFlushPublish,  // the committer publishes them
   kMergeBuild,    // a worker writes a merged or rewritten segment, or a graph, or a purge part
-  kMergePublish,  // the committer publishes it
+  kMergePublish,  // the committer publishes it, or goes on with a purge, or removes old files
   kLogSync,       // the timed sync after `os` writes
   kSeal,          // the seal after a quiet time
 };

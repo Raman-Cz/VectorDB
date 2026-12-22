@@ -32,6 +32,7 @@ inline constexpr uint64_t kSyncAfterMs = 1000;  // an `os` write is safe from a 
 inline constexpr uint64_t kSealAfterMs = 200;   // without writes
 inline constexpr uint64_t kRetryAfterMs = 1000; // after a flush that met a full disk
 inline constexpr uint64_t kLongestWaitMs = 3'600'000;  // between two tries of a merge that fails
+inline constexpr uint64_t kLongestDeleteWaitMs = 60'000;  // between two tries to delete an old file
 inline constexpr size_t kMaxSealed = 2;         // sealed memtables that wait for their flush
 
 // A call that waits for its answer.
@@ -125,8 +126,14 @@ class Committer {
   // These segments wait before the next try, and longer after each failure. In manual mode, the
   // test decides when to try again.
   Status note_failed_job(const std::vector<uint64_t>& sources, const Status& error);
-  void forget_failed_jobs() { failed_.clear(); }
+  void forget_failed_jobs();
   bool has_failed_jobs() const { return !failed_.empty(); }
+
+  // True if an old file can go now: no reader holds it, and the wait after a refused delete is over.
+  // The wait doubles from kRetryAfterMs to kLongestDeleteWaitMs. An old file can hold deleted rows,
+  // so the tries never end, also when nobody writes any more. With threads, run_timers() does them.
+  bool can_delete_files() const;
+  Status delete_files();
 
   // Asks for a purge of everything that is deleted up to this seq. The caller also asks for a flush.
   void ask_purge(uint64_t target) { purge_target_ = std::max(purge_target_, target); }
@@ -148,7 +155,6 @@ class Committer {
   bool memtable_is_full() const;
   void write_group(Group& group, const std::vector<Waiting*>& members, bool sync);
   void publish_view();
-  Status delete_files();
   Status publish_manifest(store::Manifest next);
   // The files of these segments can go. Snapshots may still use them.
   void retire(std::vector<LiveSegment> gone);
@@ -174,6 +180,7 @@ class Committer {
   uint64_t unsynced_since_ms_ = 0;   // steady clock
   uint64_t last_write_ms_ = 0;       // steady clock
   uint64_t delete_again_ms_ = 0;     // steady clock
+  uint64_t delete_wait_ms_ = 0;      // the last wait after a refused delete; 0 if none was refused
   // Steady clock; the oldest delete, replace or drop in the current log. Somebody can set the wall
   // clock back, and then the age would never be reached.
   std::optional<uint64_t> first_removal_ms_;

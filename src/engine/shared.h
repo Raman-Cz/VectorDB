@@ -56,17 +56,29 @@ class UnusedFiles {
     std::lock_guard guard(mutex_);
     names_.push_back(std::move(name));
   }
-  std::vector<std::string> take() {
+  std::vector<std::string> names() const {
     std::lock_guard guard(mutex_);
-    return std::exchange(names_, {});
+    return names_;
+  }
+  void forget(const std::string& name) {
+    std::lock_guard guard(mutex_);
+    std::erase(names_, name);
   }
   bool empty() const {
     std::lock_guard guard(mutex_);
     return names_.empty();
   }
+  uint64_t size() const {
+    std::lock_guard guard(mutex_);
+    return names_.size();
+  }
   bool any_in(const HeldNames& held) const {
     std::lock_guard guard(mutex_);
     return std::ranges::any_of(names_, [&](const std::string& name) { return held.contains(name); });
+  }
+  bool any_free(const HeldNames& held) const {
+    std::lock_guard guard(mutex_);
+    return std::ranges::any_of(names_, [&](const std::string& name) { return !held.contains(name); });
   }
 
  private:

@@ -246,6 +246,7 @@ Stats Database::stats() const {
   out.waiting_memtables = numbers.waiting_memtables;
   out.epoch = impl_->jobs->epoch();
   out.job_error = impl_->jobs->job_error();
+  out.old_files = impl_->shared.unused.size();
   out.memory_used = impl_->shared.budget->used();
   out.memory_budget = impl_->shared.budget->limit();
   out.recovery = impl_->report;

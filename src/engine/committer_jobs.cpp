@@ -121,6 +121,11 @@ Status Committer::note_failed_job(const std::vector<uint64_t>& sources, const St
   return delete_files();
 }
 
+void Committer::forget_failed_jobs() {
+  failed_.clear();
+  delete_again_ms_ = delete_wait_ms_ = 0;
+}
+
 // --- Purge ---
 
 // After the flush, no memtable and no log holds a row that was deleted up to its seq. Only segments
