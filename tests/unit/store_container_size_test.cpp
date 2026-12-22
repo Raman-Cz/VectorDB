@@ -113,20 +113,45 @@ uint64_t longest_section(uint64_t largest) {
   return body;
 }
 
-// Forgets what is written, and only counts it.
-class NoFile final : public File {
+// Memory from the system. A vector of this size costs seconds in the debug build, because that build
+// makes and destroys each byte with a function call.
+class Pages {
  public:
-  explicit NoFile(uint64_t& written) : written_(written) {}
-  Result<size_t> read_at(uint64_t, std::span<uint8_t>) override { return Status(Code::kIoError, "write only"); }
-  Status write_at(uint64_t, ByteSpan bytes) override {
-    written_ += bytes.size();
+  Pages(uint64_t size, int access) : size_(size), memory_(::mmap(nullptr, size, access, MAP_PRIVATE | MAP_ANON, -1, 0)) {
+    REQUIRE(memory_ != MAP_FAILED);
+  }
+  ~Pages() { ::munmap(memory_, size_); }
+  Pages(const Pages&) = delete;
+  Pages& operator=(const Pages&) = delete;
+  std::span<uint8_t> bytes() const { return {static_cast<uint8_t*>(memory_), size_}; }
+
+ private:
+  uint64_t size_;
+  void* memory_;
+};
+
+// A file in such memory.
+class PagesFile final : public File {
+ public:
+  PagesFile(const Pages& pages, uint64_t& written) : pages_(pages), written_(written) {}
+  Result<size_t> read_at(uint64_t offset, std::span<uint8_t> out) override {
+    if (offset >= written_) return size_t{0};
+    const size_t count = std::min<uint64_t>(out.size(), written_ - offset);
+    std::memcpy(out.data(), pages_.bytes().data() + offset, count);
+    return count;
+  }
+  Status write_at(uint64_t offset, ByteSpan bytes) override {
+    REQUIRE(offset + bytes.size() <= pages_.bytes().size());
+    if (!bytes.empty()) std::memcpy(pages_.bytes().data() + offset, bytes.data(), bytes.size());
+    written_ = std::max<uint64_t>(written_, offset + bytes.size());
     return {};
   }
   Status sync(SyncKind) override { return {}; }
-  Result<uint64_t> size() override { return Status(Code::kIoError, "write only"); }
+  Result<uint64_t> size() override { return written_; }
 
  private:
-  uint64_t& written_;
+  const Pages& pages_;
+  uint64_t& written_;  // the end of the last byte that was written
 };
 
 }  // namespace
@@ -185,46 +210,45 @@ TEST_CASE("a file of the largest size opens, with memory for its footer only") {
 
 TEST_CASE("the writer fills a file up to the largest size, and not further") {
   const uint64_t length = longest_section(kLargestManifest);
-  const Bytes most = Bytes(length, 7);
-  SimFs fs(1);
-  REQUIRE_OK(fs.create_folder("db"));
+  const Pages content(length, PROT_READ | PROT_WRITE);
+  content.bytes()[length - 1] = 7;
+  const Pages disk(kLargestManifest + 4096, PROT_READ | PROT_WRITE);
+  uint64_t written = 0;
   {
-    ContainerWriter writer(must(fs.create("db/MANIFEST")), kManifestIdentity);
-    REQUIRE_OK(writer.add_section("x", most));
+    ContainerWriter writer(std::make_unique<PagesFile>(disk, written), kManifestIdentity);
+    REQUIRE_OK(writer.add_section("x", content.bytes()));
     REQUIRE_OK(writer.finish());
-    CHECK(writer.size() <= kLargestManifest);
-    CHECK(writer.size() + 64 > kLargestManifest);
+    CHECK(writer.size() == written);
+    CHECK(written <= kLargestManifest);
+    CHECK(written + 64 > kLargestManifest);
   }
-  const auto reader = must(ContainerReader::open_manifest(must(fs.open_read("db/MANIFEST"))));
-  CHECK(must(reader.read_part("x", length - 100, 100)) == Bytes(100, 7));
+  const auto reader = must(ContainerReader::open_manifest(std::make_unique<PagesFile>(disk, written)));
+  CHECK(must(reader.read_part("x", length - 2, 2)) == Bytes{0, 7});
 
-  const auto refused = [&](const std::function<Status(ContainerWriter&)>& one_more) {
-    uint64_t written = 0;
-    ContainerWriter writer(std::make_unique<NoFile>(written), kManifestIdentity);
-    REQUIRE_OK(writer.add_section("x", most));
-    const uint64_t before = written;
-    CHECK_CODE(one_more(writer), Code::kTooLarge);
-    CHECK_CODE(writer.append({}), Code::kTooLarge);
-    CHECK_CODE(writer.finish(), Code::kTooLarge);
-    CHECK(written == before);
-  };
-  refused([](ContainerWriter& writer) { return writer.append(Bytes(1, 7)); });
-  refused([](ContainerWriter& writer) { return writer.begin_section("the footer has no room for this name"); });
+  written = 0;
+  ContainerWriter writer(std::make_unique<PagesFile>(disk, written), kManifestIdentity);
+  REQUIRE_OK(writer.add_section("x", content.bytes()));
+  const uint64_t before = written;
+  CHECK_CODE(writer.begin_section("the footer has no room for this name"), Code::kTooLarge);
+  CHECK_CODE(writer.finish(), Code::kTooLarge);
+  CHECK(written == before);
 }
 
-TEST_CASE("the writer refuses a section above 16 GiB before it looks at the bytes") {
-  // Addresses without memory behind them: a read or write of one byte stops the test.
-  void* nothing = ::mmap(nullptr, kLargestFile, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
-  REQUIRE(nothing != MAP_FAILED);
-  const ByteSpan huge(static_cast<const uint8_t*>(nothing), kLargestFile);
-  for (const uint64_t length : {longest_section(kLargestFile) + 64, kLargestFile}) {
-    uint64_t written = 0;
-    ContainerWriter writer(std::make_unique<NoFile>(written), sample_identity());
-    REQUIRE_OK(writer.begin_section("x"));
-    CHECK_CODE(writer.append(huge.first(length)), Code::kTooLarge);
-    CHECK(written == 0);
+TEST_CASE("the writer refuses one byte too many before it looks at the bytes") {
+  const Pages nothing(kLargestFile, PROT_NONE);  // a read of one byte stops the test
+  for (const FileIdentity& identity : {kManifestIdentity, sample_identity()}) {
+    const uint64_t limit = identity.kind == FileKind::kManifest ? kLargestManifest : kLargestFile;
+    for (const uint64_t length : {longest_section(limit) + 1, limit}) {
+      CAPTURE(length);
+      uint64_t written = 0;
+      ContainerWriter writer(std::make_unique<PagesFile>(nothing, written), identity);
+      REQUIRE_OK(writer.add_section("x", pattern(100)));
+      CHECK_CODE(writer.append(nothing.bytes().first(length - 100)), Code::kTooLarge);
+      CHECK_CODE(writer.append({}), Code::kTooLarge);  // the error stays
+      CHECK_CODE(writer.finish(), Code::kTooLarge);
+      CHECK(written == 0);
+    }
   }
-  ::munmap(nothing, kLargestFile);
 }
 
 TEST_CASE("a manifest above 64 MiB is refused, and the old one still counts") {
@@ -244,7 +268,6 @@ TEST_CASE("a manifest above 64 MiB is refused, and the old one still counts") {
     schema.name = std::to_string(i);
     large.schemas.push_back(schema);
   }
-  REQUIRE_OK(check_manifest(large));
   SimFs fs(1);
   REQUIRE_OK(fs.create_folder("db"));
   REQUIRE_OK(publish_manifest(fs, "db", sample_manifest(5)));

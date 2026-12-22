@@ -94,8 +94,9 @@ TEST_CASE("numbers of a section above 4 MiB keep their places") {  // written by
   SegmentContent c;
   c.ids = {"a", "b"};
   c.metadata.resize(2);
-  c.vectors[1] = {1'100'000, {}, {}};
-  for (uint32_t i = 0; i < 2'200'000; ++i) c.vectors[1].data.push_back(static_cast<float>(i));
+  std::vector<float> data(2'200'000);
+  for (uint32_t i = 0; i < 2'200'000; ++i) data[i] = static_cast<float>(i);
+  c.vectors[1] = {1'100'000, {}, std::move(data)};
   OneFile disk(segment_bytes(c));
   check_same_content(*must(open_sample(disk.fs())), c);
 }

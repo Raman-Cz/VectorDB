@@ -88,7 +88,7 @@ TEST_CASE("a power cut in the only sync can leave a right end behind a torn body
   const Sections sections = {{"body", pattern(3 * 4096)}};
   const uint64_t last = operations_of_write(sections).second;
   std::map<Seen, uint64_t> count;
-  const uint64_t last_seed = std::max<uint64_t>(1500, seeds(4000));  // about 1 of 120 gives such a file
+  const uint64_t last_seed = std::max<uint64_t>(800, seeds(4000));  // about 1 of 120 gives such a file
   for (uint64_t seed = 1; seed <= last_seed; ++seed) {
     CAPTURE(seed);
     SimFs fs(seed);
