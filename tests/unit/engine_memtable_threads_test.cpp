@@ -1,5 +1,6 @@
 // One thread adds and marks rows, others read at the same time. The race detector watches.
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <thread>
 
@@ -21,12 +22,17 @@ TestRow row_at(uint64_t seq) {
   if (seq % 7 == 0) row.vectors[3] = std::vector<float>(100, static_cast<float>(seq));
   return row;
 }
-// The request that wrote the version of this id that is visible at `seq`; 0 if there is none.
-uint64_t writer_of(const std::string& id, uint64_t seq) {
-  for (uint64_t s = seq; s > 0; --s) {
-    if (id_at(s) == id) return s;
-  }
-  return 0;
+// The request that wrote the version of id `i` that is visible at `seq`; 0 if there is none.
+uint64_t writer_of(uint32_t i, uint64_t seq) {
+  static const std::vector<std::array<uint64_t, kIds>> table = [] {
+    std::vector<std::array<uint64_t, kIds>> all(kRequests + 1);
+    for (uint64_t s = 1; s <= kRequests; ++s) {
+      all[s] = all[s - 1];
+      all[s][s * s % kIds] = s;
+    }
+    return all;
+  }();
+  return table[seq][i];
 }
 
 // Everything that a reader can ask, at one old seq.
@@ -38,7 +44,7 @@ bool answers_fit(const Memtable& table, uint64_t seq) {
   uint64_t best = 0;
   for (uint32_t i = 0; i < kIds; ++i) {
     const std::string id = "id" + std::to_string(i);
-    const uint64_t writer = writer_of(id, seq);
+    const uint64_t writer = writer_of(i, seq);
     const std::optional<uint32_t> found = table.find(id, seq);
     if (found.has_value() != (writer != 0)) return false;
     if (!found) continue;
@@ -75,6 +81,7 @@ TEST_CASE("readers with old and new snapshots see their own state while rows are
   table.set_metric(1, Metric::kDot, 2);
   std::atomic<uint64_t> published{0};
   std::atomic<bool> all_fit{true};
+  std::atomic<uint64_t> checks{0};
   std::vector<std::thread> readers;
   for (uint64_t reader = 0; reader < 3; ++reader) {
     readers.emplace_back([&, reader] {
@@ -83,6 +90,7 @@ TEST_CASE("readers with old and new snapshots see their own state while rows are
         const uint64_t now = published.load();
         if (!answers_fit(table, now) || !answers_fit(table, old)) all_fit = false;
         old = now - std::min(now, reader * 10);
+        ++checks;
       }
     });
   }
@@ -98,6 +106,8 @@ TEST_CASE("readers with old and new snapshots see their own state while rows are
       table.add(prepared(row_at(seq)), seq);
     }
     published.store(seq);
+    // The readers get at least one look between two requests on average, on a busy machine too.
+    while (checks.load() < seq) std::this_thread::yield();
   }
   for (std::thread& reader : readers) reader.join();
   CHECK(all_fit);
