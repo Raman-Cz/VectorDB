@@ -271,7 +271,9 @@ class PosixFs final : public Fs {
     // An empty note asks for a lock that changes nothing on the disk. It keeps an owner away, and an
     // owner keeps it away. Without a LOCK file there is no owner: that is kNotFound.
     const bool only_look = note.empty() && !VW_PLANT("fs.look_lock_writes");
-    const int flags = only_look ? O_RDONLY : O_RDWR | O_CREAT;
+    // O_NONBLOCK: an open for reading waits for ever if LOCK is a pipe. It means nothing for a file.
+    const int no_wait = VW_PLANT("fs.look_lock_waits_for_pipe") ? 0 : O_NONBLOCK;
+    const int flags = (only_look ? O_RDONLY : O_RDWR | O_CREAT) | no_wait;
     Descriptor fd(calls_, retry([&] { return calls_.open(path.c_str(), flags | O_CLOEXEC | O_NOFOLLOW, 0600); }));
     if (fd.get() < 0) return os_error("open " + path, errno);
     struct stat info {};

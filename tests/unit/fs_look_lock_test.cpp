@@ -15,17 +15,18 @@ using namespace vw::test;
 
 namespace {
 
-// 0: the child got the lock. 1: another owner has it. 2: anything else.
+// 0: the child got the lock. 1: another owner has it. 2: another error. -1: it had no answer in time.
 int child_takes_lock(Fs& fs, const std::string& folder, const std::string& note) {
   const pid_t child = ::fork();
   REQUIRE(child >= 0);
   if (child == 0) {
+    ::alarm(10);
     const auto result = fs.lock(folder, note);
     ::_exit(result.ok() ? 0 : result.status().code() == Code::kLocked ? 1 : 2);
   }
   int state = 0;
   REQUIRE(::waitpid(child, &state, 0) == child);
-  return WEXITSTATUS(state);
+  return WIFEXITED(state) ? WEXITSTATUS(state) : -1;
 }
 
 void check_rules(Fs& fs, const std::string& folder) {
@@ -73,4 +74,26 @@ TEST_CASE("a lock that only looks, on the real disk and between processes") {
   CHECK(note == "an owner");
   const auto owner = must(fs.lock(folder.path(), "the parent"));
   CHECK(child_takes_lock(fs, folder.path(), "") == 1);
+}
+
+TEST_CASE("a LOCK that is no normal file is refused, and the call never waits for one") {
+  const TempFolder folder;
+  Fs& fs = real_env().fs;
+  const std::string path = join_path(folder.path(), "LOCK");
+  REQUIRE(::mkfifo(path.c_str(), 0600) == 0);
+  CHECK(child_takes_lock(fs, folder.path(), "") == 2);
+  CHECK(child_takes_lock(fs, folder.path(), "an owner") == 2);
+  REQUIRE_OK(fs.remove(path));
+  REQUIRE(::mkdir(path.c_str(), 0700) == 0);
+  CHECK(child_takes_lock(fs, folder.path(), "") == 2);
+  REQUIRE(::rmdir(path.c_str()) == 0);
+  // Not even if the target of the link is a normal file.
+  std::ofstream(join_path(folder.path(), "other")) << "content";
+  REQUIRE(::symlink("other", path.c_str()) == 0);
+  CHECK(child_takes_lock(fs, folder.path(), "") == 2);
+  CHECK(child_takes_lock(fs, folder.path(), "an owner") == 2);
+  std::ifstream other(join_path(folder.path(), "other"));
+  std::string content;
+  std::getline(other, content);
+  CHECK(content == "content");
 }
