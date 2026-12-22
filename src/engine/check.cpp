@@ -7,6 +7,7 @@
 #include "engine/read_only_fs.h"
 #include "engine/request.h"
 #include "engine/segment.h"
+#include "wal/layout.h"
 #include "wal/wal.h"
 
 namespace vw {
@@ -142,11 +143,20 @@ class Checker {
     return container.check_all();
   }
 
-  Status check_log_size(const LogPart& log) const {
+  // An open forgives a wrong header in the newest log if no group follows: a crash can leave that. In
+  // a running database it is a fault, because the next open will not find the groups behind it.
+  Status check_log_start(const LogPart& log) const {
     VW_ASSIGN(const auto file, fs_.open_read(join_path(shared_.folder, wal::log_name(log.number))));
     VW_ASSIGN(const uint64_t size, file->size());
-    if (size >= log.bytes) return {};
-    return damaged("the file has " + std::to_string(size) + " bytes, but " + std::to_string(log.bytes) + " were synced");
+    if (size < log.bytes) {
+      return damaged("the file has " + std::to_string(size) + " bytes, but " + std::to_string(log.bytes) + " were synced");
+    }
+    Bytes block(kBlockSize);
+    VW_TRY(read_exact(*file, 0, block));
+    const store::Manifest& manifest = hold_.manifest();
+    const auto header = wal::parse_file_header(block, {manifest.database_id, manifest.secret}, log.number);
+    if (header.state == wal::ParsedFileHeader::State::kValid || VW_PLANT("engine.log_header_not_checked")) return {};
+    return damaged("the header is wrong: " + header.problem);
   }
 
   // The rules of the normal open. Everything up to the safe length was confirmed, so even a torn end
@@ -154,7 +164,7 @@ class Checker {
   Status check_logs() {
     const store::Manifest& manifest = hold_.manifest();
     if (hold_.logs().empty()) return {};
-    for (const LogPart& log : hold_.logs()) VW_TRY(name_file(wal::log_name(log.number), check_log_size(log)));
+    for (const LogPart& log : hold_.logs()) VW_TRY(name_file(wal::log_name(log.number), check_log_start(log)));
     HeldLogs logs(fs_, hold_);
     const std::string last = wal::log_name(hold_.logs().back().number);
     const std::string where = "the logs " + wal::log_name(hold_.logs().front().number) + " to " + last;

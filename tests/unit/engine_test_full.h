@@ -29,7 +29,8 @@ inline void add_graph(Machine& m) {
   REQUIRE_OK(m.open());
 }
 
-// Two segments, a mark in one of them, a graph, and two live logs. One memtable waits for its flush.
+// Two segments, a mark in one of them, a graph, and several live logs. Memtables wait for their
+// flush. One more put is possible before the next flush.
 struct FullMachine : DocsMachine {
   explicit FullMachine(int rows = 300, uint64_t seed = 1) : DocsMachine(seed) {
     std::vector<Row> many;
@@ -45,7 +46,6 @@ struct FullMachine : DocsMachine {
     remove("a");
     put("b", 2);
     put("c", 3);
-    put("d", 4);
   }
 };
 

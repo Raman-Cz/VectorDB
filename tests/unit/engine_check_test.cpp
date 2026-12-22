@@ -86,6 +86,19 @@ TEST_CASE("the check finds one flipped bit in every file and names the file") {
   REQUIRE_OK(m.db->check());
 }
 
+TEST_CASE("the check finds damage in the last group, where an open sees only a torn end") {
+  DocsMachine m;
+  m.put("a", 1);
+  m.put("b", 2);
+  const std::string name = m.files_like(".wal").at(0);
+  const uint64_t last_group = m.fs.content("db/" + name)->size() - kBlockSize;
+  REQUIRE_FALSE(is_padding(m, name, last_group + 70));
+  REQUIRE(m.fs.flip_bit("db/" + name, (last_group + 70) * 8));
+  const Status status = m.db->check();
+  CHECK_CODE(status, Code::kDamaged);
+  CHECK_MESSAGE(names(status, name), status.to_string());
+}
+
 TEST_CASE("the check reads the texts too, which an open leaves alone") {
   DocsMachine m;
   std::string text;
