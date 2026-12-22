@@ -63,12 +63,17 @@ TEST_CASE("the format table has the positions that the test helper writes") {
   CHECK(group[64] == 'x');
 }
 
-TEST_CASE("the checksum of a group is the one that another program computed") {
-  // From a bit by bit CRC32C in Python: secret, file number 12, position 4096, bytes 8 to 66.
+TEST_CASE("the proof and the checksum of a group are the ones that another program computed") {
+  // From SipHash-2-4 and a bit by bit CRC32C in Python. The proof: bytes 8 to 55, file number 12,
+  // position 4096. The checksum: bytes 8 to 66.
   Disk disk;
   auto log = must(LogWriter::create(disk.fs, "db", sample_identity(), 12, 7, 41));
   REQUIRE(log.append(3, 900, 1234, bytes_of("xyz")).ok());
-  uint32_t stored = 0;
-  std::memcpy(&stored, disk.fs.content("db/00000012.wal")->data() + 4096 + 4, sizeof stored);
-  CHECK(stored == 0x5FA679B4U);
+  const Bytes file = *disk.fs.content("db/00000012.wal");
+  uint32_t checksum = 0;
+  std::memcpy(&checksum, file.data() + 4096 + 4, sizeof checksum);
+  CHECK(checksum == 0x915AFBCDU);
+  uint64_t proof = 0;
+  std::memcpy(&proof, file.data() + 4096 + 56, sizeof proof);
+  CHECK(proof == 0x00C4125BC8A90904U);
 }

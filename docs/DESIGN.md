@@ -69,7 +69,7 @@ One thread, the **committer**, makes every change to the shared state. Workers d
 
 **Levels.** `disk`: answered after the sync. `os`: answered after the write; the committer syncs within 1 second. `os` survives a killed process, not a power cut.
 
-**Failure.** If a write or sync of the log fails, the callers get `outcome_unknown`. **After a failed write of the log, or a failed sync of any file or folder, the engine is read-only until it is reopened:** it accepts no write, publishes nothing, deletes nothing and calls no further sync. This includes flush, merge and purge. Reads continue.
+**Failure.** If a write or sync of the log fails, the callers get `outcome_unknown`. **After a failed write of the log, or a failed sync of any file or folder of the database, the engine is read-only until it is reopened:** it accepts no write, publishes nothing, deletes nothing and calls no further sync. This includes flush, merge and purge. Reads continue.
 *A group that was written in part would hide every later group at the next open, so the engine must not go on after it.*
 
 **Full disk**
@@ -78,6 +78,10 @@ One thread, the **committer**, makes every change to the shared state. Workers d
 - A new log or `MANIFEST.tmp`: the committer deletes the file and changes nothing in memory. The old snapshot, `flushed_seq` and marks stay. If no new log can be created, the memtable is not sealed.
 - A full disk can also refuse to delete a file. A left-over `MANIFEST.tmp` or data file does no harm: the committer keeps a list and tries again later. A left-over new log could later hide confirmed groups, so then the engine becomes read-only.
 - A sync that reports "disk full" is a failed sync, not a full disk.
+- A drop may use the space that is kept for deletes. Creating or changing a collection may not.
+
+**What does not make the engine read-only:** a failed read, list or question for free space (the call answers `io_error`), a failed remove (it is tried again), and any failure in the target folder of a backup.
+**In manual mode** nobody runs a flush for a waiting writer. Where a put or a set would have to wait, it answers `resource_exhausted`.
 
 ## 5. Log
 
@@ -93,7 +97,7 @@ File name: `<number>.wal`. Integers are little-endian.
 | crc | 4 | CRC32C of everything after this field, without padding. It finds damage |
 | length | 4 | payload bytes, at most 64 MiB plus the request headers |
 | count | 4 | requests in the group. 0 means a seal |
-| epoch | 8 | goes up at each open |
+| epoch | 8 | goes up at each open, by a random step |
 | group | 8 | group number. It goes up by one, across files |
 | first_seq | 8 | seq of the first request |
 | durable_group | 8 | the highest group `G` for which every group up to `G` was fully written before a successful sync **started** |
@@ -116,9 +120,9 @@ File name: `<number>.wal`. Integers are little-endian.
    A log has at most 16 GiB. Refuse a longer one before reading it.
 2. A file with a bad header is ignored if it has at most 4096 bytes. Refuse if it is longer, or if it is the oldest live log.
    A complete header with another file number or another database id is a bad header. A header with an unknown version or reader flag is always refused.
-   *Groups enter a file only after its header was synced. So a crash can leave a bad header only in a file that never held a group. After a power cut, such a file can also show old bytes of a removed log.*
+   *Groups enter a file only after its header was synced. So a crash can leave a bad header only in a file that never held a group. After a power cut, such a file can also show old bytes of a removed log. A power cut can even lose a name, and the next open then uses the same number again. So a header of at most 4096 bytes with a group number that is too low is ignored too.*
 3. Read groups in order. Check magic, length, CRC, epoch and group number. The epoch of a group must equal the epoch in the header **of its own file**. The epoch in the manifest is not used here.
-4. If a read returns an error, refuse to open. Also refuse if a file starts with a group number that was used before, if a valid group has a number that is too high for its place, or if bytes follow the last group of a file that the next file proves to be complete.
+4. If a read returns an error, refuse to open. Also refuse if a file above 4096 bytes starts with a group number that was used before, if a valid group has a number that is too high for its place, or if bytes follow the last group of a file that the next file proves to be complete.
 5. At the first bad group `B`, look at all later blocks of this file and at all later files.
    Each of these proves that `B` was safe:
    - a valid group with `durable_group >= B`;
@@ -131,6 +135,8 @@ File name: `<number>.wal`. Integers are little-endian.
 7. Never write to an old log file again.
 
 **Limit:** damage in groups that no later group, seal, header or manifest proves is dropped like a torn end. With `disk` writes, this is the last group of a busy log.
+
+**Why the step of the epoch is random (1 to 1,048,576).** A backup has the same secret and the same file numbers. If somebody deletes the original and opens the backup on the same disk, both reach the same epochs with steps of 1. After a power cut, a new log could then show old groups of the original that look valid.
 
 ## 6. Files
 
@@ -187,12 +193,13 @@ Only a flush or a recovery changes `flushed_seq`.
 ## 7. Opening
 
 **No manifest and no data file:** create the folder if it does not exist, take the lock, **sync the parent folder**, publish an empty manifest before any other file, then continue as below. It does not matter who created the folder.
+If that sync of the parent folder fails, remove `LOCK` and the new folder again, and report the error. *A second sync would report success although the name is not safe. A power cut could then take the whole database.*
 **No manifest, but data files exist:** refuse and delete nothing.
 
 1. Take the lock (section 13).
 2. Read the manifest and check it. If it is damaged, refuse and delete nothing.
 3. Check that every listed file exists, belongs to this database, and has a valid header and footer.
-4. Read the log (section 5) and apply it in memory. Nothing has been written so far.
+4. Read the log (section 5) and apply it in memory. Nothing has been written so far: every reason to refuse comes before the first write.
 5. Write the manifest that was just read once more, with a new epoch, generation and next file number. Add nothing else, and no marks from the log. *The one that was read may exist only in the OS cache.* Then delete orphans, except logs.
 6. Write the complete recovered state to new files: rows and schemas, with all marks in the manifest.
 7. Start a new log file. Publish a manifest with the new `flushed_seq` and the new oldest live log.
@@ -216,7 +223,7 @@ The id table and the keyword lists have one lock. A search takes it at most once
 2. A worker writes one segment for each changed collection, with the rows visible at `L`. No graph is built here.
 3. The committer publishes with `flushed_seq = L`. It leaves out all segments of collections that did not exist at `L`, so a dropped collection leaves the folder at the next flush.
 
-One flush runs at a time, in order. At most 2 sealed memtables wait. After that, writers wait too.
+One flush runs at a time, in order. At most 2 sealed memtables wait. If the current memtable is full too, puts and sets wait. Deletes go on.
 
 **Merge.** A worker joins segments without the rows that were marked at its start.
 - Level = `floor(log8(bytes / 32 MiB))`, at least 0. Eight segments of one level are merged.
@@ -265,7 +272,7 @@ If a graph finds fewer than `min(k, matches)` rows, scan that segment.
 - **Not done in v0.1:** Unicode normalization and word stems. `é` as one character and `é` as two characters are different words.
   Thai, Lao, Khmer and Burmese are written without spaces. Such a text becomes one long word, cut at 128 bytes, so keyword search does not work for them.
 - An invisible joiner (U+200C, U+200D) inside a word is left out. Hindi and Persian words then stay whole.
-- **Score:** BM25 with `k1 = 1.2`, `b = 0.75`. Row count, average length and word counts use **only rows visible in the snapshot**, over all segments, without the filter. A merge then never changes a score.
+- **Score:** BM25 with `k1 = 1.2`, `b = 0.75`, `idf = ln(1 + (N - n + 0.5) / (n + 0.5))`, and the factor `k1 + 1` in the count part. An empty text is a text of length 0. Row count, average length and word counts use **only rows visible in the snapshot**, over all segments, without the filter. A merge then never changes a score.
 - A text query without any word is an error.
 - **Hybrid:** each side gives its best `max(100, 4 × k)` rows, after all segments are joined. Ranks start at 1. A row scores `1 / (60 + rank)` on each side.
 
@@ -301,7 +308,7 @@ A backup needs no flush. It costs up to 256 MiB of log for each live log.
 - An `fcntl` lock on `LOCK`, plus a table of open folders inside the process. The table uses the device and inode number of `LOCK`, not the path, and the engine asks the table before it opens `LOCK`.
 - The owner opens `LOCK` once and uses this one handle for everything. No other code opens it. *The OS drops the lock when any handle to the file is closed.*
 - Every file has the "close on exec" flag.
-- Opening the same folder twice in one process gives the same database.
+- Opening the same path twice in one process gives the same database. Another path to the same folder, for example through a link, gives `locked`. *The lock file already protects the data, so a name for each folder is not worth a new disk call.*
 - The process number is stored at open. A call from another process number (after a fork) fails at once.
 - `LOCK` holds the process number and the server address. The error message prints both and names the server option.
 

@@ -91,7 +91,7 @@ TEST_CASE("a full disk at any single call gives the right code, and a second pub
       CHECK_CODE(status, Code::kIoError);
     }
   }
-  CHECK(exhausted == 4);  // create, body, header, footer. Not the rename
+  CHECK(exhausted == 5);  // create, body, header, footer, rename
 }
 
 TEST_CASE("one sync for each file is enough: the manifest is complete, and no wrong byte is given out") {

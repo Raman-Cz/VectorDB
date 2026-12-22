@@ -89,6 +89,7 @@ class SimFs final : public Fs {
   Status remove(const std::string& path) override;
   Result<std::vector<std::string>> list(const std::string& folder) override;
   Status create_folder(const std::string& folder) override;
+  Status remove_folder(const std::string& folder) override;
   Status sync_folder(const std::string& folder) override;
   Result<uint64_t> free_space(const std::string& folder) override;
   // One operation. LOCK is a normal file: it takes a block, `list` shows it, and removing it breaks

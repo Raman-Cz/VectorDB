@@ -22,5 +22,36 @@ foreach(module base fs wal store index filter text engine service)
   endif()
 endforeach()
 
+# The model test and the crash checker (docs/DESIGN.md section 16). They know the engine only through
+# src/engine/database.h. The same programs run against a toy engine, which tests the checker itself.
+add_library(vw_model_check STATIC
+  model/rules.cpp model/words.cpp model/model.cpp model/model_search.cpp model/workload.cpp model/spoil.cpp model/op_text.cpp
+  model/compare.cpp model/watch_fs.cpp model/runner.cpp model/judge.cpp model/recovery.cpp model/purge_check.cpp model/checker.cpp)
+target_include_directories(vw_model_check PUBLIC ${PROJECT_SOURCE_DIR}/tests)
+target_link_libraries(vw_model_check PUBLIC vw_options vw_base vw_fs)
+file(RELATIVE_PATH vw_test_folder ${PROJECT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
+
+function(vw_model_programs test runner)
+  vw_test_program(${test} SOURCES model/model_test.cpp model/model_rules_test.cpp ${ARGN} LINK vw_model_check LABELS model)
+  add_executable(${runner} model/crash_runner.cpp ${ARGN})
+  target_link_libraries(${runner} PRIVATE vw_model_check)
+  # A failed run prints the command that repeats it.
+  foreach(program ${test} ${runner})
+    target_compile_definitions(${program} PRIVATE VW_RUNNER="${vw_test_folder}/${runner}")
+  endforeach()
+endfunction()
+
+vw_model_programs(test_model_toy crash_runner_toy
+  model/toy_engine.cpp model/toy_calls.cpp model/toy_search.cpp model/toy_state.cpp)
+target_compile_definitions(test_model_toy PRIVATE VW_MODEL_TOY)
+if(TARGET vw_engine)
+  get_target_property(vw_engine_sources vw_engine SOURCES)
+  if("${vw_engine_sources}" MATCHES "engine/database\\.cpp")
+    vw_model_programs(test_model crash_runner)
+    target_link_libraries(test_model PRIVATE vw_engine)
+    target_link_libraries(crash_runner PRIVATE vw_engine)
+  endif()
+endif()
+
 add_test(NAME code_rules COMMAND ${CMAKE_COMMAND} -E env python3 ${PROJECT_SOURCE_DIR}/tools/check_rules.py)
 set_tests_properties(code_rules PROPERTIES LABELS unit)

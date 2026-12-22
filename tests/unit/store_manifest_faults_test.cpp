@@ -213,19 +213,21 @@ TEST_CASE("a failed write, sync, rename or folder sync is not reported as a full
   CHECK(kinds.size() == 4);
 }
 
-TEST_CASE("a rename or folder sync that reports a full disk is not a full disk for the caller") {
+TEST_CASE("a folder sync that reports a full disk is not a full disk for the caller") {
   SimFs fs(1);
   prepare(fs, sample_manifest(5));
   const Code full = Code::kResourceExhausted;
   FailAt create(fs, {{Call::kCreate, full}});
   CHECK_CODE(publish_manifest(create, "db", sample_manifest(6)), full);
   FailAt rename(fs, {{Call::kRename, full}});
-  CHECK_CODE(publish_manifest(rename, "db", sample_manifest(6)), Code::kIoError);
+  CHECK_CODE(publish_manifest(rename, "db", sample_manifest(6)), full);
+  CHECK(must(fs.list("db")) == std::vector<std::string>{"MANIFEST"});
+  CHECK(must(read_manifest(fs, "db")) == sample_manifest(5));
   FailAt sync_folder(fs, {{Call::kSyncFolder, full}});
   CHECK_CODE(publish_manifest(sync_folder, "db", sample_manifest(6)), Code::kIoError);
 }
 
-TEST_CASE("a full disk that also keeps MANIFEST.tmp is a full disk, but any other failed removal is an I/O error") {
+TEST_CASE("a full disk that also keeps MANIFEST.tmp is still only a full disk, and the file does no harm") {
   const Manifest old_manifest = sample_manifest(5);
   SimFs disk(1);
   prepare(disk, old_manifest);
@@ -239,8 +241,7 @@ TEST_CASE("a full disk that also keeps MANIFEST.tmp is a full disk, but any othe
     disk.set_capacity(1 << 30);
     return status;
   };
-  CHECK_CODE(publish_with(Code::kIoError), Code::kIoError);
-  CHECK_CODE(publish_with(Code::kInternal), Code::kIoError);
+  CHECK_CODE(publish_with(Code::kIoError), Code::kResourceExhausted);
   CHECK_CODE(publish_with(Code::kResourceExhausted), Code::kResourceExhausted);
   // The left-over file does no harm.
   disk.power_cut();

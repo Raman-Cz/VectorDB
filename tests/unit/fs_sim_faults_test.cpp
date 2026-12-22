@@ -129,6 +129,29 @@ TEST_CASE("a failed folder sync loses some changes, and the next one says ok") {
   CHECK_SEEN(folder, 50, "kept", "lost");
 }
 
+TEST_CASE("a new folder whose sync failed can be made safe only by creating it again") {
+  uint32_t lost = 0;
+  for (uint64_t seed = 1; seed <= 200; ++seed) {
+    CAPTURE(seed);
+    for (const bool again : {false, true}) {
+      SimFs fs(seed);
+      REQUIRE_OK(fs.create_folder("db"));
+      fs.fail_sync_at(fs.operations() + 1);
+      CHECK_CODE(fs.sync_folder("."), Code::kIoError);
+      if (again) {
+        REQUIRE_OK(fs.remove_folder("db"));
+        REQUIRE_OK(fs.create_folder("db"));
+      }
+      REQUIRE_OK(fs.sync_folder("."));
+      fs.power_cut();
+      const bool exists = fs.list("db").ok();
+      if (again) CHECK(exists);
+      if (!again && !exists) ++lost;
+    }
+  }
+  CHECK(lost > 20);
+}
+
 TEST_CASE("a failed write leaves none, a part or all of its bytes") {
   const auto seen = outcomes(300, [](SimFs& fs) {
     auto file = must(fs.create("db/a"));

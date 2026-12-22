@@ -281,11 +281,7 @@ Status ContainerWriter::write_end() {
   const bool skip = VW_PLANT("store.file_not_synced") ||
                     (identity_.kind == FileKind::kManifest && VW_PLANT("store.manifest_not_synced"));
   if (status.ok() && !skip) status = file_->sync(SyncKind::kFull);
-  if (!status.ok() && !VW_PLANT("store.tail_left_after_error")) {
-    // The tail may be in the file although it is not safe. This write takes the claim back. If it
-    // fails too, the caller still has the first error, and nothing more can be done.
-    static_cast<void>(file_->write_at(footer_at + footer_length, Bytes(kTailSize, 0)));
-  }
+  if (!status.ok() && VW_PLANT("store.goes_on_after_error")) static_cast<void>(file_->sync(SyncKind::kFull));
   return status;
 }
 

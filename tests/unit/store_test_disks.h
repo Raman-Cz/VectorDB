@@ -21,6 +21,7 @@ class ForwardFs : public Fs {
   Status remove(const std::string& path) override { return fs_.remove(path); }
   Result<std::vector<std::string>> list(const std::string& folder) override { return fs_.list(folder); }
   Status create_folder(const std::string& folder) override { return fs_.create_folder(folder); }
+  Status remove_folder(const std::string& folder) override { return fs_.remove_folder(folder); }
   Status sync_folder(const std::string& folder) override { return fs_.sync_folder(folder); }
   Result<uint64_t> free_space(const std::string& folder) override { return fs_.free_space(folder); }
   Result<std::unique_ptr<FolderLock>> lock(const std::string& folder, const std::string& note) override {
