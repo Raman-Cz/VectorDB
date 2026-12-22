@@ -69,7 +69,7 @@ If you decide differently, change the documents first, and then the file in the 
 ## E. Not decided and not tested
 
 1. How bytes and depth of metadata are counted near 1 MiB and depth 16. The test uses 0.9 MiB and 1.1 MiB, depth 13 and 21.
-2. Whether a filter at exactly depth 16 is legal, and whether the outermost part counts as depth 1. The test has no filter deeper than 5.
+2. Whether a filter at exactly depth 16 is legal, and whether the outermost part counts as depth 1. The random filters have at most 3 levels.
 3. Words above 128 bytes: whether the cut may split a character.
 4. An invisible joiner at the start or the end of a word.
 5. The 1,001st collection. `API.md` sets the limit, but the test does not create so many.
