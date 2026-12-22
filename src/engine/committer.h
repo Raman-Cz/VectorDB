@@ -1,0 +1,142 @@
+// The one part that changes the database: it writes the log, applies requests and publishes files.
+// Promise: a caller gets its answer after its level is reached, and never before. After a failed
+// write of the log or a failed sync, nothing is written, published or deleted any more.
+// Design: docs/DESIGN.md sections 4, 5 (rotation, seal) and 6 (publishing).
+//
+// One thread at a time uses this class. It has no threads and no locks of its own, except for the
+// pointer that the readers take.
+#pragma once
+
+#include <atomic>
+#include <deque>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "engine/group.h"
+#include "engine/state.h"
+#include "store/manifest.h"
+#include "wal/wal.h"
+
+namespace vw {
+
+inline constexpr uint64_t kSyncAfterMs = 1000;  // an `os` write is safe from a power cut after this
+inline constexpr uint64_t kSealAfterMs = 200;   // without writes
+inline constexpr uint64_t kRetryAfterMs = 1000; // after a flush that met a full disk
+inline constexpr size_t kMaxSealed = 2;         // sealed memtables that wait for their flush
+
+// A call that waits for its answer.
+struct Waiting {
+  Waiting(Call the_call, Durability the_level)
+      : call(std::move(the_call)), level(the_level), bytes(waiting_bytes(call)) {}
+  // The caller can go on, and end this object, before set_value() has returned. So the promise
+  // moves out first.
+  void finish(Result<WriteResult> result) {
+    std::promise<Result<WriteResult>> last = std::move(answer);
+    last.set_value(std::move(result));
+  }
+  Call call;
+  const Durability level;
+  const uint64_t bytes;
+  std::promise<Result<WriteResult>> answer;
+};
+
+// What every thread may look at.
+class View {
+ public:
+  std::shared_ptr<const Published> get() const {
+    std::lock_guard guard(mutex_);
+    return published_;
+  }
+  void set(std::shared_ptr<const Published> next) {
+    std::lock_guard guard(mutex_);
+    published_.swap(next);
+  }
+  std::atomic<uint64_t> durable_seq{0};
+  std::atomic<uint64_t> flushed_seq{0};
+  std::atomic<uint64_t> purged_seq{0};
+  std::atomic<uint64_t> waiting_memtables{0};
+
+ private:
+  mutable std::mutex mutex_;  // protects only the pointer
+  std::shared_ptr<const Published> published_ = std::make_shared<Published>();
+};
+
+class Committer {
+ public:
+  // `manifest` is the one on the disk.
+  Committer(Shared& shared, State state, store::Manifest manifest, wal::LogWriter log, std::vector<uint64_t> old_logs);
+
+  // Commits one group from the front of `waiting`, and answers every call that it takes. A call
+  // that must wait for a flush stays in the queue.
+  void commit(std::deque<Waiting*>& waiting);
+  // Two sealed memtables wait and the third is full. Only deletes go on.
+  bool puts_must_wait() const { return memtable_is_full() && sealed_.size() >= kMaxSealed; }
+
+  // --- The log. ---
+  bool has_unsynced() const { return log_.has_unsynced(); }
+  bool can_seal_log() const { return groups_since_seal_ > 0; }
+  Status sync_log();
+  Status seal_log();
+  // Runs the timed sync, the seal and the deletes that were refused, if their time has come.
+  Status run_timers();
+  std::optional<uint64_t> ms_until_timer() const;
+
+  // --- Flush. ---
+  // The memtable or the log is full, or the log holds an old delete.
+  bool wants_flush() const;
+  // Requests that no sealed memtable holds yet.
+  bool has_unsealed() const { return state_.seq() > last_sealed_seq_; }
+  uint64_t sealed_seq() const { return last_sealed_seq_; }
+  size_t sealed_count() const { return sealed_.size(); }
+  std::shared_ptr<const SealedSet> oldest_sealed() const { return sealed_.empty() ? nullptr : sealed_.front(); }
+  // Starts a new log and ends the memtable. kResourceExhausted: nothing changed.
+  Status seal_memtable();
+  // For the open, which has sealed the state itself.
+  void add_sealed(std::shared_ptr<const SealedSet> sealed);
+  // kResourceExhausted: nothing changed, and the same result can be published later.
+  Status publish_flush(FlushResult& flush);
+  // The last flush failed, and the engine goes on. After a full disk, puts and sets are refused
+  // until a flush works again; after another error, only when they would have to wait for it. The
+  // files that it leaves are deleted.
+  Status note_failed_flush(const Status& error);
+
+  const View& view() const { return view_; }
+  uint64_t epoch() const { return manifest_.epoch; }
+
+ private:
+  Status check_health() const { return shared_.health.read_only() ? shared_.health.error() : Status(); }
+  // Remembers an error after which nobody may write.
+  Status stop_on(const Status& error);
+  bool memtable_is_full() const;
+  void write_group(Group& group, const std::vector<Waiting*>& members, bool sync);
+  void publish_view();
+  Status delete_files();
+  Status publish_manifest(store::Manifest next);
+
+  Shared& shared_;
+  State state_;
+  store::Manifest manifest_;  // the last one that was published
+  wal::LogWriter log_;
+  std::vector<uint64_t> logs_;       // every log in the folder, the current one last
+  std::deque<std::shared_ptr<const SealedSet>> sealed_;  // from old to new
+  uint64_t last_sealed_seq_ = 0;
+  uint64_t groups_since_seal_ = 0;   // groups in the current log after its last seal
+  uint64_t unsynced_since_ms_ = 0;   // steady clock
+  uint64_t last_write_ms_ = 0;       // steady clock
+  uint64_t delete_again_ms_ = 0;     // steady clock
+  // Steady clock; the oldest delete, replace or drop in the current log. Somebody can set the wall
+  // clock back, and then the age would never be reached.
+  std::optional<uint64_t> first_removal_ms_;
+  uint64_t memtable_bytes_ = 0;
+  bool memory_is_short_ = false;     // the last group has refused a request for this reason
+  bool disk_full_ = false;
+  Status flush_error_;               // of the last flush
+  View view_;
+};
+
+}  // namespace vw

@@ -1,0 +1,55 @@
+// A fixed view of the database, and every question that can be asked about it.
+// Promise: nothing here changes the database or waits for a writer. The same snapshot gives the
+// same answer, also while the committer goes on.
+// Design: docs/DESIGN.md sections 8 to 11. The meaning of each call: docs/API.md sections 4 to 6.
+#pragma once
+
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "engine/rows.h"
+#include "engine/types.h"
+#include "fs/fs.h"
+
+namespace vw {
+
+struct CollectionView {
+  std::shared_ptr<const store::Schema> schema;
+  Totals totals;  // at the seq of the snapshot
+  // Memtables from new to old, then segments. A visible row is in exactly one of them.
+  std::vector<std::shared_ptr<const RowSource>> sources;
+};
+
+struct Snapshot {
+  uint64_t seq = 0;
+  std::map<std::string, std::shared_ptr<const CollectionView>> collections;  // by name
+  Result<const CollectionView*> collection(const std::string& name) const;   // kNotFound
+};
+
+// One visible row.
+struct RowPlace {
+  uint32_t source = 0;  // position in CollectionView::sources
+  uint32_t row = 0;
+};
+std::optional<RowPlace> find_row(const CollectionView& view, std::string_view id, uint64_t seq);
+// The row as a user sees it: fields by name, and only fields of the schema. An error if a text
+// cannot be read. set() also uses it.
+Result<Row> read_row(const CollectionView& view, RowPlace place, Include include);
+
+// One answer for each id, also if an id is repeated. An id that no row can have is just missing.
+// At most 10,000 ids (else kTooLarge).
+Result<GetResult> get_rows(const Snapshot& snapshot, const std::string& collection,
+                           const std::vector<std::string>& ids, Include include);
+// `limit` is 1 to 10,000. It has no time limit.
+Result<ListResult> list_rows(const Snapshot& snapshot, const std::string& collection, const ListRequest& request);
+// The clock is asked only if the request has a time limit.
+Result<SearchResponse> search_rows(const Snapshot& snapshot, const std::string& collection,
+                                   const SearchRequest& request, Clock& clock);
+
+// For a delete by filter and its dry run: declared fields only (else kInvalidArgument), no time
+// limit. In no special order.
+Result<std::vector<RowPlace>> rows_that_match(const CollectionView& view, uint64_t seq, const filter::Filter& filter);
+
+}  // namespace vw

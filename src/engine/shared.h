@@ -1,0 +1,99 @@
+// What the committer and the workers of one database share.
+// Promise: everything here is safe for several threads at once.
+// Design: docs/DESIGN.md sections 4 (failure) and 6 (file numbers).
+#pragma once
+
+#include <algorithm>
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "base/budget.h"
+#include "base/checksum.h"
+#include "base/thread_pool.h"
+#include "engine/types.h"
+#include "fs/fs.h"
+#include "store/container.h"
+
+namespace vw {
+
+// Goes from "ready" to "read-only" once, and never back. After a failed write of the log or a
+// failed sync, nobody may write, sync, publish or delete any more: a second sync can report
+// success although the data is gone.
+class Health {
+ public:
+  bool read_only() const { return read_only_.load(std::memory_order_acquire); }
+  void stop_writing(const Status& cause) {
+    std::lock_guard guard(mutex_);
+    if (!read_only_.load(std::memory_order_relaxed)) reason_ = cause.to_string();
+    read_only_.store(true, std::memory_order_release);
+  }
+  std::string reason() const {
+    std::lock_guard guard(mutex_);
+    return reason_;
+  }
+  // For a request that is surely not in the log.
+  Status error() const {
+    return {Code::kReadOnly, "the database only reads since a disk error. Reopen it. The error was: " + reason()};
+  }
+
+ private:
+  std::atomic<bool> read_only_{false};
+  mutable std::mutex mutex_;  // protects reason_
+  std::string reason_;
+};
+
+// Files that no manifest names and nobody reads. A full disk can refuse to delete a file, so a name
+// stays here until its file is gone. That does no harm: the next open deletes such files too.
+class UnusedFiles {
+ public:
+  void add(std::string name) {
+    std::lock_guard guard(mutex_);
+    names_.push_back(std::move(name));
+  }
+  std::vector<std::string> take() {
+    std::lock_guard guard(mutex_);
+    return std::exchange(names_, {});
+  }
+  bool empty() const {
+    std::lock_guard guard(mutex_);
+    return names_.empty();
+  }
+
+ private:
+  mutable std::mutex mutex_;  // protects names_
+  std::vector<std::string> names_;
+};
+
+struct Shared {
+  Shared(Env& the_env, std::string the_folder, const Options& the_options)
+      : env(the_env), folder(std::move(the_folder)), options(the_options),
+        budget(std::make_shared<MemoryBudget>(the_options.memory_budget)),
+        pool(the_options.manual ? 0 : the_options.workers) {}
+
+  // A number is never used twice, also not after the file with it was deleted: a power cut can
+  // bring the deleted name back.
+  uint64_t take_file_number() { return next_file.fetch_add(1); }
+
+  // Memory that must stay free when a put or a set is accepted: one merge of the largest size, and
+  // some space for deletes.
+  uint64_t kept_free() const {
+    return std::min(options.max_segment_bytes, options.memory_budget / 5) + options.memory_budget / 64;
+  }
+
+  Env& env;
+  const std::string folder;
+  const Options options;
+  const std::shared_ptr<MemoryBudget> budget;  // shared, because a row source can outlive this object
+  ThreadPool pool;
+  HashKey key{};                               // random at each open; it spreads ids and words
+  store::Id16 database_id{};
+  std::atomic<uint64_t> next_file{1};
+  Health health;
+  UnusedFiles unused;
+};
+
+}  // namespace vw
