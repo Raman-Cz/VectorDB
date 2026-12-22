@@ -1,12 +1,14 @@
 // Random requests, crashes and faults against vw::Database. test_model links the engine, and
 // test_model_toy links the toy engine, which has a planted mistake for each rule of the checker.
 // Each case runs for a fixed number of seconds, and at least a fixed number of seeds.
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 
 #include "base/plant.h"
 #include "engine/database.h"
 #include "model/checker.h"
+#include "model/rules.h"
 #include "model/watch_fs.h"
 #include "test_util.h"
 
@@ -176,6 +178,16 @@ TEST_CASE("the limits of docs/API.md section 8 hold") {
   ops.push_back(count);
   count.filter->children.push_back(part);
   ops.push_back(count);
+  Op list{.kind = OpKind::kList, .collection = "docs"};
+  for (const uint32_t limit : {10'000U, 10'001U}) {
+    list.list.limit = limit;
+    ops.push_back(list);
+  }
+  Op get{.kind = OpKind::kGet, .collection = "docs"};
+  for (const size_t ids : {size_t{0}, size_t{10'000}, size_t{10'001}}) {
+    get.ids.assign(ids, "n1");
+    ops.push_back(get);
+  }
   RunConfig config{.shape = Shape::kShort};  // the state is compared once, at the end
   const RunResult result = run(config, fixed(ops));
   CHECK_MESSAGE(result.ok, result.report);
@@ -227,6 +239,10 @@ TEST_CASE("a failing workload is made short, and the printed command repeats it"
   CHECK(shrunk.config.keep.size() <= 6);
   CHECK_FALSE(run(shrunk.config).ok);
   CHECK(command_of(shrunk.config).find("--keep ") != std::string::npos);
+  const std::string text = explain(failing, run(failing), 10);
+  CHECK(text.starts_with("BROKEN PROMISE: "));
+  CHECK(std::count(text.begin(), text.end(), '\n') <= 60);
+  CHECK(is_utf8(text));
   hooks::set_plant("");
   CHECK(run(shrunk.config).ok);
 }

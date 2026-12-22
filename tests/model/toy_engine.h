@@ -6,6 +6,7 @@
 // The names model.* are planted mistakes. The checker must notice each one.
 #pragma once
 
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <string>
@@ -25,6 +26,10 @@ class Database::Impl {
   Status open();
   Status usable() const { return closed ? invalid("the database is closed") : Status(); }
   Status writable() const;
+  // A wrong request gets its own code, also if the database is read-only.
+  Status accepts(const model::Codes& codes) const;
+  // How many sealed memtables a real engine would have. At two of them, writes must wait.
+  uint32_t waiting() const { return options.manual ? static_cast<uint32_t>(std::min<uint64_t>(2, (state.seq - flushed_seq) / 6)) : 0; }
   // Makes `next` safe at the given level. Any error but kOutcomeUnknown means that nothing changed.
   Status save(const toy::State& next, Durability level, const std::string& target);
   // Checks the free space, saves `next` with a new seq and makes it visible.
@@ -53,7 +58,7 @@ class Database::Impl {
   std::map<std::string, std::vector<Row>> graves;  // only for model.dropped_rows_return
 
  private:
-  Result<std::unique_ptr<File>> write_file(const std::string& name, const Bytes& bytes);
+  static Status fill(File& file, const Bytes& bytes);
   Status stop_writing(const Status& cause);
 };
 

@@ -106,8 +106,10 @@ void Runner::settle(size_t floor, bool damaged, const std::string& what) {
   const bool unknown_happened = !found && unknown_ && stats.seq > now().seq && same_as(*unknown_);
   if (!found && !unknown_happened) {
     std::string text = what + ": the state fits no request that may be the last one.";
-    for (size_t i = 0; i <= last; ++i) {
+    int shown = 0;
+    for (size_t i = last + 1; i-- > 0 && shown < 2;) {
       if (!same_as(points_[i].state)) continue;
+      ++shown;
       text += "\n  It is the state after seq " + std::to_string(points_[i].state.seq) + ", and stats() says seq " +
               std::to_string(stats.seq) + ". Confirmed: up to seq " + std::to_string(points_[floor].state.seq) + ".";
     }
@@ -129,7 +131,7 @@ void Runner::settle(size_t floor, bool damaged, const std::string& what) {
   points_ = {Point{std::move(points_[*found].state), 0, {}}};
   unknown_.reset();
   disk_safe_ = proven_ = 0;
-  must_be_read_only_ = may_be_read_only_ = read_only_ = sync_failed_ = was_full_ = read_failed_ = false;
+  must_be_read_only_ = may_be_read_only_ = read_only_ = sync_failed_ = was_full_ = disturbed_ = false;
   broken_logs_.clear();
   calls_while_read_only_ = 0;
   events_seen_ = call_start_ = fs_.event_count();
@@ -157,6 +159,8 @@ void Runner::settle(size_t floor, bool damaged, const std::string& what) {
 void Runner::cut(bool power) {
   if (power) {
     disk_.power_cut();
+    if (folder_at_risk_) folder_lost_ = !disk_.list(kFolder).ok();
+    folder_at_risk_ = false;  // what is still there is safe now
   } else {
     disk_.process_kill();
   }
@@ -164,14 +168,29 @@ void Runner::cut(bool power) {
   fs_.empty_disk();
 }
 
-// A sync of the folder above `db` failed once. The next sync says ok, but the name `db` is still not
-// safe, and nobody can see it. A power cut can then take the whole database (question 39).
-bool Runner::folder_was_never_safe() {
-  if (disk_.list(kFolder).ok()) return false;
-  const std::vector<DiskEvent> events = fs_.events_since(0);
-  return std::any_of(events.begin(), events.end(), [](const DiskEvent& event) {
-    return event.verb == Verb::kSyncFolder && event.path == parent_folder(kFolder) && event.result != Code::kOk && !event.stopped;
-  });
+// docs/DESIGN.md section 7: the sync of the folder above a new `db` fails. The next sync would say
+// ok, but the name would not be safe. So open() must remove the new folder. Only a third fault, a
+// crash or a failure before the folder is gone, may leave it.
+void Runner::judge_new_folder(size_t first_event) {
+  size_t failed = 0;  // the event behind the failed sync
+  bool removed = false;
+  bool disturbed = false;
+  const std::vector<DiskEvent> events = fs_.events_since(first_event);
+  for (size_t i = 0; i < events.size(); ++i) {
+    const DiskEvent& event = events[i];
+    const bool good = event.result == Code::kOk;
+    if (event.verb == Verb::kCreateFolder && event.path == kFolder && good) folder_at_risk_ = false;  // a new name
+    if (event.verb == Verb::kSyncFolder && event.path == parent_folder(kFolder) && !good && !event.stopped) {
+      failed = i + 1;
+    } else if (failed > 0) {
+      removed = removed || (event.verb == Verb::kRemoveFolder && event.path == kFolder && good);
+      disturbed = disturbed || !good;
+    }
+  }
+  if (failed == 0) return;
+  require(removed || disturbed, "open() keeps the new folder although the sync of its parent folder failed");
+  counters_.add(removed ? "new folder removed after a failed sync of its parent" : "new folder left behind by two faults");
+  folder_at_risk_ = !removed;
 }
 
 // Opens the database. Crashes and faults may come on the way, but the last try must work.
@@ -187,15 +206,15 @@ void Runner::open_through_faults(bool power, Dice& dice) {
     const size_t events = fs_.event_count();
     const bool plan = round < planned;
     const uint64_t kind = config_.shape == Shape::kMixed ? dice.pick(12) : 0;
-    if (power && folder_was_never_safe()) {
-      counters_.add("folder lost after a failed sync of its parent");
+    if (folder_lost_ && session_ > 0) {
+      counters_.add("database lost by three faults in a row");
       throw Finished{};
     }
     if (plan && kind < 8) {
       const uint64_t at = config_.crash_again_at > 0 ? config_.crash_again_at : 1 + dice.pick(20);
       disk_.crash_at(disk_.operations() + at);
     } else if (plan && kind == 8) {
-      fs_.fail_sync_after(dice.pick(6));
+      fs_.fail_sync_after(dice.pick(session_ == 0 ? 2 : 6));  // the very first sync has a rule of its own
     } else if (plan && kind < 10) {
       fs_.fail_read_after(dice.pick(12));
     } else if (plan) {
@@ -208,6 +227,7 @@ void Runner::open_through_faults(bool power, Dice& dice) {
       counters_.add("several faults in one open");
     }
     Result<std::shared_ptr<Database>> opened = Database::open(env_, kFolder, options_);
+    judge_new_folder(events);
     if (disk_.stopped()) {
       if (opened.ok()) opened.value().reset();
       const bool by_config = config_.crash_at > 0 && !crashed_;

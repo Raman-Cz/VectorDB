@@ -60,8 +60,11 @@ struct Op {
   uint64_t amount = 0;
 };
 std::string describe(const Op& op);
+void spoil(Op& op, Dice& dice);  // breaks one rule of a legal request
 std::string describe(const filter::Value& value);
 std::string describe(const Row& row);
+// At most `limit` bytes. Control characters and bytes that are not UTF-8 are shown as \xNN.
+std::string printable(const std::string& text, size_t limit);
 
 enum class Shape {
   kPlain,   // 120 entries, no faults
