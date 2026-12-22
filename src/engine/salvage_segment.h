@@ -20,4 +20,9 @@ namespace vw {
 Status salvage_segment(Fs& fs, const std::string& folder, const store::Id16& database_id, const SegmentSource& source,
                        const store::Schema& schema, Problems& problems, const std::function<Status(Row)>& visit);
 
+// For a segment whose rows are left out, because its collection was dropped later. An open still needs
+// this file. So if something is wrong with it, the report says it: that can be why the open failed.
+void report_unused_segment(Fs& fs, const std::string& folder, const store::Id16& database_id, const SegmentSource& source,
+                           const std::string& collection, Problems& problems);
+
 }  // namespace vw

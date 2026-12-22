@@ -114,6 +114,38 @@ TEST_CASE("a segment that is missing or cut costs its live rows, and the rest co
   }
 }
 
+TEST_CASE("a damaged file of a dropped collection is reported, although no row is lost") {
+  // The open refuses the folder because of this file, and the user must learn why.
+  const std::vector<std::pair<std::string, std::function<void(SalvageMachine&, const std::string&)>>> faults = {
+      {"are damaged. Nothing is lost by that: it held only the dropped collection gone",
+       [](SalvageMachine& m, const std::string& path) { REQUIRE(m.fs.flip_bit(path, 5000 * 8)); }},
+      {"(the header) are damaged. Nothing is lost by that",
+       [](SalvageMachine& m, const std::string& path) { REQUIRE(m.fs.flip_bit(path, 100 * 8)); }},
+      {"the file is missing. Nothing is lost by that: it held only the dropped collection gone",
+       [](SalvageMachine& m, const std::string& path) { REQUIRE_OK(m.fs.remove(path)); }},
+      {"the file cannot be used: the file has only 9 bytes. Nothing is lost by that: it held only the dropped collection gone",
+       [](SalvageMachine& m, const std::string& path) {
+         REQUIRE_OK(m.fs.remove(path));
+         REQUIRE_OK(must(m.fs.create(path))->write_at(0, bytes_of("too short")));
+       }},
+  };
+  for (const auto& [text, fault] : faults) {
+    CAPTURE(text);
+    SalvageMachine m;
+    m.fill();
+    m.add_dropped_collection();
+    m.close();
+    const std::string file = m.files_like(".seg").back();
+    fault(m, "db/" + file);
+    CHECK_CODE(open_copy(m.disk()), Code::kDamaged);
+    const SalvageReport report = m.salvage_all();
+    CHECK_MESSAGE(report.problems.size() == 1, all_lines(report));
+    CHECK_MESSAGE(has_line(report, file, text), all_lines(report));
+    CHECK(m.numbers() == m.expected());
+    CHECK_FALSE(m.saved->stats().collections.contains("gone"));
+  }
+}
+
 TEST_CASE("the manifest and a segment do not agree about the number of rows") {
   // Then the marks can belong to other rows, and a wrong one would give back a deleted row.
   SalvageMachine m;

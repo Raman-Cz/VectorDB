@@ -1,6 +1,9 @@
 // salvage() with damaged logs: the groups behind the damage come back, and the report says what is
 // missing.
+#include <cstring>
+
 #include "base/plant.h"
+#include "engine/request.h"
 #include "engine/salvage_fs.h"
 #include "engine_test_salvage.h"
 #include "wal/remains.h"
@@ -95,6 +98,42 @@ TEST_CASE("a torn end after a crash is reported, because nobody can tell it from
   const SalvageReport report = m.salvage_all();
   CHECK(m.numbers() == m.expected());
   CHECK(has_line(report, name + ": bytes " + std::to_string(size), "a crash has cut a write that was not confirmed"));
+}
+
+TEST_CASE("an empty log of a newer program, and a log with wrong request numbers: an open refuses, and the report says why") {
+  LogMachine m;
+  const wal::Identity identity{m.manifest.database_id, m.manifest.secret};
+  const auto last = must(wal::find_remains(*must(m.fs.open_read("db/" + m.name)), m.manifest.oldest_log, identity)).groups.back();
+  const uint64_t next_group = last.header.group + 1;
+  const uint64_t next_seq = last.header.first_seq + last.header.count;
+  SUBCASE("a newer program") {
+    must(wal::LogWriter::create(m.fs, "db", identity, 90, 1'000'000'000, next_group));
+    Bytes header = *m.fs.content("db/00000090.wal");
+    header.resize(kBlockSize);
+    header[8] = 2;  // the format version
+    const uint32_t checksum = crc32c(ByteSpan(header).first(kBlockSize - 4));
+    std::memcpy(header.data() + kBlockSize - 4, &checksum, sizeof checksum);
+    m.fs.overwrite("db/00000090.wal", 0, header);
+    CHECK_CODE(open_copy(m.disk()), Code::kDamaged);
+    const SalvageReport report = m.salvage_all();
+    CHECK_MESSAGE(has_line(report, "00000090.wal", "format version 2"), all_lines(report));
+  }
+  SUBCASE("a header that a crash has cut is no problem") {
+    REQUIRE_OK(must(m.fs.create("db/00000090.wal"))->write_at(0, Bytes(100, 1)));
+    REQUIRE_OK(open_copy(m.disk()));
+    CHECK(m.salvage_all().problems.empty());
+  }
+  SUBCASE("wrong request numbers") {
+    auto log = must(wal::LogWriter::create(m.fs, "db", identity, 90, 1'000'000'000, next_group));
+    ByteWriter payload;
+    write_request(payload, DeleteRows{1, {SalvageMachine::row_name(9)}});
+    must(log.append(1, next_seq + 3, 1, payload.span()));
+    REQUIRE_OK(log.sync());
+    CHECK_CODE(open_copy(m.disk()), Code::kDamaged);
+    const SalvageReport report = m.salvage_all();
+    CHECK_MESSAGE(has_line(report, "00000090.wal", "starts with request " + std::to_string(next_seq + 3) + ", expected " + std::to_string(next_seq)), all_lines(report));
+  }
+  CHECK(m.numbers().at(SalvageMachine::row_name(5)) == 3005);
 }
 
 TEST_CASE("a text that holds a copy of the log does not come back as requests") {

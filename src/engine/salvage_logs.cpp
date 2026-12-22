@@ -19,7 +19,9 @@ class GapReport {
     if (manifest == nullptr) return;
     flushed_seq_ = manifest->flushed_seq;
     durable_group_ = manifest->durable_group;
-    if (manifest->oldest_log != 0) next_group_ = manifest->first_group;
+    if (manifest->oldest_log == 0) return;
+    next_group_ = manifest->first_group;
+    next_seq_ = flushed_seq_ + 1;
   }
 
   // `next` is the log after this one, or null.
@@ -31,6 +33,7 @@ class GapReport {
       if (next_group_.has_value() && log.first_group > *next_group_) {
         const bool first_is_there = !log.groups.empty() && log.groups.front().header.group == log.first_group;
         lose(groups_until(log.first_group) + " are missing before this file", first_is_there ? &log.groups.front() : nullptr);
+        next_seq_.reset();
       }
       // A power cut can leave an old header in a new and empty log. Its number is too low.
       if (!log.groups.empty() || !next_group_.has_value()) next_group_ = log.first_group;
@@ -38,6 +41,12 @@ class GapReport {
     uint64_t at = kBlockSize;
     for (const FoundGroup& group : log.groups) {
       const uint64_t number = group.header.group;
+      const bool gap = group.at > at || (next_group_.has_value() && number > *next_group_);
+      if (!gap && next_seq_.has_value() && group.header.first_seq != *next_seq_) {
+        problems_.add(file_, "the group at byte " + std::to_string(at) + " starts with request " + std::to_string(group.header.first_seq) +
+                                 ", expected " + std::to_string(*next_seq_));
+        problems_.newer_data_can_be_missing();
+      }
       if (group.at > at) lose(bytes_from(at, group.at) + " are damaged", &group);
       else if (next_group_.has_value() && number > *next_group_) lose(groups_until(number) + " are missing before byte " + std::to_string(at), &group);
       at = wal::round_up_to_block(group.at + group.bytes);
@@ -47,6 +56,7 @@ class GapReport {
     // The next log says with which group it starts. If that is the next one, an open has seen the
     // rest of this file and dropped it: no call for it had returned ok.
     const bool rest_was_dropped = next != nullptr && next->has_header && next_group_ == next->first_group;
+    if (log.too_long) problems_.add(file_, "the file is longer than a log can be. The bytes from " + std::to_string(wal::kMaxLogSize) + " on were not read");
     if (log.used > at && !rest_was_dropped) report_rest(at, log.used, next == nullptr);
   }
 
@@ -101,12 +111,15 @@ class GapReport {
 };
 
 // A group enters a log only after its header was synced. So a crash can leave a wrong header only in a
-// file that never held a group, and an open ignores this file.
-bool was_never_used(Fs& fs, const std::string& path, const Result<LogRemains>& found) {
-  if (found.ok() && found->has_header) return false;
+// file that never held a group, and an open ignores this file. A header that this program cannot read
+// is another case: the open refuses it.
+bool was_never_used(Fs& fs, const std::string& path, const LogSource& log) {
   const auto file = fs.open_read(path);
   const auto size = file.ok() ? file.value()->size() : Result<uint64_t>(file.status());
-  return size.ok() && size.value() <= kBlockSize;
+  if (!size.ok() || size.value() > kBlockSize || !log.identity.has_value()) return false;
+  Bytes block(size.value());
+  if (!read_exact(*file.value(), 0, block).ok()) return false;
+  return wal::parse_file_header(block, *log.identity, log.number).state == wal::ParsedFileHeader::State::kWrong;
 }
 
 Result<LogRemains> read_log(Fs& fs, const std::string& path, const LogSource& log) {
@@ -132,8 +145,8 @@ std::vector<GroupSource> find_groups(Fs& fs, const std::string& folder, std::vec
   std::vector<LogRemains> remains;
   for (const LogSource& log : logs) {
     const std::string name = wal::log_name(log.number);
+    if (manifest != nullptr && log.number != manifest->oldest_log && was_never_used(fs, join_path(folder, name), log)) continue;
     auto found = read_log(fs, join_path(folder, name), log);
-    if (manifest != nullptr && log.number != manifest->oldest_log && was_never_used(fs, join_path(folder, name), found)) continue;
     if (found.ok()) remains.push_back(std::move(found).value());
     else gaps.file_is_lost(name, reason_of(found.status(), name));
   }

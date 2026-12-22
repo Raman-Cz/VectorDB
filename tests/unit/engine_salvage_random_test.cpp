@@ -13,10 +13,12 @@ constexpr uint64_t kSeeds = 400;
 constexpr uint64_t kSeeds = 40;
 #endif
 
-// Without a problem line, every row must be there with all its parts.
+// Without a problem line, every row must be there with all its parts, and a normal open must work.
 void check_nothing_silent(SalvageMachine& m, const SalvageReport& report) {
-  if (m.numbers() == m.expected() && m.parts_missing == 0) return;
-  CHECK_FALSE(report.problems.empty());
+  if (!report.problems.empty()) return;
+  CHECK(m.numbers() == m.expected());
+  CHECK(m.parts_missing == 0);
+  REQUIRE_OK(open_copy(m.disk()));
 }
 
 std::string random_file(SalvageMachine& m, std::mt19937_64& random) {
@@ -36,6 +38,7 @@ bool is_damage(SalvageMachine& m, const std::string& file, uint64_t byte) {
 TEST_CASE("one flipped bit anywhere: only values that existed, and a line in the report") {
   SalvageMachine m;
   m.fill();
+  m.add_dropped_collection();
   m.close();
   const uint64_t seed = seed_or(1);
   CAPTURE(seed);
@@ -67,6 +70,7 @@ TEST_CASE("many kinds of damage at once") {
     std::mt19937_64 random(seed);
     SalvageMachine m(seed);
     m.fill(20 + static_cast<int>(random() % 200));
+    if (random() % 2 == 0) m.add_dropped_collection();
     m.close();
     for (uint64_t faults = 1 + random() % 5; faults > 0; --faults) {
       const std::string path = "db/" + random_file(m, random);

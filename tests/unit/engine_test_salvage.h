@@ -44,6 +44,13 @@ struct SalvageMachine : DocsMachine {
     write({{"logged 4", 2104}});
     write({{row_name(5), 3005}});
   }
+  // A segment with rows of a collection that is dropped, and the drop is only in the log.
+  void add_dropped_collection() {
+    must(db->create_collection(docs_spec("gone")));
+    must(db->put("gone", {numbered_row("x", 1), numbered_row("y", 2)}));
+    must(db->flush());
+    must(db->drop_collection("gone"));
+  }
   static std::string row_name(int i) { return "row " + std::to_string(i); }
 
   void close() {
@@ -121,6 +128,14 @@ struct SalvageMachine : DocsMachine {
     }
   }
 };
+
+// Would a normal open accept these files? It works on a copy, because an open writes.
+inline Status open_copy(const std::map<std::string, Bytes>& files) {
+  Machine copy;
+  REQUIRE_OK(copy.fs.create_folder("db"));
+  for (const auto& [name, bytes] : files) REQUIRE_OK(must(copy.fs.create("db/" + name))->write_at(0, bytes));
+  return copy.open();
+}
 
 inline bool has_line(const SalvageReport& report, const std::string& start, const std::string& text = "") {
   return std::ranges::any_of(report.problems, [&](const std::string& line) { return line.starts_with(start) && line.find(text) != std::string::npos; });

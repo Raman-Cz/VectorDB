@@ -30,6 +30,7 @@ Result<LogRemains> find_remains(File& file, uint64_t number, const Identity& ide
   out.number = number;
   VW_ASSIGN(const uint64_t whole_size, file.size());
   const uint64_t size = std::min(whole_size, kMaxLogSize);
+  out.too_long = whole_size > kMaxLogSize;
   VW_ASSIGN(const Bytes block, read_header_block(file));
   const ParsedFileHeader parsed = parse_file_header(block, identity, number);
   out.has_header = parsed.state == ParsedFileHeader::State::kValid;
