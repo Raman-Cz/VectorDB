@@ -57,6 +57,7 @@ inline Bytes raw_header(uint64_t number, uint64_t epoch, uint64_t first_group,
   out.put(number);
   out.put(epoch);
   out.put(first_group);
+  out.put_bytes(identity.secret);
   out.pad_to(kBlock);
   out.patch(kBlock - 4, crc32c_portable(out.span().first(kBlock - 4)));
   return out.take();

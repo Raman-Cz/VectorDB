@@ -20,7 +20,8 @@
 // | 40       | 8     | file number    | equal to the number in the file name                       |
 // | 48       | 8     | epoch          | equal to the epoch of every group in this file             |
 // | 56       | 8     | first group    | the number of the first group in this file, at least 1     |
-// | 64       | 4028  | zeros          | a reader ignores them. The checksum covers them            |
+// | 64       | 16    | secret         | equal to the secret in the manifest. A salvage without a manifest takes it from here |
+// | 80       | 4012  | zeros          | a reader ignores them. The checksum covers them            |
 // | 4092     | 4     | checksum       | CRC32C of the bytes 0 to 4091                              |
 //
 // Group. It starts at a multiple of 4096.
@@ -40,8 +41,7 @@
 // | 64       | length | payload       | any bytes                                                  |
 // |          |        | zeros         | up to the next multiple of 4096. No checksum covers them. A reader ignores them, and they can be missing at the end of the file |
 //
-// Proof of a group: SipHash-2-4 of these 64 bytes. The key is the secret of the database, from the
-// manifest. The last two parts are not stored in the group. So nobody without the secret can make a
+// Proof of a group: SipHash-2-4 of these 64 bytes. The key is the secret of the database. The last two parts are not stored in the group. So nobody without the secret can make a
 // group, and a copy of a group is not valid at any other place.
 //
 // | Bytes | Part                                  |
@@ -66,9 +66,10 @@ constexpr std::string_view kFileMagic = "vecwellL";
 constexpr std::string_view kGroupMagic = "vwlg";
 constexpr std::string_view kEnding = ".wal";
 constexpr uint32_t kFormatVersion = 1;
-constexpr uint64_t kUsedFileHeader = 64;
+constexpr uint64_t kUsedFileHeader = 80;
 constexpr uint64_t kFileChecksumAt = kBlockSize - 4;
 constexpr uint64_t kDatabaseIdAt = 24;
+constexpr uint64_t kSecretAt = 64;
 constexpr uint64_t kProofAt = 56;  // in a group
 
 ParsedFileHeader wrong(std::string problem) {
@@ -76,6 +77,12 @@ ParsedFileHeader wrong(std::string problem) {
 }
 ParsedFileHeader refused(std::string problem) {
   return {ParsedFileHeader::State::kRefused, {}, std::move(problem)};
+}
+
+// The checksum of a file header. `block` has the whole block.
+bool is_whole(ByteSpan block) {
+  ByteReader end(block.subspan(kFileChecksumAt, sizeof(uint32_t)));
+  return crc32c(block.first(kFileChecksumAt)) == end.get<uint32_t>();
 }
 
 // `fields` are the bytes 8 to 55 of a group.
@@ -116,6 +123,8 @@ Bytes make_file_header(const Identity& identity, const FileHeader& header) {
   out.put(header.number);
   out.put(header.epoch);
   out.put(header.first_group);
+  VW_CHECK(out.size() == kSecretAt);
+  out.put_bytes(identity.secret);
   VW_CHECK(out.size() == kUsedFileHeader);
   out.pad_to(kBlockSize);
   out.patch(kFileChecksumAt, crc32c(out.span().first(kFileChecksumAt)));
@@ -135,8 +144,8 @@ ParsedFileHeader parse_file_header(ByteSpan block, const Identity& identity, uin
   header.number = in.get<uint64_t>();
   header.epoch = in.get<uint64_t>();
   header.first_group = in.get<uint64_t>();
-  ByteReader end(block.subspan(kFileChecksumAt, sizeof(uint32_t)));
-  if (crc32c(block.first(kFileChecksumAt)) != end.get<uint32_t>()) return wrong("the header fails its checksum");
+  const ByteSpan secret = in.get_bytes(identity.secret.size());
+  if (!is_whole(block)) return wrong("the header fails its checksum");
   // From here on the header is complete, exactly as somebody wrote it.
   if (version != kFormatVersion) {
     return refused("it has format version " + std::to_string(version) + ", and this program reads version " +
@@ -146,18 +155,22 @@ ParsedFileHeader parse_file_header(ByteSpan block, const Identity& identity, uin
     return refused("it uses a feature that this program does not know (reader flags " + std::to_string(reader_flags) + ")");
   }
   if (!std::ranges::equal(database_id, identity.database_id)) return wrong("it belongs to another database");
+  if (!std::ranges::equal(secret, identity.secret) && !VW_PLANT("wal.other_secret_accepted")) return wrong("it has the secret of another database");
   if (header.number != expected_number) return wrong("it was written as " + log_name(header.number));
   if (header.first_group == 0 || header.first_group > kLastGroup) return refused("its first group number is impossible");
   return {ParsedFileHeader::State::kValid, header, ""};
 }
 
-std::optional<Id16> database_id_in(ByteSpan block) {
-  if (block.size() < kBlockSize || as_text(block.first(kFileMagic.size())) != kFileMagic) return std::nullopt;
-  ByteReader end(block.subspan(kFileChecksumAt, sizeof(uint32_t)));
-  if (crc32c(block.first(kFileChecksumAt)) != end.get<uint32_t>()) return std::nullopt;
-  Id16 id{};
-  std::ranges::copy(block.subspan(kDatabaseIdAt, id.size()), id.begin());
-  return id;
+std::optional<Identity> identity_in(ByteSpan block) {
+  if (block.size() < kBlockSize || as_text(block.first(kFileMagic.size())) != kFileMagic || !is_whole(block)) return std::nullopt;
+  Identity identity{};
+  std::ranges::copy(block.subspan(kDatabaseIdAt, identity.database_id.size()), identity.database_id.begin());
+  std::ranges::copy(block.subspan(kSecretAt, identity.secret.size()), identity.secret.begin());
+  return identity;
+}
+
+bool looks_like_group(ByteSpan block) {
+  return block.size() >= kGroupMagic.size() && as_text(block.first(kGroupMagic.size())) == kGroupMagic;
 }
 
 Bytes make_group(const Identity& identity, const Place& place, const GroupHeader& header, ByteSpan payload) {
@@ -200,7 +213,7 @@ std::optional<ParsedGroupHeader> parse_group_header(ByteSpan block, uint64_t ava
   const auto proof = in.get<uint64_t>();
   if (!in.ok() || group.length > kMaxPayload || group.length > available - kGroupHeaderSize) return std::nullopt;
   if (group.header.group > kLastGroup) return std::nullopt;
-  if (!identity.knows_secret || VW_PLANT("wal.proof_not_checked")) return group;
+  if (VW_PLANT("wal.proof_not_checked")) return group;
   if (proof != make_proof(identity, place, block.subspan(kGroupChecksumFrom, kProofAt - kGroupChecksumFrom))) return std::nullopt;
   return group;
 }

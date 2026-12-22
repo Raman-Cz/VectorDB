@@ -188,6 +188,16 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 - **Rejected: a cryptographic signature of the whole group.** It costs time for each byte, and only the header can prove something.
 - **Limit:** somebody who can read the folder can read the secret.
 
+### D32. Every log file holds a copy of the secret
+- **Choice:** the header block of each log stores the 16 secret bytes, under the checksum of the header. An open compares them with the manifest. `salvage` takes them from a log header if the manifest is lost. It never uses a group without a right proof.
+- **Why:** the manifest is one file, and it can be the damaged one. Without the secret, nothing can tell a real group from bytes that a client has stored.
+- **Rejected: without a secret, accept a group if its numbers fit the groups around it.** A review found three attacks on this rule:
+  - a long chain of forged groups wins against a shorter chain of real ones;
+  - a false header claims a range, and the real groups in this range are then ignored;
+  - a limit on the number of damaged parts, which the running time needs, drops real groups.
+- **Cost:** if the manifest and all log headers are damaged, the logs give no rows. The segments still do.
+- **Limit:** somebody who can read the folder can read the secret, as in D31.
+
 ## Process
 
 ### D24. Tests are checked too

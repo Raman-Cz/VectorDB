@@ -26,13 +26,11 @@ inline constexpr uint64_t kMaxLogSize = uint64_t{16} << 30;
 
 using Id16 = std::array<uint8_t, 16>;
 
-// What binds a log to its database. Both values come from the manifest.
+// What binds a log to its database. Both values come from the manifest, and each log header has a copy.
 struct Identity {
   Id16 database_id;
   Id16 secret;  // the key for the proof in each group; never shown to a client
-  // False only in a salvage without a manifest. Then nobody can check a proof, and a group counts if
-  // its checksum is right.
-  bool knows_secret = true;
+  friend bool operator==(const Identity&, const Identity&) = default;
 };
 
 struct GroupHeader {

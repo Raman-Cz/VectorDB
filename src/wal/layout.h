@@ -55,8 +55,11 @@ Bytes make_file_header(const Identity& identity, const FileHeader& header);
 // `block` is the start of the file. It is shorter than one block if the file is.
 ParsedFileHeader parse_file_header(ByteSpan block, const Identity& identity, uint64_t expected_number);
 
-// The database id in a header with a right checksum, whatever database it is.
-std::optional<Id16> database_id_in(ByteSpan block);
+// What a header with a right checksum says about its database, whatever database it is.
+std::optional<Identity> identity_in(ByteSpan block);
+
+// Only the magic. It proves nothing: the bytes can come from a client.
+bool looks_like_group(ByteSpan block);
 
 // The whole group: header, payload and zeros up to the next block.
 Bytes make_group(const Identity& identity, const Place& place, const GroupHeader& header, ByteSpan payload);
