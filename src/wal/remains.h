@@ -34,7 +34,7 @@ std::optional<Identity> identity_of_log(File& file);
 Result<LogRemains> find_remains(File& file, uint64_t number, const Identity& identity);
 
 // An open drops the torn end of a log, and then a later log gives the numbers of the dropped groups to
-// new ones. Removes these dropped groups. `logs` has all logs, by rising number.
+// new ones. Removes the dropped groups whose numbers came again. `logs` has all logs, by rising number.
 void remove_dropped_groups(std::vector<LogRemains>& logs);
 
 // The number of blocks that look like the start of a group. For the report, if no secret is left.

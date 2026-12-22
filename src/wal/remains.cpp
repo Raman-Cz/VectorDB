@@ -59,7 +59,9 @@ void remove_dropped_groups(std::vector<LogRemains>& logs) {
   uint64_t limit = ~uint64_t{0};
   for (auto log = logs.rbegin(); log != logs.rend(); ++log) {
     if (!VW_PLANT("wal.dropped_groups_salvaged")) std::erase_if(log->groups, [&](const FoundGroup& group) { return group.header.group >= limit; });
-    if (log->has_header) limit = std::min(limit, log->first_group);
+    // After a power cut, an empty log can show the header of an older one. Its number says nothing.
+    if (log->groups.empty() && !VW_PLANT("wal.empty_log_drops_groups")) continue;
+    limit = std::min(limit, log->has_header ? log->first_group : log->groups.front().header.group);
   }
 }
 
