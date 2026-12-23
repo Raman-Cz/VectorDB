@@ -15,6 +15,7 @@ from bench.common.dataset import FILTERS
 from bench.common.scores import rate_at_recall
 
 RECALLS = (0.90, 0.95, 0.99)
+REPEATED = {"again": "at the end of the first stage", "end": "at the end of everything"}
 IN_PROCESS = ("vecwell-library", "chroma", "lancedb", "hnswlib-neon")
 
 
@@ -33,11 +34,10 @@ def latest(lines: list[dict]) -> list[dict]:
 
 def sections(all_lines: list[dict]) -> Iterable[str]:
     lines = latest(all_lines)
-    good = [line for line in lines if "failed" not in line and line["round"] != "again"]
+    good = [line for line in lines if "failed" not in line and line["round"] not in REPEATED]
     if any(line["trial"] for line in lines):
         yield "**This is a trial on a busy machine. The numbers mean nothing.**"
-    rounds = len({line["round"] for line in good if line["part"] == "load"})
-    yield f"# Results\n\nEach cell is the median of {rounds} runs, and the range in brackets. What the numbers mean is in `bench/README.md`."
+    yield "# Results\n\nEach cell is the median of all rounds, and the range in brackets. What the numbers mean is in `bench/README.md`."
     yield load_table(good)
     yield search_table(good)
     yield filter_table(good)
@@ -45,7 +45,8 @@ def sections(all_lines: list[dict]) -> Iterable[str]:
     yield resources_table(good)
     yield writes_table(good)
     yield safety_table(good)
-    yield drift(lines)
+    for when in REPEATED:
+        yield drift(lines, when)
     yield failures(all_lines)
 
 
@@ -62,7 +63,7 @@ def load_table(lines: list[dict]) -> str:
                      f"{runs[0]['load_clients']} x {runs[0]['rows_in_request']:,}"])
     note = ("What \"safe\" means for each product is in the table \"Safety\". It is not equal. \"Right after\": at recall 0.95 with 1 client, before "
             "the database is opened again. All other tables come after a new open.")
-    return table("Load", note,
+    return table("Load", rounds(lines, "load") + " " + note,
                  ["Product", "Rows per second until searchable and safe", "Rows per second until all indexes are ready",
                   "Processor time, all cores", "Rows without an index", "Searches per second right after", "Clients x rows in a request"], rows)
 
@@ -75,16 +76,15 @@ def search_table(lines: list[dict]) -> str:
             rows.append([name, str(clients), empty, *(recall_cell(runs, lambda r: curve(r["search"], clients), target) for target in RECALLS)])
     note = ("Queries per second at the same recall@10. \"Not reached\": no setting gave this recall. A value with a recall behind it: "
             "even the fastest setting was better than the target. A server and a library are not comparable without the column \"empty request\".")
-    return table("Search without a filter", note, ["Product", "Clients", "Empty requests per second", *(f"Recall {r:.2f}" for r in RECALLS)], rows)
+    return table("Search without a filter", rounds(lines, "search") + " " + note, ["Product", "Clients", "Empty requests per second", *(f"Recall {r:.2f}" for r in RECALLS)], rows)
 
 
 def filter_table(lines: list[dict]) -> str:
     names = [name for name, limit in FILTERS.items() if limit is not None]
     rows = []
-    for name, runs in groups(lines, "search"):
-        if "filtered" in runs[0]:
-            rows.append([name, *(recall_cell(runs, lambda r, f=share: curve([p for p in r["filtered"] if p["filter"] == f], 1), 0.95) for share in names)])
-    return table("Search with a filter", "Queries per second at recall 0.95 with 1 client. The column says which share of the rows passes the filter.",
+    for name, runs in groups(lines, "filter"):
+        rows.append([name, *(recall_cell(runs, lambda r, f=share: curve([p for p in r["filtered"] if p["filter"] == f], 1), 0.95) for share in names)])
+    return table("Search with a filter", rounds(lines, "filter") + " " + "Queries per second at recall 0.95 with 1 client. The column says which share of the rows passes the filter.",
                  ["Product", *names], rows)
 
 
@@ -93,7 +93,7 @@ def hybrid_table(lines: list[dict]) -> str:
     for name, runs in groups(lines, "hybrid"):
         rows.append([name, *("not offered" if runs[0]["hybrid"][side] is None else cell(runs, lambda r, s=side: r["hybrid"][s]["ndcg@10"], "{:.3f}")
                              for side in ("words", "vector", "both"))])
-    return table("Words and vectors", "nDCG@10 on BEIR SciFact, higher is better. Default ranking of each product.",
+    return table("Words and vectors", rounds(lines, "hybrid") + " " + "nDCG@10 on BEIR SciFact, higher is better. Default ranking of each product.",
                  ["Product", "Words", "Vector", "Both"], rows)
 
 
@@ -107,7 +107,7 @@ def resources_table(lines: list[dict]) -> str:
                      cell(loads.get(name, []), lambda r: r["disk"]["used"] / 2**20, "{:,.0f}"), cell(runs, lambda r: r["open_s"] * 1e3, "{:,.0f}")])
     note = ("After opening the full folder and 1,000 searches. Footprint: memory that belongs to the process. RSS also counts pages of files, "
             "which the system can drop. Open: until the first answer, with the files in the cache of the system.")
-    return table("Memory, disk, opening", note, ["Product", "Footprint, MiB", "RSS, MiB", "Folder, MiB", "Open, ms"], rows)
+    return table("Memory, disk, opening", rounds(lines, "search") + " " + note, ["Product", "Footprint, MiB", "RSS, MiB", "Folder, MiB", "Open, ms"], rows)
 
 
 def writes_table(lines: list[dict]) -> str:
@@ -118,7 +118,7 @@ def writes_table(lines: list[dict]) -> str:
                 return next(w[key] for w in run["writes"] if w["safety"] == safety and w["clients"] == clients)
             rows.append([name, safety, *(cell(runs, lambda r, c=c: value(r, c, "rate"), "{:,.0f}") for c in (1, 8)),
                          cell(runs, lambda r: value(r, 1, "p50_ms"), "{:.2f}")])
-    return table("Single rows", "Confirmed rows per second into the full database, one row in each request. Compare only lines with the same safety.",
+    return table("Single rows", rounds(lines, "write") + " " + "Confirmed rows per second into the full database, one row in each request. Compare only lines with the same safety.",
                  ["Product", "Setting", "1 client", "8 clients", "Median for 1 client, ms"], rows)
 
 
@@ -133,9 +133,9 @@ def safety_table(lines: list[dict]) -> str:
     return table("Safety", note, ["Product", "Setting", "What a confirmation means", "Calls for 100 rows"], rows)
 
 
-def drift(lines: list[dict]) -> str:
-    """The first measurement and its repetition at the end."""
-    again = {line["part"]: line for line in lines if line["round"] == "again" and "failed" not in line}
+def drift(lines: list[dict], when: str) -> str:
+    """The first measurement and its repetition."""
+    again = {line["part"]: line for line in lines if line["round"] == when and "failed" not in line}
     if "search" not in again or "load" not in again:
         return ""
     name = subject(again["search"])
@@ -146,8 +146,8 @@ def drift(lines: list[dict]) -> str:
     for before, after in zip(first["search"]["search"], again["search"]["search"]):
         pairs.append((f"search, {before['clients']} clients, {before['effort']}: queries per second", before["rate"], after["rate"]))
     rows = [[what, f"{a:,.1f}", f"{b:,.1f}", f"{(b / a - 1) * 100:+.0f}%"] for what, a, b in pairs]
-    return table("The first measurement again at the end", f"{name}. A large difference means: the machine changed, for example through heat.",
-                 ["What", "At the start", "At the end", "Change"], rows)
+    return table(f"The first measurement again, {REPEATED[when]}", f"{name}. A large difference means: the machine changed, for example through heat.",
+                 ["What", "At the start", "Later", "Change"], rows)
 
 
 def failures(lines: list[dict]) -> str:
@@ -161,6 +161,14 @@ def failures(lines: list[dict]) -> str:
 def subject(line: dict) -> str:
     kind = "library" if line["product"] in IN_PROCESS else "server"
     return f"{line['product'].replace('-server', '').replace('-library', '')} ({kind}, {line['variant']})"
+
+
+def rounds(lines: list[dict], part: str) -> str:
+    """A run that was stopped can have more rounds for one product than for another."""
+    counts = [len(runs) for _, runs in groups(lines, part)]
+    if not counts:
+        return ""
+    return f"Rounds: {min(counts)}." if min(counts) == max(counts) else f"Rounds: {min(counts)} to {max(counts)}, because the run was stopped or a part failed."
 
 
 def groups(lines: list[dict], part: str) -> list[tuple[str, list[dict]]]:

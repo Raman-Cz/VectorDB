@@ -1,10 +1,11 @@
 """One measurement of one product, in a fresh process. run.py calls it. The answer is one JSON file.
 
-  python -m bench.compare.measure <load|search|write|safety|hybrid> --product qdrant --variant default \
+  python -m bench.compare.measure <load|search|filter|write|safety|hybrid> --product qdrant --variant default \
       --data <folder of the data set> --folder <database> --out <file.json> [--seconds 3]
 
 load    empty folder -> all rows stored, safe, searchable and indexed
-search  opens a loaded folder, then: time to open, memory, search curves, filters
+search  opens a loaded folder, then: time to open, memory, search curves
+filter  opens a loaded folder, then: search curves with a filter
 write   opens a loaded folder and writes single rows
 safety  counts the sync calls of 100 such writes, with sync_probe.c. No time is measured
 hybrid  loads the texts and searches them by words, by vector and by both
@@ -35,7 +36,7 @@ SOME_EFFORTS = 4  # searches with a filter, and right after a load, use this man
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("part", choices=["load", "search", "write", "safety", "hybrid"])
+    parser.add_argument("part", choices=["load", "search", "filter", "write", "safety", "hybrid"])
     parser.add_argument("--product", choices=PRODUCTS, required=True)
     parser.add_argument("--variant", choices=["default", "tuned"], default="default")
     parser.add_argument("--data", type=pathlib.Path, required=True)
@@ -45,7 +46,8 @@ def main() -> None:
     options = parser.parse_args()
     data = DataSet(options.data)
     product = PRODUCTS[options.product](options.folder, options.variant)
-    parts = {"load": measure_load, "search": measure_search, "write": measure_writes, "safety": count_syncs, "hybrid": measure_hybrid}
+    parts = {"load": measure_load, "search": measure_search, "filter": measure_filters, "write": measure_writes,
+             "safety": count_syncs, "hybrid": measure_hybrid}
     result = {"part": options.part, "product": options.product, "variant": options.variant, "data": options.data.name,
               "rows": len(data.rows), "dim": data.dim, "settings_from": product.settings.source}
     result.update(parts[options.part](product, data, options.seconds))
@@ -167,16 +169,28 @@ def measure_search(product: Product, data: DataSet, seconds: float) -> dict:
             for effort in product.settings.efforts
             for clients in (1, 8)
         ]
-        result["filtered"] = [
-            {"filter": name, **search_point(product, data, 1, effort, limit, seconds)}
-            for effort in some_efforts(product)
-            for name, limit in data.filters().items()
-            if limit is not None
-        ]
         result["described"] = product.describe()
     finally:
         product.close()
     return result
+
+
+def measure_filters(product: Product, data: DataSet, seconds: float) -> dict:
+    product.open()
+    try:
+        connection = product.connector()()
+        for query in data.queries:
+            connection.search(query, K, middle_effort(product), None)
+        machine.wait_until_settled(product.pid(), product.is_settled)
+        product.prepare_search(data.queries)
+        return {"filtered": [
+            {"filter": name, **search_point(product, data, 1, effort, limit, seconds)}
+            for effort in some_efforts(product)
+            for name, limit in data.filters().items()
+            if limit is not None
+        ]}
+    finally:
+        product.close()
 
 
 def middle_effort(product: Product) -> dict:

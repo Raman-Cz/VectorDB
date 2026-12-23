@@ -2,11 +2,12 @@
 import argparse
 import json
 import pathlib
+import sys
 import tempfile
 import unittest
 
 from bench.compare.report import failures, latest, recall_cell
-from bench.compare.run import Runner
+from bench.compare.run import MAIN_PRODUCTS, STAGES, VARIANTS, Runner, plan
 
 JOB = {"round": 0, "data": "small", "parts": ["load", "search", "write"], "product": "qdrant", "variant": "default"}
 
@@ -16,25 +17,30 @@ class FakeRunner(Runner):
 
     stop_before = None
 
-    def measure(self, entry, folder, program):
+    def measure(self, entry, folder, keep=True):
         if entry["part"] == self.stop_before:
             raise KeyboardInterrupt
         if entry["part"] == "load":
             folder.mkdir()  # fails if an old folder is still there
-        self.save(entry, None, program, {"attempt": self.attempt})
+        self.steps.append((entry["part"], folder.name))
+        if keep:
+            self.save(entry, None, [], {"attempt": self.attempt, "had_folder": folder.exists()})
 
 
-class Resume(unittest.TestCase):
+class WithFolders(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.options = argparse.Namespace(data=pathlib.Path(folder.name) / "data", work=pathlib.Path(folder.name) / "work", out=pathlib.Path(folder.name) / "out", trial=True)
+        place = {name: pathlib.Path(folder.name) / name for name in ("data", "work", "out", "hnswlib", "probe")}
+        self.options = argparse.Namespace(**place, trial=True, glove="small", scifact="texts", rounds=2, seed=1, only=None, stages=list(STAGES))
         self.options.work.mkdir()
         self.options.out.mkdir()
 
+
+class Resume(WithFolders):
     def start(self, attempt: int, stop_before: str | None) -> list[tuple[str, int]]:
         runner = FakeRunner(self.options)
-        runner.attempt, runner.stop_before = attempt, stop_before
+        runner.attempt, runner.stop_before, runner.steps = attempt, stop_before, []
         try:
             runner.run(JOB)
         except KeyboardInterrupt:
@@ -55,6 +61,58 @@ class Resume(unittest.TestCase):
     def test_a_finished_job_is_not_measured_again(self):
         self.start(1, stop_before=None)
         self.assertEqual(self.start(2, stop_before=None), [("load", 1), ("search", 1), ("write", 1)])
+
+
+class Stages(WithFolders):
+    def run_all(self, stages: list[str], stop_after: int | None = None) -> FakeRunner:
+        self.options.stages = stages
+        runner = FakeRunner(self.options)
+        runner.attempt, runner.steps = 1, []
+        runner.measure_hnswlib = lambda entry: runner.save(entry, None, [], {})
+        for job in plan(self.options)[:stop_after]:
+            runner.run(job)
+        return runner
+
+    def test_the_first_stage_is_complete_without_the_others(self):
+        jobs = plan(self.options)
+        main = [job for job in jobs[: [job["stage"] for job in jobs].index("filter")]]
+        for round_ in (0, 1):
+            measured = {(job["product"], job["variant"]) for job in main if job["round"] == round_}
+            self.assertEqual(measured, {(name, v) for name in MAIN_PRODUCTS for v in VARIANTS} | {("hnswlib-neon", "default")})
+        self.assertEqual(main[-1]["round"], "again")
+        self.assertEqual(jobs[-1]["round"], "end")
+
+    def test_filters_and_writes_use_the_databases_of_the_first_stage(self):
+        steps = [part for part, _ in self.run_all(["main", "filter", "write"]).steps]
+        self.assertEqual(steps.count("load"), 2 * 6 + 2)  # 2 rounds with 6 products and settings, and the two repetitions
+        self.assertEqual((steps.count("filter"), steps.count("write")), (12, 12))
+        self.assertEqual(list(self.options.work.iterdir()), [])  # nothing stays after the writes
+
+    def test_a_stage_alone_loads_its_databases_itself(self):
+        steps = self.run_all(["write"]).steps
+        self.assertEqual([part for part, _ in steps], ["load", "write"] * 12)
+        self.assertTrue(all(name.endswith(".used") for part, name in steps if part == "write"))
+
+    def test_a_database_that_was_written_to_is_not_used_again(self):
+        job = {**JOB, "parts": ["write"]}
+        used = self.options.work / "qdrant-default-0.used"
+        used.mkdir()  # a run that was stopped during the writes leaves this
+        (used / "rows").write_text("written by the stopped run", encoding="utf-8")
+        runner = FakeRunner(self.options)
+        runner.attempt, runner.steps = 1, []
+        runner.run(job)
+        self.assertEqual([part for part, _ in runner.steps], ["load", "write"])
+
+
+class PrivatePaths(WithFolders):
+    def test_no_path_of_the_user_gets_into_a_result_file(self):
+        runner = FakeRunner(self.options)
+        runner.save({**JOB, "part": "load"}, None, [sys.executable, str(self.options.data / "glove"), str(pathlib.Path.home() / "x")],
+                    {"failed": f"no file {self.options.work}/qdrant"})
+        written = runner.raw.read_text(encoding="utf-8")
+        self.assertIn("<work>/qdrant", written)
+        for private in (str(pathlib.Path.home()), str(self.options.work), sys.prefix):
+            self.assertNotIn(private, written)
 
 
 class RecallCell(unittest.TestCase):
