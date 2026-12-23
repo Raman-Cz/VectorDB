@@ -50,8 +50,9 @@ def summary(lines: list[dict]) -> dict:
     result = {
         "Product": f"{head['product']} {head['version']}",
         "Setting": head["setting"],
-        "Kills while writing": len(runs),
-        "Kills while opening": sum(run["killed_at_start"] for run in runs),
+        "The server was ended with": head.get("ended_with", "kill -9"),
+        "Ends while writing": len(runs),
+        "Ends while opening": sum(run["killed_at_start"] for run in runs),
         "Confirmed requests": f"{sum(run['confirmed_requests'] for run in runs):,}",
         "Rows compared, sum of all checks": f"{sum(run.get('rows', 0) for run in runs):,}",
         "Folders that could not be read after the restart": sum("cannot_be_read" in run for run in runs),

@@ -92,5 +92,6 @@ None of it is in this repository. FiQA was the other candidate. We took SciFact,
 
 1. The folder of that run stays in `--work`. **Copy it only with `cp -c`.** In our trial, a damaged index claimed
    404 GB and used 16 MB. A normal copy writes the holes out and fills the disk.
-2. First look for the mistake in our client, twice. Open the folder with the product's own client too.
+2. First look for the mistake in our client, twice. Open the folder with the product's own client too. Then run the
+   same seed with `--gentle`: Ctrl-C instead of `kill -9`. A fault that comes there too does not come from the crash.
 3. Write what was seen, how often, with which setting and version. Never write "X loses data".

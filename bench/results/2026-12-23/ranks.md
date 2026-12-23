@@ -50,7 +50,7 @@ The numbers do not depend on the speed of the machine. The engine was not change
 - Both sets are English and from science or medicine. NFCorpus takes its judgements from links on a website.
 - One small model made the vectors (all-MiniLM-L6-v2). Alone, its ranking is about as good as the words. With a stronger
   model, another constant can be better.
-- We saw all four columns before we compared the constants. So the exact best number is not certain. That 60 is not the
-  best one here is certain for three of the four columns.
+- We saw all four columns before we compared the constants. So the exact best number is not proven. In three of the
+  four columns, 10 is clearly better than 60. In the fourth, the difference can be chance.
 
 Repeat: `python -m bench.compare.ranks --data <data> --work <empty folder> --out <ranks.jsonl>`. All 480 lines are in `ranks.jsonl`.

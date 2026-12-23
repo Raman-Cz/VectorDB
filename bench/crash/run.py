@@ -3,6 +3,8 @@ confirmed write is there. The client is the same for vecwell, Qdrant and Chroma.
 
   python -m bench.crash.run --product qdrant --kills 200 --work <empty folder> --out <file.jsonl> [--seed 1]
   python -m bench.crash.run --plant missing ...      tests the checker: it changes the data behind its back
+  python -m bench.crash.run --gentle ...             the control: Ctrl-C instead of kill -9, and all else is equal.
+                                                     A problem that comes here too does not come from the crash
 
 What this shows: what is there after a crash of the PROCESS. The system still writes its cache to the
 disk, so this is weaker than a power cut and says nothing about one.
@@ -104,9 +106,9 @@ class CrashRun:
         store.create()
         if self.folders == 1:
             self.write({"product": store.name, "version": store.version(), "setting": store.setting, "seed": self.options.seed,
-                        "writers": WRITERS, "planted": self.options.plant, "machine": facts(),
+                        "ended_with": "Ctrl-C (control)" if self.options.gentle else "kill -9", "writers": WRITERS, "planted": self.options.plant, "machine": facts(),
                         "repeat": f"python -m bench.crash.run --product {store.name} --kills {self.options.kills} "
-                                  f"--seed {self.options.seed} --work <empty folder> --out <new file>"})
+                                  f"--seed {self.options.seed}{' --gentle' if self.options.gentle else ''} --work <empty folder> --out <new file>"})
         ledger, next_id = Ledger(), WRITERS
         for _ in range(KILLS_IN_ONE_FOLDER):
             if self.kills == self.options.kills:
@@ -139,7 +141,7 @@ class CrashRun:
         killed = [self.describe_process(store, "writing")]
         time.sleep(run_for)
         killed[0]["time"] = utc_now()
-        store.server.kill()
+        self.end(store)
         for writer in writers:
             writer.join()
         next_id = (max(writer.next_id for writer in writers) // WRITERS + 1) * WRITERS
@@ -152,11 +154,17 @@ class CrashRun:
             store.server.spawn()
             time.sleep(self.random.uniform(0.0, 0.5))
             killed.append({"phase": "opening", "pid": store.server.process.pid, "time": utc_now()})
-            store.server.kill()
+            self.end(store)
         clone = store.server.folder.with_name(store.server.folder.name + ".as-killed")
         shutil.rmtree(clone, ignore_errors=True)
         clone_folder(store.server.folder, clone)
         return entry, next_id
+
+    def end(self, store: Store) -> None:
+        if self.options.gentle:
+            store.server.stop()
+        else:
+            store.server.kill()
 
     @staticmethod
     def describe_process(store: Store, phase: str) -> dict:
@@ -237,6 +245,7 @@ def main() -> None:
     parser.add_argument("--work", type=pathlib.Path, required=True)
     parser.add_argument("--out", type=pathlib.Path, required=True)
     parser.add_argument("--plant", choices=PLANTS)
+    parser.add_argument("--gentle", action="store_true")
     options = parser.parse_args()
     if options.out.exists():
         sys.exit(f"{options.out} exists. Take a new name, so that two runs are never mixed")
