@@ -11,6 +11,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -97,12 +98,16 @@ def notices(bug: Bug, folder: pathlib.Path) -> bool:
     tests = [str(PYTHON / "tests" / f"test_{name}.py") for name in bug.tests.split()]
     environment = dict(os.environ, PYTHONPATH=str(folder), PYTHONDONTWRITEBYTECODE="1")
     command = [sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", f"--basetemp={folder / 'tests'}", *tests]
+    # A group of its own: some tests start programs, and these must end together with pytest.
+    run = subprocess.Popen(command, env=environment, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     try:
-        run = subprocess.run(command, env=environment, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
+        output, _ = run.communicate(timeout=90)
     except subprocess.TimeoutExpired:
+        os.killpg(run.pid, signal.SIGKILL)
+        run.communicate()
         return True
-    if run.returncode not in (0, 1) and b"rror" not in run.stdout:
-        sys.exit(f"{bug.name}: pytest did not run:\n{run.stdout.decode()}")
+    if run.returncode not in (0, 1) and b"rror" not in output:
+        sys.exit(f"{bug.name}: pytest did not run:\n{output.decode()}")
     return run.returncode != 0
 
 
