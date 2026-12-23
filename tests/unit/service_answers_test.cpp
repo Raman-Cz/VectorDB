@@ -140,10 +140,10 @@ TEST_CASE("a check without memory for its last part says that the files are good
   World world;
   world.create_docs();
   json rows = json::array();
-  for (int i = 0; i < 1000; ++i) rows.push_back({{"id", std::to_string(i)}, {"vector", {i, 1}}});
+  for (int i = 0; i < 10'000; ++i) rows.push_back({{"id", std::to_string(i)}, {"vector", {i, 1}}});
   world.ask("rows/put", {{"collection", "docs"}, {"rows", rows}});
   world.ask("admin/flush");
-  world.options.memory_budget = 1000;
+  world.options.memory_budget = kSmallestBudget;  // the check needs 8 bytes for each row
   world.kill_and_open();
   const service::Answer answer = world.service->call("admin/check", "{}");
   CHECK(answer.http_status == 429);
