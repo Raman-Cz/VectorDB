@@ -124,7 +124,10 @@ TEST_CASE("A2-3: after a failed sync or write of the log, nothing is written, pu
       }
       const Known known = history.play(m);
       if (known.failed_action.empty()) continue;  // this operation was something else
-      if (m.db != nullptr && m.db->stats().read_only) {
+      if (m.db != nullptr && !m.db->stats().error.ok()) {  // the close has failed, and only said so
+        const std::vector<Code> clear = {Code::kIoError, Code::kReadOnly, Code::kResourceExhausted};
+        CHECK(std::ranges::find(clear, known.failure.code()) != clear.end());
+      } else if (m.db != nullptr && m.db->stats().read_only) {
         ++ended;
         CAPTURE(known.failed_action);
         const std::string before = contents(*m.db);

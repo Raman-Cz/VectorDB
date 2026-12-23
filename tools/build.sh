@@ -15,7 +15,15 @@ if [ "$(uname)" = "Darwin" ] && [ -z "${CXX:-}" ] && { [ "$preset" = debug ] || 
   export CXX
 fi
 mkdir -p build
-if ! cmake --preset "$preset" > "build/$preset-configure.log" 2>&1; then
+# The tests of the Python package need pytest, and most Pythons do not have it. Make this one with:
+#   python3 -m venv .tools/pytest && .tools/pytest/bin/pip install pytest numpy
+if [ -x .tools/pytest/bin/python ]; then
+  set -- "-DVW_PYTHON=$PWD/.tools/pytest/bin/python"
+else
+  set --
+  echo "No .tools/pytest: the tests of the Python package do not run"
+fi
+if ! cmake --preset "$preset" "$@" > "build/$preset-configure.log" 2>&1; then
   tail -30 "build/$preset-configure.log"
   exit 1
 fi

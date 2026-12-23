@@ -202,34 +202,38 @@ TEST_CASE("a database that was closed has a clean end, whatever it did before") 
   }
 }
 
-TEST_CASE("the last log is cut anywhere: no fault, but a note with the last seq that is left") {
-  SalvageMachine m;
-  m.fill();
-  m.close();
-  const Files files = m.disk();
-  const store::Manifest manifest = must(store::read_manifest(m.fs, "db"));
-  const std::string last = names_with(files, ".wal").back();
-  const auto log = must(wal::find_remains(*must(m.fs.open_read("db/" + last)), wal::log_number(last), {manifest.database_id, manifest.secret}));
-  REQUIRE(log.groups.size() == 7);  // six requests and the seal
-  REQUIRE(log.groups.back().header.count == 0);
-  CHECK_FALSE(has_open_end(check_files_of(files)));
-  for (const wal::FoundGroup& group : log.groups) {
-    // At the border, in the group behind the border, and in the header of the file.
-    for (const uint64_t size : {group.at, group.at + 1, group.at + 20, uint64_t{1000}}) {
-      CAPTURE(size);
-      Files cut = files;
-      cut[last].resize(size);
-      Machine copy;
-      write_files(copy, cut);
-      const CheckReport report = must(check_folder(copy.env, "db"));
-      const auto seq = compare_with_open(cut, report);
-      if (size < kBlockSize && wal::log_number(last) == manifest.oldest_log) {
-        CHECK_FALSE(report.ok());  // the manifest proves that this header was complete
-        continue;
+TEST_CASE("the last log is cut anywhere: a fault after a close, and after a kill a note with the last seq that is left") {
+  for (const bool closed : {true, false}) {
+    CAPTURE(closed);
+    SalvageMachine m;
+    m.fill();
+    if (closed) m.close();
+    else m.process_kill();
+    const Files files = m.disk();
+    const store::Manifest manifest = must(store::read_manifest(m.fs, "db"));
+    const std::string last = names_with(files, ".wal").back();
+    const auto log = must(wal::find_remains(*must(m.fs.open_read("db/" + last)), wal::log_number(last), {manifest.database_id, manifest.secret}));
+    REQUIRE(log.groups.size() == (closed ? 7 : 6));  // six requests, and the seal of the close
+    CHECK((log.groups.back().header.count == 0) == closed);
+    CHECK(has_open_end(check_files_of(files)) == !closed);
+    for (const wal::FoundGroup& group : log.groups) {
+      // At the border, in the group behind the border, and in the header of the file.
+      for (const uint64_t size : {group.at, group.at + 1, group.at + 20, uint64_t{1000}}) {
+        CAPTURE(size);
+        Files cut = files;
+        cut[last].resize(size);
+        Machine copy;
+        write_files(copy, cut);
+        const CheckReport report = must(check_folder(copy.env, "db"));
+        const auto seq = compare_with_open(cut, report);
+        if (closed || (size < kBlockSize && wal::log_number(last) == manifest.oldest_log)) {
+          CHECK_FALSE(report.ok());  // the manifest proves the last group, or that this header was complete
+          continue;
+        }
+        CHECK_MESSAGE(report.ok(), joined(report));
+        CHECK_MESSAGE(has_open_end(report), joined(report));
+        if (size == group.at) CHECK(seq == group.header.first_seq - 1);
       }
-      CHECK_MESSAGE(report.ok(), joined(report));
-      CHECK_MESSAGE(has_open_end(report), joined(report));
-      if (size == group.at) CHECK(seq == group.header.first_seq - 1);
     }
   }
 }

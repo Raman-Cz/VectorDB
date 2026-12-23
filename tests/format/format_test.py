@@ -191,7 +191,7 @@ class FormatTest(unittest.TestCase):
                 read, exported, note, why = self.outcome(case)
                 self.assertEqual(read, exported, why)
                 self.assertEqual(REFUSED if read is REFUSED else " ".join(row["id"][1].strip("'") for row in read[1:]), case.ids, why)
-                self.assertEqual(note is None, case.sealed or case.ids is REFUSED, note)
+                self.assertEqual(note is None, case.closed or case.ids is REFUSED, note)
 
     @unittest.skipUnless(os.environ.get("VW_TEST_HOOKS") == "1", "this build has no planted bugs")
     def test_the_cases_notice_an_engine_with_another_rule(self):
@@ -300,7 +300,7 @@ class FormatTest(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("VW_TEST_HOOKS") == "1", "this build has no planted bugs")
     def test_the_reader_notices_an_engine_that_writes_something_else(self):
-        first_group = "00000002.wal at byte 4096 on are not a complete group"
+        first_group = "group 3 is lost, and MANIFEST says that it was safe"
         for plant, message in (("wal.place_left_out", first_group), ("wal.secret_left_out", first_group), ("store.padding_not_covered", "header"),
                                ("wal.no_seal_group", "no clean end")):
             folder = make_sample(self.folder / plant, "small", plant)

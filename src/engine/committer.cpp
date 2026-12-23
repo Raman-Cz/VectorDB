@@ -165,7 +165,16 @@ Status Committer::end_log() {
   VW_TRY(stop_on(sealed));
   view_.durable_seq = state_.seq();
   groups_since_seal_ = 0;
+  last_seal_ = log_.durable_group();
   return {};
+}
+
+Status Committer::close_log() {
+  VW_TRY(end_log());
+  if (VW_PLANT("engine.close_does_not_publish")) return {};
+  return no_throw([&] {
+    return publish_manifest(manifest_, true).with_context("every write is safe, but the manifest could not note the end of the log");
+  });
 }
 
 Result<std::shared_ptr<const FileHold>> Committer::hold_files(HoldLog log) {
@@ -244,7 +253,7 @@ void Committer::add_sealed(std::shared_ptr<const SealedSet> sealed) {
   sealed_.push_back(std::move(sealed));
 }
 
-Status Committer::publish_manifest(store::Manifest next) {
+Status Committer::publish_manifest(store::Manifest next, bool at_close) {
   Fs& fs = shared_.env.fs;
   // The names of the new files first, then the log: a mark in the manifest can belong to a request
   // that is not synced yet, and a power cut must not keep the mark and lose the request.
@@ -252,7 +261,11 @@ Status Committer::publish_manifest(store::Manifest next) {
   if (!VW_PLANT("engine.log_not_synced_before_publish")) VW_TRY(sync_log());
   next.generation = manifest_.generation + 1;
   next.next_file_number = shared_.next_file.load();
-  next.durable_group = VW_PLANT("engine.durable_group_not_stored") ? next.first_group - 1 : log_.durable_group();
+  // Only a close names a seal here. So an open can tell its seal from one that came after a pause. A
+  // seal holds no request, so nothing loses its proof.
+  const bool other_seal = !at_close && last_seal_ == log_.durable_group() && !VW_PLANT("engine.every_seal_looks_like_a_close");
+  const uint64_t safe_group = log_.durable_group() - (other_seal ? 1 : 0);
+  next.durable_group = VW_PLANT("engine.durable_group_not_stored") ? next.first_group - 1 : std::max(safe_group, next.first_group - 1);
   const Status published = in_change([&] { return store::publish_manifest(fs, shared_.folder, next); });
   if (published.code() == Code::kResourceExhausted) return published;
   VW_TRY(stop_on(published));

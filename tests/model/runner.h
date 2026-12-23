@@ -120,7 +120,7 @@ class Runner {
   void remember_versions(const Model& before, const Model& after);
   void check_purged(uint64_t up_to_seq, const std::string& why);
   void count_live_marks();
-  void backup(const Op& op);
+  void backup();
   std::map<std::string, Bytes> files_in(const std::string& folder) const;
 
   const RunConfig& config_;
@@ -153,6 +153,7 @@ class Runner {
   bool read_only_ = false;     // what the engine says
   bool sync_failed_ = false;
   bool was_full_ = false;      // since the last open or the last kFreeDisk
+  uint64_t backups_ = 0;  // the number in the name of the next folder. A random name can come twice
   bool no_new_file_ = false;   // a create failed, and no flush has worked since then
   uint64_t flushed_seq_ = 0;   // what stats() said last
   bool disturbed_ = false;     // something failed since the last open or the last start of background work

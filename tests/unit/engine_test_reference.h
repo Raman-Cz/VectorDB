@@ -228,11 +228,11 @@ inline SearchResponse Reference::search(const store::Schema& schema, uint64_t se
   std::map<std::string, double> fused;
   for (size_t i = 0; i < by_vector.size() && (!request.text || i < side); ++i) {
     hits[by_vector[i].id].vector_score = by_vector[i].score;
-    fused[by_vector[i].id] += 1.0 / static_cast<double>(60 + i + 1);
+    fused[by_vector[i].id] += 1.0 / static_cast<double>(10 + i + 1);
   }
   for (size_t i = 0; i < by_text.size() && (!request.vector || i < side); ++i) {
     hits[by_text[i].id].text_score = by_text[i].score;
-    fused[by_text[i].id] += 1.0 / static_cast<double>(60 + i + 1);
+    fused[by_text[i].id] += 1.0 / static_cast<double>(10 + i + 1);
   }
   if (request.vector && request.text) {
     order.clear();

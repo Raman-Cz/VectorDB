@@ -157,6 +157,13 @@ TEST_CASE("fields that were dropped or added after the file was made give no wro
   const auto segment = must(Segment::open(disk.fs, "db", kDatabase, disk.entry, schema, kKey));
   CHECK(segment->has_dropped_field(schema));
   CHECK_FALSE(segment->has_dropped_field(old_schema));
+  // Today a user can drop vector fields only. A purge depends on this answer for every kind.
+  store::Schema without_text = old_schema;
+  without_text.texts.pop_back();
+  CHECK(segment->has_dropped_field(without_text));
+  store::Schema without_index = old_schema;
+  without_index.fields.pop_back();
+  CHECK(segment->has_dropped_field(without_index));
   for (uint32_t field : {2U, 7U}) {
     CHECK(segment->with_vector(field, 50).count() == 0);
     CHECK(segment->vector(field, 0).empty());

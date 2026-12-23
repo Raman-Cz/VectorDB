@@ -147,8 +147,8 @@ class Database:
         """ "ready", or another word if new writes are not safe. stats()["reason"] then says why.
 
         read_only    a write to the disk failed. Reads still work. Open the database again
-        folder_gone  somebody deleted, moved or replaced the folder. Copy the rows that you need to
-                     another database: everything that you write here is lost when the program ends
+        folder_gone  somebody deleted, moved or replaced the folder. New writes are refused. Copy the
+                     rows that you need to another database
 
         >>> db.health()
         'ready'

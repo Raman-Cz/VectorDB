@@ -174,8 +174,8 @@ class SearchComparison {
       if (places->empty()) *places = places_of(places == &vector_places_ ? *want_.by_vector : *want_.by_text, true);
       const auto place = places->find(id);
       if (place == places->end()) continue;
-      if (place->second.worst <= list_size()) low += 1.0 / static_cast<double>(60 + place->second.worst);
-      if (place->second.best <= list_size()) high += 1.0 / static_cast<double>(60 + place->second.best);
+      if (place->second.worst <= list_size()) low += 1.0 / static_cast<double>(10 + place->second.worst);
+      if (place->second.best <= list_size()) high += 1.0 / static_cast<double>(10 + place->second.best);
     }
     return {low, high};
   }

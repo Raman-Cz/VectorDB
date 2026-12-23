@@ -148,6 +148,10 @@ struct SearchResponse {
 };
 
 struct RecoveryReport {
+  // The last run ended with a close, and nothing is missing since then. False after a crash, and also
+  // if the end of the log was cut off later. Then nobody can tell the two apart: every request since
+  // the last flush, merge, graph or purge can be missing, also a confirmed one.
+  bool clean_end = false;
   uint64_t replayed_requests = 0;
   std::string dropped_file;  // empty: nothing was dropped
   uint64_t dropped_at = 0;

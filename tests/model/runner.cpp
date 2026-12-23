@@ -340,7 +340,7 @@ void Runner::execute(const Op& op) {
     case OpKind::kStep:
     case OpKind::kDrain:
     case OpKind::kAge: work(op); break;
-    case OpKind::kBackup: backup(op); break;
+    case OpKind::kBackup: backup(); break;
     case OpKind::kReopen: reopen(dice); break;
     case OpKind::kUnreadable: one_unreadable_file(dice); break;
     case OpKind::kDamage: damage_files(dice); break;

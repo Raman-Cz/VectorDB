@@ -89,6 +89,7 @@ Agents who had not written the code reviewed each part. Their reports are stored
 | [code-index.md](code-index.md) | Vector search | A graph said "0.99, trusted" while half of the rows in small groups could not be found |
 | [code-filter-text.md](code-filter-text.md) | Filters, words | A legal filter could run for 20 seconds, and nothing could stop it |
 | [code-engine.md](code-engine.md) | Engine without merge, purge, backup, check, salvage | 1,000 collections used up all open files, and the database could not be opened again |
+| [code-jobs.md](code-jobs.md) | Merge, purge, graph jobs, backup, check, salvage | A log that somebody shortened from outside lost confirmed rows without a word. A purge with a full memory budget never ended |
 | [code-service.md](code-service.md) | HTTP server, command line, C interface | `DELETE .../docs%2F` dropped the collection `docs` |
 
 The commits after each report hold the fixes. A finding that was not fixed is a limit in [DESIGN.md](../DESIGN.md) section 15.
