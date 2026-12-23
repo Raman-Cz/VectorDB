@@ -28,3 +28,8 @@ version = { attr = "vecwell._library.__version__" }
 
 [tool.mypy]
 strict = true
+
+[tool.pytest.ini_options]
+# The tests write up to 3 GB, and pytest would keep the folders of the last 3 runs. So it keeps only
+# the folder of a test that failed. This needs pytest 7.3.
+tmp_path_retention_policy = "failed"
