@@ -15,7 +15,7 @@ Status closed() { return invalid("the database is closed"); }
 
 }  // namespace
 
-Jobs::Jobs(Shared& shared, std::unique_ptr<Committer> committer) : shared_(shared), committer_(std::move(committer)) {
+void Jobs::start() {
   if (shared_.options.manual) return;
   committer_thread_ = std::thread([this] { run_committer(); });
   flusher_thread_ = std::thread([this] { run_flusher(); });

@@ -6,6 +6,7 @@
 
 #include "base/plant.h"
 #include "engine/database.h"
+#include "engine/no_throw.h"
 #include "engine/target_folder.h"
 #include "wal/wal.h"
 
@@ -96,12 +97,13 @@ Status backup_files(Shared& shared, std::shared_ptr<const FileHold> hold, const 
   VW_ASSIGN(TargetFolder folder, TargetFolder::claim(shared.env.fs, shared.folder, target));
   const uint64_t seq = hold->seq();
   Backup backup(shared, folder);
-  Status status = backup.copy(*hold);
-  hold.reset();  // the check can take long, and it does not read the source
-  if (status.ok()) {
+  const Status status = no_throw([&] {
+    const Status copied = backup.copy(*hold);
+    hold.reset();  // the check can take long, and it does not read the source
+    if (!copied.ok()) return copied;
     folder.release_lock();
-    status = backup.open_and_check(seq);
-  }
+    return backup.open_and_check(seq);
+  });
   if (status.ok()) return status;
   if (VW_PLANT("engine.backup_fault_stops_source")) shared.health.stop_writing(status);
   return folder.give_up(status.with_context("no backup was made"));

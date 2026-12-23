@@ -6,6 +6,7 @@
 #include "base/plant.h"
 #include "engine/catalog.h"
 #include "engine/database.h"
+#include "engine/no_throw.h"
 #include "engine/salvage_fs.h"
 #include "engine/salvage_segment.h"
 #include "engine/salvage_source.h"
@@ -125,7 +126,9 @@ Result<uint64_t> write_new_database(Env& env, const std::string& source, TargetF
 
 }  // namespace
 
-Result<SalvageReport> salvage(Env& env, const std::string& source, const std::string& target) {
+namespace {
+
+Result<SalvageReport> salvage_folder(Env& env, const std::string& source, const std::string& target) {
   const std::string folder = without_last_slashes(source);
   // An empty note: this lock changes nothing in the folder. Without a LOCK file, nobody has it open.
   const auto lock = env.fs.lock(folder, "");
@@ -133,10 +136,16 @@ Result<SalvageReport> salvage(Env& env, const std::string& source, const std::st
   VW_ASSIGN(TargetFolder claimed, TargetFolder::claim(env.fs, folder, target));
   Problems problems;
   SalvageWriter writer(problems);
-  const auto rows = write_new_database(env, folder, claimed, writer, problems);
+  const auto rows = no_throw([&] { return write_new_database(env, folder, claimed, writer, problems); });
   if (rows.ok()) return SalvageReport{rows.value(), problems.take()};
   writer.close();
   return claimed.give_up(rows.status().with_context("nothing was salvaged"));
+}
+
+}  // namespace
+
+Result<SalvageReport> salvage(Env& env, const std::string& source, const std::string& target) {
+  return no_throw([&] { return salvage_folder(env, source, target); });
 }
 
 }  // namespace vw

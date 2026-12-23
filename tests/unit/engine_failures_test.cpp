@@ -55,3 +55,28 @@ TEST_CASE("close() tells that a sync has failed, also when it failed long before
     REQUIRE_OK(m.db->close());  // the second call does nothing
   }
 }
+
+TEST_CASE("an open that runs out of memory gives an error, and the folder can be opened again") {
+  GateMachine m;
+  must(m.db->put("docs", {numbered_row("a", 1)}));
+  REQUIRE_OK(m.db->close());
+  m.db.reset();
+  for (const std::string where : {"lock", "list", "open_read", "read", "create", "write", "sync", "rename", "remove", "sync_folder"}) {
+    CAPTURE(where);
+    int calls = 0;
+    m.fs.set([&](const std::string& what, const std::string&) {
+      if (what == where && calls++ == 0) throw std::bad_alloc();
+      return Status();
+    });
+    const auto first = open_with_limit(m.env, m.options);
+    REQUIRE(first.has_value());
+    CHECK(calls > 0);
+    CHECK_CODE(*first, Code::kResourceExhausted);
+    m.fs.open_all();
+    const auto second = open_with_limit(m.env, m.options);
+    REQUIRE(second.has_value());
+    REQUIRE_OK(*second);
+  }
+  REQUIRE_OK(m.open());
+  CHECK(m.db->stats().collections.at("docs").rows == 1);
+}
