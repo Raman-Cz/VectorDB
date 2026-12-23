@@ -17,6 +17,10 @@ import sys
 import tempfile
 from typing import NamedTuple
 
+# A bug can make a test wait for ever. A busy machine can also be too slow, so the output says which bugs
+# were only noticed by this limit.
+LIMIT = 300  # seconds
+
 PYTHON = pathlib.Path(__file__).resolve().parent.parent / "python"
 
 
@@ -99,7 +103,8 @@ def check_that_the_bugs_fit() -> None:
             sys.exit(f"{bug.name}: the text {bug.right!r} occurs {count} times in {bug.file}")
 
 
-def notices(bug: Bug, folder: pathlib.Path) -> bool:
+def try_bug(bug: Bug, folder: pathlib.Path) -> str:
+    """Returns "noticed", "noticed, no end" or "NOT NOTICED"."""
     package = folder / "vecwell"
     shutil.rmtree(package, ignore_errors=True)
     shutil.copytree(PYTHON / "vecwell", package, ignore=shutil.ignore_patterns("__pycache__"))
@@ -111,14 +116,14 @@ def notices(bug: Bug, folder: pathlib.Path) -> bool:
     # A group of its own: some tests start programs, and these must end together with pytest.
     run = subprocess.Popen(command, env=environment, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     try:
-        output, _ = run.communicate(timeout=90)
+        output, _ = run.communicate(timeout=LIMIT)
     except subprocess.TimeoutExpired:
         os.killpg(run.pid, signal.SIGKILL)
         run.communicate()
-        return True
+        return "noticed, no end"
     if run.returncode not in (0, 1) and b"rror" not in output:
         sys.exit(f"{bug.name}: pytest did not run:\n{output.decode()}")
-    return run.returncode != 0
+    return "noticed" if run.returncode != 0 else "NOT NOTICED"
 
 
 def main() -> int:
@@ -131,9 +136,9 @@ def main() -> int:
     chosen = [bug for bug in BUGS if re.search(pattern, bug.name)]
     with tempfile.TemporaryDirectory() as folder:
         for bug in chosen:
-            noticed = notices(bug, pathlib.Path(folder))
-            missed += not noticed
-            print("noticed    " if noticed else "NOT NOTICED", bug.name, flush=True)
+            result = try_bug(bug, pathlib.Path(folder))
+            missed += result == "NOT NOTICED"
+            print(f"{result:15} {bug.name}", flush=True)
     print(f"{len(chosen)} planted bugs, {missed} not noticed")
     return 1 if missed or not chosen else 0
 
