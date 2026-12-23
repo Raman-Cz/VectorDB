@@ -13,7 +13,14 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     return section == nullptr ? ByteSpan() : ByteSpan(section->bytes);
   };
   const VectorCase c = VectorCase::read(part("params"));
-  const auto graph = index::Graph::read(part("graph"), c.count);
+  const Vectors vectors = make_vectors(c);
+  // The codes from the input if they are valid. Otherwise the right ones, so that the graph is still read.
+  auto codes = index::CodeSet::read(part("codes"), c.count, c.dim, c.metric);
+  if (!codes.ok()) {
+    ThreadPool pool(0);
+    codes = index::CodeSet::build(vectors.set, pool);
+  }
+  const auto graph = index::Graph::read(part("graph"), codes.value());
   if (!graph.ok()) {
     VW_CHECK(graph.status().code() == Code::kDamaged);
     return 0;
@@ -23,9 +30,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   VW_CHECK(std::ranges::equal(again.span(), part("graph")));
   VW_CHECK(graph->nodes() <= c.count && graph->unreachable() <= graph->nodes());
 
-  const auto codes = index::CodeSet::read(part("codes"), c.count, c.dim, c.metric);
-  if (!codes.ok()) return 0;
-  const Vectors vectors = make_vectors(c);
   const Bitmap allowed = allowed_rows(c);
   index::SearchOptions options;
   options.k = c.k;
