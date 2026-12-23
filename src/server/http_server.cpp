@@ -133,7 +133,7 @@ class HttpServer::Impl {
   // After a failed start, there can be a port without a database.
   Status stop() {
     stopping_ = true;
-    if (service_) service_->stop();
+    if (service_ && !VW_PLANT("server.stop_waits_for_a_purge")) service_->stop();
     for (const std::unique_ptr<Listener>& listener : listeners_) listener->stop_and_wait();
     return database_ ? std::exchange(database_, nullptr)->close() : Status();
   }

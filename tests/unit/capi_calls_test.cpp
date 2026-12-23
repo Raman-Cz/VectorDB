@@ -2,6 +2,9 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <future>
 #include <set>
 #include <thread>
 
@@ -196,4 +199,34 @@ TEST_CASE("a backup goes below the folder of the options") {
   const Outcome outcome = db.call("admin/backup", {{"name", "copy"}});
   CHECK(outcome.result == VECWELL_OK);
   CHECK(Handle(temp.path() + "/copy").opened.result == VECWELL_OK);
+}
+
+TEST_CASE("close ends a purge that waits for a damaged file") {
+  const TempFolder temp;
+  const std::string folder = temp.path() + "/db";
+  const Handle db(folder);
+  REQUIRE(db.call("collections/create", kDocs).result == VECWELL_OK);
+  REQUIRE(db.call("rows/put", {{"collection", "docs"}, {"rows", {{{"id", "a"}, {"text", "needle"}}, {{"id", "b"}, {"text", "hay"}}}}}).result == VECWELL_OK);
+  REQUIRE(db.call("admin/flush", json::object()).result == VECWELL_OK);
+  bool changed = false;
+  for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+    if (entry.path().extension() != ".seg") continue;
+    std::fstream file(entry.path(), std::ios::in | std::ios::out | std::ios::binary);
+    const std::string bytes{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    const size_t at = bytes.find("hay");
+    if (at == std::string::npos) continue;
+    file.seekp(static_cast<std::streamoff>(at));
+    file.put('X');
+    changed = true;
+  }
+  REQUIRE(changed);
+  REQUIRE(db.call("rows/delete", {{"collection", "docs"}, {"ids", {"a"}}}).result == VECWELL_OK);
+  std::future<Outcome> purge = std::async(std::launch::async, [&] { return db.call("admin/purge", {{"wait", true}}); });
+  const auto held_up = [&] {
+    const json state = db.call("stats", json::object()).answer.at("purge");
+    return state != nullptr && state.at("error").is_string();
+  };
+  while (!held_up()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  db.close();
+  CHECK(purge.get().code() == "outcome_unknown");
 }

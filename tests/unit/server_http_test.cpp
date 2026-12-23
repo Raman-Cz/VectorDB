@@ -305,3 +305,18 @@ TEST_CASE("stop waits for running requests, ends waiting ones, and closes the da
   const auto reopened = must(Database::open(world.env, "db", manual_options()));
   CHECK(reopened->stats().collections.contains("docs"));
 }
+
+TEST_CASE("stop ends a purge that waits, and its client learns that it is not complete") {
+  ServerWorld world;
+  world.create_docs();
+  // Nobody runs the steps of this database, so the purge never ends by itself.
+  RawClient waiting(world.port);
+  waiting.send(world.post_text("/v1/admin/purge", R"({"wait": true})"));
+  while (json::parse(world.get("/v1/stats").body).at("purge") == nullptr) std::this_thread::yield();
+  const auto start = std::chrono::steady_clock::now();
+  REQUIRE_OK(world.server->stop());
+  CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(20));
+  const Reply reply = waiting.read();
+  CHECK(reply.status == 500);
+  CHECK(reply.code() == "outcome_unknown");
+}

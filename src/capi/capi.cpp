@@ -179,7 +179,7 @@ int vecwell_close(vecwell_db db, char** answer, size_t* answer_length) {
     bool shared = false;
     const std::shared_ptr<vw::capi::OpenDatabase> closing = vw::capi::registry().remove(db, shared);
     if (closing == nullptr) return vw::capi::failed(vw::capi::not_open());
-    closing->service.stop();
+    if (!VW_PLANT("capi.close_waits_for_a_purge")) closing->service.stop();
     const vw::Status status = shared ? vw::Status() : closing->database->close();
     return status.ok() ? vw::service::Answer{200, "{}"} : vw::capi::failed(status);
   });

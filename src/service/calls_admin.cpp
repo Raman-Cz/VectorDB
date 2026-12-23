@@ -149,7 +149,7 @@ CallResult show_stats(Call& call) {
   out.member("state", state.name);
   if (!state.reason.empty()) out.member("reason", state.reason);
   out.member("seq", stats.seq);
-  out.member("durable_seq", stats.durable_seq);
+  out.member("durable_seq", VW_PLANT("service.every_write_is_durable") ? stats.seq : stats.durable_seq);
   out.member("flushed_seq", stats.flushed_seq);
   out.member("purged_seq", stats.purged_seq);
   out.member("epoch", stats.epoch);
@@ -219,7 +219,7 @@ Status wait_until_purged(const std::function<Stats()>& stats, uint64_t target, S
 }
 
 CallResult purge_with(const std::function<Result<uint64_t>()>& start, const std::function<Stats()>& stats, bool wait, Stopper& stopper) {
-  if (!wait) {
+  if (!wait || VW_PLANT("service.purge_never_waits")) {
     VW_ASSIGN(const uint64_t target, start());
     return one_number("target_seq", target);
   }
@@ -242,7 +242,8 @@ CallResult purge(Call& call) {
 
 CallResult check(Call& call) {
   VW_TRY(call.fields.finish());
-  VW_TRY(call.database.check());
+  const Status status = call.database.check();
+  if (!VW_PLANT("service.check_hides_the_damage")) VW_TRY(status);
   return std::string(R"({"ok":true})");
 }
 

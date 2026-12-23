@@ -1,7 +1,9 @@
 // The two addresses of the server, and the end of a connection after a refusal.
+#include <atomic>
 #include <chrono>
 #include <thread>
 
+#include "server/workers.h"
 #include "service/json.h"
 #include "unit/server_test_client.h"
 
@@ -117,4 +119,25 @@ TEST_CASE("a refused client cannot hold its connection by sending more and more"
     REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(20));
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
+}
+
+TEST_CASE("the pool refuses a job when enough jobs wait, and does the others before it ends") {
+  std::atomic<bool> closed = true;
+  std::atomic<int> started = 0;
+  std::atomic<int> done = 0;
+  const auto job = [&] {
+    ++started;
+    while (closed) std::this_thread::yield();
+    ++done;
+  };
+  server::Workers workers(1, 2);
+  REQUIRE(workers.enqueue(job));
+  while (started < 1) std::this_thread::yield();  // it waits no longer
+  CHECK(workers.enqueue(job));
+  CHECK(workers.enqueue(job));
+  CHECK_FALSE(workers.enqueue(job));
+  closed = false;
+  workers.shutdown();
+  CHECK(done == 3);
+  CHECK_FALSE(workers.enqueue(job));
 }

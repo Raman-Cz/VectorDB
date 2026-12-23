@@ -99,7 +99,7 @@ class Builder final : public nlohmann::json_sax<Library> {
     if (object.contains(name) && !VW_PLANT("service.duplicate_key_accepted")) {
       return refuse(invalid("the key " + in_quotes(name) + " occurs twice in one object"));
     }
-    return use_memory(kObjectEntryBytes + name.size());
+    return use_memory(VW_PLANT("service.keys_need_no_memory") ? 0 : kObjectEntryBytes + name.size());
   }
 
   bool parse_error(size_t, const std::string&, const Library::exception& error) override {

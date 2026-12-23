@@ -14,7 +14,7 @@ const char* name_of(Method method) {
   switch (method) {
     case Method::kScan: return "scan";
     case Method::kGraph: return "graph";
-    case Method::kMixed: return "mixed";
+    case Method::kMixed: return VW_PLANT("service.mixed_is_called_graph") ? "graph" : "mixed";
   }
   return "unknown";
 }
@@ -28,7 +28,7 @@ Status read_names(Fields& fields, SearchRequest& request) {
   if (vector_field && vector_field->empty()) return {Code::kNotFound, "there is no vector field ''"};
   if (text_fields && text_fields->empty()) return invalid("'text_fields' needs at least one name");
   request.vector_field = vector_field.value_or("");
-  request.text_fields = std::move(text_fields).value_or(std::vector<std::string>());
+  if (text_fields && !VW_PLANT("service.text_fields_ignored")) request.text_fields = std::move(*text_fields);
   return {};
 }
 
@@ -58,6 +58,7 @@ CallResult search(Call& call) {
   VW_TRY(read_names(call.fields, request));
   VW_TRY(call.fields.read("k", request.k));
   VW_TRY(call.fields.read("exact", request.exact));
+  if (VW_PLANT("service.exact_ignored")) request.exact = false;
   VW_TRY(call.fields.read("effort", request.effort));
   request.time_limit_ms = VW_PLANT("service.no_default_time_limit") ? 0 : kDefaultTimeLimitMs;
   VW_TRY(read_time_limit(call.fields, request.time_limit_ms));

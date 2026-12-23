@@ -113,6 +113,7 @@ Status compare(const Call& call, Floats query, Report& report) {
   request.k = report.k;
   VW_ASSIGN(const SearchResponse found, call.database.search(call.collection, request));
   request.exact = true;
+  if (VW_PLANT("service.quality_compares_other_k")) request.k = 10;
   request.time_limit_ms = time_left(call, report);
   if (report.stopped_early) return {};
   VW_ASSIGN(const SearchResponse truth, call.database.search(call.collection, request));
@@ -121,7 +122,7 @@ Status compare(const Call& call, Floats query, Report& report) {
   if (report.stopped_early) return {};
   if (truth.hits.empty()) return {};  // no row has this vector, so there is nothing to measure
   report.recalls.push_back(recall_of(found, truth));
-  if (found.method != Method::kScan) ++report.graph_searches;
+  if (VW_PLANT("service.mixed_search_not_counted") ? found.method == Method::kGraph : found.method != Method::kScan) ++report.graph_searches;
   return {};
 }
 

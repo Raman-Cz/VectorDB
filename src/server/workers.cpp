@@ -11,7 +11,7 @@ Workers::Workers(size_t max_threads, size_t max_waiting) : max_threads_(max_thre
 bool Workers::enqueue(std::function<void()> job) {
   {
     std::lock_guard lock(mutex_);
-    if (ending_ || waiting_.size() >= max_waiting_) return false;
+    if (ending_ || (waiting_.size() >= max_waiting_ && !VW_PLANT("server.any_number_may_wait"))) return false;
     try {
       waiting_.push_back(std::move(job));
     } catch (...) {

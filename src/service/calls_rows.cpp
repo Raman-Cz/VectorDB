@@ -167,7 +167,7 @@ CallResult delete_rows(Call& call) {
     return out.take();
   }
   VW_ASSIGN(const WriteResult result, ids ? call.database.remove(call.collection, *ids, durability)
-                                          : call.database.remove_where(call.collection, filter, durability));
+                                          : call.database.remove_where(call.collection, filter, VW_PLANT("service.filter_delete_only_on_disk") ? Durability::kDisk : durability));
   JsonWriter out = write_answer(result);
   out.member("deleted", result.deleted);
   out.end_object();
