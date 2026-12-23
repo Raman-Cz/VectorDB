@@ -162,7 +162,9 @@ class LockTable {
 
 class PosixLock final : public FolderLock {
  public:
-  PosixLock(Descriptor fd, std::pair<dev_t, ino_t> key) : fd_(std::move(fd)), key_(key) {}
+  // Needs no memory: an exception here would leave an entry in the table without an owner.
+  PosixLock(Descriptor fd, std::pair<dev_t, ino_t> key, std::string folder, std::string path) noexcept
+      : fd_(std::move(fd)), key_(key), folder_(std::move(folder)), path_(std::move(path)) {}
   ~PosixLock() override {
     LockTable& table = LockTable::instance();
     std::lock_guard guard(table.mutex);
@@ -172,9 +174,22 @@ class PosixLock final : public FolderLock {
     table.held.erase(key_);
   }
 
+  // The number of the file cannot come back while we have it open.
+  Status still_here() const override {
+    struct stat now {};
+    if (::lstat(path_.c_str(), &now) != 0) {
+      if (errno != ENOENT && errno != ENOTDIR) return os_error("look at " + path_, errno);
+      return {Code::kIoError, "the folder " + folder_ + " was moved or deleted while the database was open"};
+    }
+    if (std::pair(now.st_dev, now.st_ino) == key_ || VW_PLANT("fs.any_lock_file_is_ours")) return {};
+    return {Code::kIoError, "another folder is now at " + folder_ + ", or it has a new LOCK file"};
+  }
+
  private:
   Descriptor fd_;
   std::pair<dev_t, ino_t> key_;
+  std::string folder_;
+  std::string path_;
 };
 
 class PosixFs final : public Fs {
@@ -315,8 +330,10 @@ class PosixFs final : public Fs {
       return os_error("write " + path, errno);
     }
     const std::pair key{info.st_dev, info.st_ino};
+    std::string own_folder = folder;  // copies can fail, so they come before the entry
+    std::string own_path = path;
     const auto entry = table.held.insert_or_assign(key, ::getpid()).first;
-    std::unique_ptr<FolderLock> owner(new (std::nothrow) PosixLock(std::move(fd), key));
+    std::unique_ptr<FolderLock> owner(new (std::nothrow) PosixLock(std::move(fd), key, std::move(own_folder), std::move(own_path)));
     if (owner == nullptr) {  // an entry without an owner would block the folder for ever
       table.held.erase(entry);
       return Status(Code::kResourceExhausted, "lock " + folder + ": out of memory");

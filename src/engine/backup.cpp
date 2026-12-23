@@ -53,8 +53,10 @@ class Backup {
  private:
   static Status check_copy(const Database& copy, uint64_t seq) {
     if (VW_PLANT("engine.backup_not_checked")) return {};
-    if (copy.stats().seq != seq) {
-      return damaged("it ends with request " + std::to_string(copy.stats().seq) + ", expected " + std::to_string(seq));
+    const Stats stats = copy.stats();
+    VW_TRY(stats.error);
+    if (stats.seq != seq) {
+      return damaged("it ends with request " + std::to_string(stats.seq) + ", expected " + std::to_string(seq));
     }
     return copy.check();
   }

@@ -7,21 +7,25 @@ namespace vw {
 
 void HeldNames::add(const std::vector<std::string>& names) {
   std::lock_guard guard(mutex_);
-  for (const std::string& name : names) ++counts_[name];
+  for (const std::string& name : names) counts_.try_emplace(name, 0);  // all that can fail comes first
+  for (const std::string& name : names) ++counts_.find(name)->second;
 }
 
 void HeldNames::release(const std::vector<std::string>& names) {
+  for (const std::string& name : names) release(name);
+}
+
+void HeldNames::release(const std::string& name) {
   std::lock_guard guard(mutex_);
-  for (const std::string& name : names) {
-    const auto it = counts_.find(name);
-    VW_CHECK(it != counts_.end());
-    if (--it->second == 0) counts_.erase(it);
-  }
+  const auto it = counts_.find(name);
+  VW_CHECK(it != counts_.end() && it->second > 0);
+  if (--it->second == 0) counts_.erase(it);
 }
 
 bool HeldNames::contains(const std::string& name) const {
   std::lock_guard guard(mutex_);
-  return counts_.contains(name);
+  const auto it = counts_.find(name);
+  return it != counts_.end() && it->second > 0;
 }
 
 FileHold::FileHold(std::shared_ptr<HeldNames> held, store::Manifest manifest, std::vector<LogPart> logs, uint64_t seq)
