@@ -1,6 +1,8 @@
 // Target "differential": random calls to the Database interface, also with hostile values, and
 // between them flushes, closes, kills and power cuts. The model in fuzz_model.h says which error
 // codes are allowed and what the database must hold.
+#include <algorithm>
+
 #include "fuzz_calls.h"
 #include "fuzz_database.h"
 #include "fuzz_model.h"

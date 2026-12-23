@@ -1,4 +1,5 @@
 // The commands of the program, their errors and their exit codes.
+#include <algorithm>
 #include <sys/stat.h>
 
 #include <filesystem>

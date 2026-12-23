@@ -1,4 +1,6 @@
 // The content of a new segment, and the memory that a flush and a merge reserve for it.
+#include <algorithm>
+
 #include "engine/picked_content.h"
 #include "engine_test_bench.h"
 #include "engine_test_content.h"
