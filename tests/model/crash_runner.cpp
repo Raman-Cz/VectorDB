@@ -7,6 +7,7 @@
 //
 // Each job is a process of its own, so a crash of the engine ends one job only, and the parent
 // can still name the seed.
+#include <algorithm>
 #include <poll.h>
 #include <sys/wait.h>
 #include <unistd.h>

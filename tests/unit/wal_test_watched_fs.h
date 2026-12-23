@@ -2,6 +2,8 @@
 // or forgets where a test asks for it.
 #pragma once
 
+#include <algorithm>
+
 #include "wal_test_log.h"
 
 namespace vw::test {

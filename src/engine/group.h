@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "engine/prepare.h"
+#include "engine/request_memory.h"
 #include "engine/state.h"
 
 namespace vw {
@@ -26,7 +27,8 @@ struct PutCall {
   PutRows request;
   std::vector<Words> words;
   Bytes stored;           // the request in the form of the log
-  uint64_t memory = 0;
+  uint64_t memory = 0;    // what the memtable needs
+  Reservation reserved;   // the same bytes, or nothing: then the committer asks the budget
 };
 struct SetCall {
   std::string collection;
@@ -54,8 +56,9 @@ struct ChangeCall {
 };
 using Call = std::variant<PutCall, SetCall, RemoveCall, RemoveWhereCall, CreateCall, DropCall, ChangeCall>;
 
-Result<PutCall> make_put(const store::Schema& schema, std::vector<Row> rows);
-Result<SetCall> make_set(const store::Schema& schema, std::vector<RowChange> changes);
+// `memory` must live until the answer.
+Result<PutCall> make_put(const store::Schema& schema, std::vector<Row> rows, RequestMemory& memory);
+Result<SetCall> make_set(const store::Schema& schema, std::vector<RowChange> changes, RequestMemory& memory);
 Result<RemoveCall> make_remove(const std::string& collection, std::vector<std::string> ids);
 
 // The size of a call while it waits, for the limit of the queue.
@@ -96,7 +99,7 @@ class Group {
     Change change;
     WriteResult result;
     Bytes stored;
-    uint64_t memory = 0;
+    Reservation memory;
   };
   Result<Evaluated> evaluate(PutCall& call);
   Result<Evaluated> evaluate(SetCall& call);
@@ -107,6 +110,8 @@ class Group {
   Result<Evaluated> evaluate(ChangeCall& call);
   bool must_wait(const Call& call);
   Status check_disk(const Call& call, uint64_t bytes) const;
+  // Refuses the request if the budget is full.
+  Status reserve(uint64_t bytes, Reservation& memory);
   Result<const Collection*> collection(const std::string& name) const;
   // What this group has done to a row so far. Nothing: it did not touch the row.
   std::optional<bool> touched(uint64_t collection, const std::string& id);

@@ -43,6 +43,10 @@ constexpr uint64_t kMinSchemaBytes = 52;
 constexpr uint64_t kMinSegmentBytes = 52;
 constexpr uint64_t kGraphBytes = 12;
 
+// The numbers of a database only rise. With a million changes in each second, it needs 146,000 years
+// to get here. So a higher number comes from a hostile file, and the next one could wrap to 0.
+constexpr uint64_t kHighestNumber = uint64_t{1} << 62;
+
 uint64_t bit_bytes(uint64_t rows) { return (rows + 7) / 8; }
 bool stored_as_bits(uint64_t marks, uint64_t rows) { return marks * sizeof(uint32_t) > bit_bytes(rows); }
 
@@ -210,6 +214,12 @@ Status check_manifest(const Manifest& manifest) {
   }
   if (manifest.purge_completed > manifest.purge_started || manifest.purge_started > manifest.flushed_seq) {
     return invalid("the purge numbers are higher than the work that was done");
+  }
+  // Every other number is at most one above one of these.
+  const uint64_t highest = std::max({manifest.generation, manifest.epoch, manifest.next_file_number, manifest.next_collection,
+                                     manifest.flushed_seq, manifest.durable_group});
+  if (highest > kHighestNumber && !VW_PLANT("store.manifest_numbers_not_limited")) {
+    return invalid("no database reaches the number " + std::to_string(highest));
   }
   std::map<uint64_t, Collection> collections;
   std::set<std::string_view> names;

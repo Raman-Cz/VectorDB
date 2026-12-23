@@ -41,6 +41,15 @@ elseif(VW_SANITIZE STREQUAL "thread")
   target_link_options(vw_options INTERFACE -fsanitize=thread)
 endif()
 
+if(VW_BUILD_FUZZERS)
+  # Every module gets the counters that libFuzzer needs to see new paths. The checks of the C++
+  # library and assert() stay on: they notice a wrong position before the memory checker can.
+  # Apple's linker cannot read what the "function" check adds to these counters. The debug preset
+  # has that check.
+  target_compile_options(vw_options INTERFACE -fsanitize=fuzzer-no-link -fno-sanitize=function -UNDEBUG)
+  target_compile_definitions(vw_options INTERFACE _LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE)
+endif()
+
 add_library(vw_extern INTERFACE)
 target_include_directories(vw_extern SYSTEM INTERFACE extern)
 
@@ -100,4 +109,7 @@ endif()
 
 if(BUILD_TESTING)
   add_subdirectory(tests)
+endif()
+if(VW_BUILD_FUZZERS)
+  add_subdirectory(tests/fuzz)
 endif()

@@ -146,7 +146,7 @@ TEST_CASE("A8: a put is checked against a field that was added or dropped while 
   drop.drop_vector = "w";
   auto dropped = b.wait(ChangeCall{"docs", drop});
   auto with_w = b.wait(b.put({{"c", {{"w", {1}}}, {}, {}}}));
-  auto set_w = b.wait(must(make_set(*b.schema(), {{"b", {{"w", std::vector<float>{1}}}, {}, {}}})));
+  auto set_w = b.wait(b.set({{"b", {{"w", std::vector<float>{1}}}, {}, {}}}));
   b.commit_all();
   REQUIRE_OK(dropped.get().status());
   CHECK_CODE(with_w.get().status(), Code::kNotFound);
@@ -188,12 +188,13 @@ TEST_CASE("A11: a request whose result is above 64 MiB is refused before the log
   Bench b(options);
   std::vector<Row> rows;
   for (int i = 0; i < 70; ++i) rows.push_back({"r" + std::to_string(i), {}, {{"body", std::string(1 << 20, '.')}}, {}});
-  CHECK_CODE(make_put(*b.schema(), rows).status(), Code::kTooLarge);
+  RequestMemory memory(b.shared);
+  CHECK_CODE(make_put(*b.schema(), rows, memory).status(), Code::kTooLarge);
   for (Row& row : rows) must(b.commit(b.put({row})));
   std::vector<RowChange> changes;
   for (const Row& row : rows) changes.push_back({row.id, {}, {}, {{"n", value(1)}}});
   const std::string before = b.fs.trace().back();
-  CHECK_CODE(b.commit(must(make_set(*b.schema(), changes))).status(), Code::kTooLarge);  // small call, large rows
+  CHECK_CODE(b.commit(b.set(changes)).status(), Code::kTooLarge);  // small call, large rows
   CHECK(b.fs.trace().back() == before);
   CHECK(must(b.commit(b.set("r1", "n", 2))).changed == 1);
 }

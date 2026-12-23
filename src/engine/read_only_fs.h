@@ -32,6 +32,7 @@ class ReadOnlyFs : public Fs {
   Result<std::unique_ptr<File>> open_read(const std::string& path) override { return disk_.open_read(path); }
   Result<std::vector<std::string>> list(const std::string& folder) override { return disk_.list(folder); }
   Result<uint64_t> free_space(const std::string& folder) final { return disk_.free_space(folder); }
+  Result<std::string> full_path(const std::string& folder) final { return disk_.full_path(folder); }
 
   Result<std::unique_ptr<File>> create(const std::string&) final { return view_is_read_only(); }
   Result<std::unique_ptr<File>> create_or_replace(const std::string&) final { return view_is_read_only(); }

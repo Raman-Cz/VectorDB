@@ -179,7 +179,7 @@ Result<std::shared_ptr<Database>> Database::open(Env& env, const std::string& fo
   };
   return no_throw([&]() -> Result<std::shared_ptr<Database>> {
     if (folder.empty()) return invalid("the database needs a folder");
-    const std::string path = without_last_slashes(folder);
+    VW_ASSIGN(const std::string path, env.fs.full_path(without_last_slashes(folder)));
     const OpenFolders::Key key{&env.fs, path};
     if (auto open_already = OpenFolders::instance().get_or_claim(key)) return open_already;
     Claim claim(key);  // before `impl`, so the lock of the folder is free before the claim ends
@@ -236,7 +236,8 @@ Result<WriteResult> Database::put(const std::string& collection, std::vector<Row
   return no_throw([&]() -> Result<WriteResult> {
     VW_TRY(impl_->usable());
     VW_ASSIGN(const auto schema, impl_->schema(collection));
-    VW_ASSIGN(PutCall call, make_put(*schema, std::move(rows)));
+    RequestMemory memory(impl_->shared);  // until the answer
+    VW_ASSIGN(PutCall call, make_put(*schema, std::move(rows), memory));
     return impl_->jobs->write(std::move(call), durability);
   });
 }
@@ -245,7 +246,8 @@ Result<WriteResult> Database::set(const std::string& collection, std::vector<Row
   return no_throw([&]() -> Result<WriteResult> {
     VW_TRY(impl_->usable());
     VW_ASSIGN(const auto schema, impl_->schema(collection));
-    VW_ASSIGN(SetCall call, make_set(*schema, std::move(changes)));
+    RequestMemory memory(impl_->shared);  // until the answer
+    VW_ASSIGN(SetCall call, make_set(*schema, std::move(changes), memory));
     return impl_->jobs->write(std::move(call), durability);
   });
 }

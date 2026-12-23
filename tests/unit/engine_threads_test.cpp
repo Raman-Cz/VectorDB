@@ -134,7 +134,7 @@ TEST_CASE("a power cut while many threads write loses no confirmed row") {
     for (std::thread& thread : threads) thread.join();
     CHECK(wrong_codes == 0);
     CHECK(t.fs.stopped());
-    t.fs.power_cut();
+    t.power_cut();
     t.open();
     std::ranges::sort(confirmed, {}, &Write::seq);
     std::map<std::string, int> last;
@@ -204,7 +204,7 @@ TEST_CASE("a failed sync of a flush ends every caller that waits") {
       CHECK(trace[i].find(".seg") != std::string::npos);
       CHECK(trace[i].find("remove") == std::string::npos);
     }
-    t.fs.power_cut();
+    t.power_cut();
     t.open();
   }
   CHECK(read_only > 10);
@@ -229,7 +229,7 @@ TEST_CASE("an `os` write is made safe without another call") {
   Threaded t(threaded(1 << 20));
   const uint64_t seq = must(t.db->put("docs", {numbered_row("a", 1)}, Durability::kOs)).seq;
   CHECK(becomes_true([&] { return t.db->stats().durable_seq == seq; }));
-  t.fs.power_cut();
+  t.power_cut();
   t.open();
   CHECK(t.db->stats().collections.at("docs").rows == 1);
 }

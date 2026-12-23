@@ -1,5 +1,6 @@
 // Publishing twice with a crash in each publish, a full disk at each single call, and a crash inside
 // of the only sync. Written by the reviewer.
+#include <algorithm>
 #include <set>
 
 #include "store_test_disks.h"

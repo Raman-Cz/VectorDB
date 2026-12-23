@@ -1,5 +1,6 @@
 // The largest size of a file: the writer never makes more, and the reader refuses a file that claims
 // more before it takes memory.
+#include <algorithm>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
