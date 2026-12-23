@@ -16,7 +16,7 @@ The main danger for a local server is the browser. A web page that you visit can
 | A web page sends a request | The browser names the page in the headers `Origin` or `Sec-Fetch-Site`, and the server refuses such requests. With `--dashboard`, only the server's own page may ask. The server never sends a CORS header, so no other page can read an answer |
 | A web page uses a plain form | A `POST` must have the content type `application/json`. A form cannot send that |
 | A web page points its own name to `127.0.0.1` ("DNS rebinding") | The `Host` header must be `127.0.0.1`, `localhost` or `[::1]`, with our port |
-| Another program on the machine calls the server | Only if you set a key: `VECWELL_API_KEY=... vecwell serve <folder>`. Every request except `health` then needs `Authorization: Bearer <key>` |
+| Another program on the machine calls the server | Only if you set a key: `VECWELL_API_KEY=... vecwell serve <folder>`. The key has 16 to 4,096 printable ASCII letters and no space. Every request except `health` then needs `Authorization: Bearer <key>` |
 | A client sends or asks too much | Limits for one body (64 MiB), all bodies together (256 MiB), all answers together (512 MiB), requests at once (128) and time (30 s) |
 | A request asks for a backup into any folder | Backups need `--backup-dir`, and go only below this folder |
 

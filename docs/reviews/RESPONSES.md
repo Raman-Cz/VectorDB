@@ -93,3 +93,11 @@ Agents who had not written the code reviewed each part. Their reports are stored
 | [code-service.md](code-service.md) | HTTP server, command line, C interface | `DELETE .../docs%2F` dropped the collection `docs` |
 
 The commits after each report hold the fixes. A finding that was not fixed is a limit in [DESIGN.md](../DESIGN.md) section 15.
+
+**Small notes that are still open.** They come from the first use of the server in [code-service.md](code-service.md) (notes 4, 9, 10, 12, 13 and 15). None of them can lose data or give a wrong answer:
+- `vecwell --version` and `vecwell help` do not exist. `vecwell --help` does.
+- A `GET` of a call that needs `POST` does not say so.
+- A delete by an undeclared field does not name the call that adds a field.
+- The error for `NaN` in a body does not say that JSON has no `NaN`.
+- `export` while the server runs does not say "stop the server first".
+- `serve` in a folder with other files puts its files next to them, without a warning.
