@@ -315,8 +315,8 @@ This means "no file in this folder holds these rows". It says nothing about back
 
 **Backup**
 1. The committer syncs the log. In the same step it holds the current manifest, its files, its live logs and the length of the newest log. Nothing on hold is deleted.
-2. Copy the files, and the logs up to that length, to a new folder. Sync them. Copy the manifest last. Sync the folder and its parent.
-3. Open the copy once and check it. This normal recovery applies the log.
+2. Copy the files, and the logs up to that length, to a new folder. Write a seal behind the newest log of the copy, never into the source: a failed write there would stop the source. Sync the files. Copy the manifest last. Sync the folder and its parent. The manifest of the copy names the seal as safe. So an open notices if the end of the log is missing.
+3. Check every byte of the copy like the check of an open database: one segment at a time, and each request of the logs. The memory comes from the budget of the source. *An open of the copy would hold all rows in memory a second time. The review measured 357 MiB with a budget of 256 MiB.* The first real open of the copy applies the log.
 
 *The logs belong to the copy. The manifest can hold a mark whose new row is only in the log. With an empty log, that row would vanish from the copy.*
 A backup needs no flush. It costs up to 256 MiB of log for each live log.

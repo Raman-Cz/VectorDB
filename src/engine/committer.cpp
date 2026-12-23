@@ -173,7 +173,9 @@ Result<std::shared_ptr<const FileHold>> Committer::hold_files(HoldLog log) {
   if (log == HoldLog::kSynced && !VW_PLANT("engine.hold_without_sync")) VW_TRY(sync_log());
   std::vector<LogPart> logs = logs_;
   logs.back().bytes = log_.complete_size();
-  return std::make_shared<const FileHold>(shared_.held, manifest_, std::move(logs), state_.seq());
+  store::Manifest manifest = manifest_;
+  if (log == HoldLog::kSynced) manifest.durable_group = log_.durable_group();
+  return std::make_shared<const FileHold>(shared_.held, std::move(manifest), std::move(logs), state_.seq());
 }
 
 std::optional<uint64_t> Committer::ms_until_timer() const {

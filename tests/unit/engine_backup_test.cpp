@@ -12,6 +12,7 @@
 #include "build_kind.h"
 #include "engine_test_full.h"
 #include "engine_test_history.h"
+#include "wal/remains.h"
 
 namespace vw::test {
 namespace {
@@ -34,6 +35,7 @@ bool target_is_whole(Machine& m, const std::string& expected) {
   const auto copy = open_target(m);
   if (!copy.ok()) {
     CHECK_CODE(copy.status(), Code::kDamaged);
+    CHECK_FALSE(m.fs.content(kTarget + "/MANIFEST").has_value());  // it comes last, when all files are safe
     return false;
   }
   CHECK(contents(*copy.value()) == expected);
@@ -67,6 +69,21 @@ TEST_CASE("a backup is the same database, and the source does not change") {
   must(copy->put("docs", {numbered_row("only here", 1)}));
   CHECK(m.number_of("only here") == -1);
   REQUIRE_OK(copy->backup("copy of the copy"));
+}
+
+TEST_CASE("an open of the copy notices if the last request is missing at the end of its log") {
+  FullMachine m;
+  m.put("last", 9, Durability::kOs);
+  REQUIRE_OK(m.db->backup(kTarget));
+  const store::Manifest manifest = must(store::read_manifest(m.fs, kTarget));
+  const auto names = must(m.fs.list(kTarget));
+  uint64_t newest = 0;
+  for (const std::string& name : names) newest = std::max(newest, wal::log_number(name));
+  const std::string path = kTarget + "/" + wal::log_name(newest);
+  const auto groups = must(wal::find_remains(*must(m.fs.open_read(path)), newest, {manifest.database_id, manifest.secret})).groups;
+  REQUIRE_FALSE(groups.empty());
+  m.fs.overwrite(path, groups.back().at, Bytes(m.fs.content(path)->size() - groups.back().at));  // as if the file were cut
+  CHECK_CODE(open_target(m).status(), Code::kDamaged);
 }
 
 TEST_CASE("a backup takes only a new or empty folder outside of the database") {
@@ -169,7 +186,7 @@ TEST_CASE("a crash at any operation of a backup: the source has everything, the 
     REQUIRE_OK(m.db->backup(kTarget));
     last = m.fs.operations() - first;
   }
-  CHECK(last > 30);
+  CHECK(last > 20);
   for (uint64_t seed = 1; seed <= 4; ++seed) {
     for (uint64_t n = kFastBuild ? 1 : seed; n <= last; n += kFastBuild ? 1 : 4) {
       CAPTURE(seed);
