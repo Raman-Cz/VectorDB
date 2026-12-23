@@ -115,9 +115,12 @@ inline void compare_vector_scores(const VectorFieldSpec& field, const std::vecto
   }
   if (request.text || found.hits.empty() || !found.exact) return;
   const double last = static_cast<double>(found.hits.back().score);
+  const std::string& last_id = found.hits.back().row.id;
+  const std::vector<float>& last_vector = possible.at(last_id)->vectors.at(field.name);
   for (const auto& [id, row] : possible) {
     const auto vector = row->vectors.find(field.name);
     if (hits.contains(id) || vector == row->vectors.end()) continue;
+    if (vector->second == last_vector) VW_CHECK(id > last_id);  // the same score, so the id decides
     VW_CHECK(score_of(field.metric, query, vector->second) <= last + 2 * score_error(field.metric, query, vector->second));
   }
 }
