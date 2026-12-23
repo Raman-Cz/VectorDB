@@ -180,7 +180,8 @@ class HttpServer::Impl {
       if (response.body.empty()) refuse(response, refusal_of_library(request, response.status));
     });
     http.set_exception_handler([](const httplib::Request&, httplib::Response& response, const std::exception_ptr&) {
-      response.status = 500;  // the error handler adds the text
+      response.status = 500;
+      if (!VW_PLANT("server.answer_after_exception")) response.body.clear();  // the error handler adds the text
     });
     if (options_.dashboard) {
       http.Get(kPagePath, [this](const httplib::Request&, httplib::Response& response) { show_page(response); });

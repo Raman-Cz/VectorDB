@@ -9,6 +9,7 @@
 #include <array>
 
 #include "base/plant.h"
+#include "server/workers.h"
 
 namespace vw::server {
 namespace {
@@ -115,12 +116,17 @@ struct Listener::Connection final : httplib::Server::KeepAliveConnection {
 };
 
 std::shared_ptr<httplib::Server::KeepAliveConnection> Listener::new_keep_alive_connection(socket_t socket) {
-  return std::make_shared<Connection>(socket, *this);
+  try {
+    return std::make_shared<Connection>(socket, *this);
+  } catch (...) {
+    ::close(socket);  // nobody owns it yet, and its client would wait for ever
+    throw;
+  }
 }
 
 Listener::Listener(size_t max_in_work) {
   new_task_queue = [max_threads = max_in_work + kReservedThreads + kMaxDrains] {
-    return std::make_unique<httplib::ThreadPool>(kReservedThreads, max_threads, kMaxWaiting).release();
+    return std::make_unique<Workers>(max_threads, kMaxWaiting).release();
   };
   // The library also sets SO_REUSEPORT. With it, another program could take a part of our requests.
   set_socket_options([](socket_t socket) {
@@ -142,8 +148,22 @@ Result<uint16_t> Listener::take_port(const std::string& address, uint16_t port) 
 }
 
 void Listener::start() {
-  thread_ = std::thread([this] { listen_after_bind(); });
+  thread_ = std::thread([this] { accept_connections(); });
   wait_until_ready();
+}
+
+// An exception is almost certainly missing memory. The port and the idle connections stay, so the
+// loop of the library can start again.
+void Listener::accept_connections() {
+  while (true) {
+    try {
+      listen_after_bind();
+      return;
+    } catch (...) {
+      if (VW_PLANT("server.accept_loop_without_catch")) throw;
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  }
 }
 
 void Listener::stop_and_wait() {
