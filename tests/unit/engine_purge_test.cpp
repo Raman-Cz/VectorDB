@@ -86,6 +86,28 @@ TEST_CASE("a purge removes the old version of a changed row, and the values of a
   CHECK(files_with(m.fs, bytes_of(std::vector<float>{0.777F, 0.888F})).empty());
 }
 
+TEST_CASE("a purge removes the values of a dropped field also if no row was deleted") {
+  DocsMachine m;
+  SchemaChange add;
+  add.add_vector = VectorFieldSpec{"w", 2, Metric::kL2, ""};
+  must(m.db->change_schema("docs", add));
+  const std::vector<float> values = {0.777F, 0.888F};
+  Row row = numbered_row("a", 1);
+  row.vectors["w"] = values;
+  must(m.db->put("docs", {row, numbered_row("b", 2)}));
+  must(m.db->flush());
+  SchemaChange drop;
+  drop.drop_vector = "w";
+  must(m.db->change_schema("docs", drop));
+  REQUIRE_FALSE(files_with(m.fs, bytes_of(values)).empty());
+  const uint64_t target = must(m.db->purge());
+  // The purge begins after this flush. Before it, an ordinary rewrite could do the work.
+  must(m.db->flush());
+  REQUIRE_FALSE(files_with(m.fs, bytes_of(values)).empty());
+  run_purge(m, target);
+  CHECK(files_with(m.fs, bytes_of(values)).empty());
+}
+
 TEST_CASE("a purge ends although every step meets new deletes") {
   DocsMachine m;
   std::vector<Row> rows;

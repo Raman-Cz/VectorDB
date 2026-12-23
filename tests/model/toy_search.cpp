@@ -257,7 +257,7 @@ SearchResponse search(const Collection& collection, const SearchRequest& request
   std::map<const Row*, SearchHit> hits;
   const size_t list_size = std::max<size_t>(100, size_t{4} * request.k);
   const bool hybrid = request.vector.has_value() && request.text.has_value();
-  const float first_rank = VW_PLANT("model.ranks_from_zero") ? 60.0F : 61.0F;
+  const float first_rank = VW_PLANT("model.ranks_from_zero") ? 10.0F : 11.0F;
   std::map<const Row*, bool> either;
   const auto add_side = [&](std::vector<Scored>& side, std::optional<float> SearchHit::*own_score) {
     for (const Scored& scored : side) either[scored.row] = true;

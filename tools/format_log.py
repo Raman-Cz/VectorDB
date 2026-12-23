@@ -80,14 +80,14 @@ class LogReader:
         self.next_group = manifest["first_group"]
         self.epoch = None  # of the last file whose groups were read in order
         self.torn_at = None  # the place of the first bad group. After it, only a proof matters
-        self.sealed = False  # the last thing in the log is a seal
+        self.closed = False  # the last thing in the log is the seal that MANIFEST names
 
     def read(self, folder):
         paths = {int(path.stem): path for path in folder.glob("*.wal") if re.fullmatch(r"\d{8}|[1-9]\d{8,}", path.stem)}
         oldest = self.manifest["oldest_log"]
         need(oldest in paths, "the oldest live log is missing")
         for number in sorted(number for number in paths if number >= oldest):
-            self.sealed = False
+            self.closed = False
             log = read_log(paths[number], number, self.manifest)
             if log is None or (number != oldest and len(log.data) <= 4096 and log.first_group < self.next_group):
                 continue  # a crash can leave such a file
@@ -118,12 +118,12 @@ class LogReader:
             need(group["number"] == self.next_group, f"{where}: group {group['number']}, expected {self.next_group}")
             self.apply(group, where)
             self.next_group += 1
-            self.sealed = group["count"] == 0
+            self.closed = group["count"] == 0 and group["number"] == self.manifest["durable_group"]
             at = group["end"]
         return at
 
     def look_for_proof(self, log, start):
-        self.sealed = False
+        self.closed = False
         for at in range(start, len(log.data), 4096):
             group = read_group(log, at, self.manifest["secret"])
             need(group is None or group["durable"] < self.next_group,

@@ -15,9 +15,10 @@ namespace {
 
 // The groups of the newest log with requests.
 struct LogMachine : SalvageMachine {
-  LogMachine() {
+  explicit LogMachine(bool closed = true) {
     fill();
-    close();
+    if (closed) close();
+    else process_kill();
     manifest = must(store::read_manifest(fs, "db"));
     name = wal::log_name(manifest.oldest_log);
     const auto file = must(fs.open_read("db/" + name));
@@ -58,13 +59,12 @@ TEST_CASE("the report counts the lost requests, and a lost write shows the older
 }
 
 TEST_CASE("the end of the log is damaged") {
-  LogMachine m;
-  m.destroy(5);
+  LogMachine m(false);
   const auto bytes = m.fs.content("db/" + m.name)->size();
   m.fs.overwrite("db/" + m.name, m.groups[5].at, Bytes(bytes - m.groups[5].at));  // zeros to the end
   const SalvageReport report = m.salvage_all();
   CHECK(m.numbers().at(LogMachine::row_name(5)) == 2005);
-  // The bytes look like the unused end of a log. Only the manifest or a later group can know better.
+  // The bytes look like the unused end of a log. Only the manifest of a close or a later group can know better.
   CHECK(m.manifest.durable_group < m.groups[5].header.group);
   CHECK(report.problems.empty());
   REQUIRE(report.notes.size() == 1);
@@ -73,25 +73,46 @@ TEST_CASE("the end of the log is damaged") {
   CHECK_MESSAGE(report.notes[0].ends_with("requests after seq " + std::to_string(last.first_seq + last.count - 1) + " are lost"), report.notes[0]);
 }
 
-TEST_CASE("the last log is cut at a group border: salvage and the check of the folder have the same note") {
-  for (size_t left = 0; left <= 6; ++left) {  // the requests are in 6 groups, and the seal comes after them
-    CAPTURE(left);
-    LogMachine m;
-    const uint64_t end = left < 6 ? m.groups[left].at : wal::round_up_to_block(m.groups[5].at + m.groups[5].bytes);
-    uint64_t last_seq = m.manifest.flushed_seq;
-    if (left > 0) last_seq = m.groups[left - 1].header.first_seq + m.groups[left - 1].header.count - 1;
-    Bytes bytes = *m.fs.content("db/" + m.name);
-    REQUIRE(bytes.size() > end);
-    bytes.resize(end);
-    REQUIRE_OK(m.fs.remove("db/" + m.name));
-    REQUIRE_OK(must(m.fs.create("db/" + m.name))->write_at(0, bytes));
-    const std::vector<std::string> notes = must(check_folder(m.env, "db")).notes;
-    const SalvageReport report = m.salvage_all();
-    CHECK_MESSAGE(report.problems.empty(), all_lines(report));
-    REQUIRE(report.notes.size() == 1);
-    CHECK(std::ranges::find(notes, report.notes[0]) != notes.end());
-    CHECK_MESSAGE(report.notes[0].ends_with("requests after seq " + std::to_string(last_seq) + " are lost"), report.notes[0]);
+TEST_CASE("the last log is cut at a group border: a problem after a close, and after a kill the same note as in the check") {
+  for (const bool closed : {true, false}) {
+    for (size_t left = 0; left <= 6; ++left) {  // the requests are in 6 groups, and the seal comes after them
+      CAPTURE(closed);
+      CAPTURE(left);
+      LogMachine m(closed);
+      const uint64_t end = left < 6 ? m.groups[left].at : wal::round_up_to_block(m.groups[5].at + m.groups[5].bytes);
+      uint64_t last_seq = m.manifest.flushed_seq;
+      if (left > 0) last_seq = m.groups[left - 1].header.first_seq + m.groups[left - 1].header.count - 1;
+      Bytes bytes = *m.fs.content("db/" + m.name);
+      REQUIRE((bytes.size() > end || (!closed && left == 6)));
+      bytes.resize(end);
+      REQUIRE_OK(m.fs.remove("db/" + m.name));
+      REQUIRE_OK(must(m.fs.create("db/" + m.name))->write_at(0, bytes));
+      const CheckReport check = must(check_folder(m.env, "db"));
+      const SalvageReport report = m.salvage_all();
+      CHECK(check.ok() == !closed);
+      if (closed) {
+        CHECK_MESSAGE(has_line(report, m.name, "the log ends before the group " + std::to_string(m.manifest.durable_group)), all_lines(report));
+        continue;
+      }
+      CHECK_MESSAGE(report.problems.empty(), all_lines(report));
+      REQUIRE(report.notes.size() == 1);
+      CHECK(std::ranges::find(check.notes, report.notes[0]) != check.notes.end());
+      CHECK_MESSAGE(report.notes[0].ends_with("requests after seq " + std::to_string(last_seq) + " are lost"), report.notes[0]);
+    }
   }
+}
+
+TEST_CASE("a seal after a pause is no close: salvage and the check of the folder have a note") {
+  SalvageMachine m;
+  m.write({{"a", 1}});
+  m.clock.advance(300);
+  REQUIRE_OK(m.db->run_step(Step::kSeal));
+  m.process_kill();
+  const std::string name = m.files_like(".wal").back();
+  CHECK(has_line_in(must(check_folder(m.env, "db")).notes, name, "the last log has no clean end"));
+  const SalvageReport report = m.salvage_all();
+  CHECK(report.problems.empty());
+  CHECK(has_line_in(report.notes, name, "the last log has no clean end"));
 }
 
 TEST_CASE("a newer log is cut in its header: salvage and the check of the folder say that requests can be lost") {
@@ -123,7 +144,7 @@ TEST_CASE("a newer log is cut in its header: salvage and the check of the folder
 }
 
 TEST_CASE("the manifest knows that a group was safe, and the log ends before it") {
-  LogMachine m;
+  LogMachine m(false);
   m.manifest.durable_group = m.groups[5].header.group;
   ++m.manifest.generation;
   REQUIRE_OK(store::publish_manifest(m.fs, "db", m.manifest));

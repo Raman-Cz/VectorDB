@@ -40,7 +40,7 @@ Result<VectorSide> search_by_vector(const CollectionView& view, const SearchPlan
 
 struct TextSide {
   std::vector<RankedRow> best;    // at most plan.k
-  std::vector<Bitmap> possible;   // for each source: the matching rows with at least one word
+  std::vector<Bitmap> possible;   // for each source: the matching rows with at least one word; not all after a stop
   // A stop leaves no hits. Scores that lack some words would be wrong numbers in a wrong order.
   bool stopped = false;
 };

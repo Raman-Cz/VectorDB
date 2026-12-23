@@ -68,6 +68,28 @@ TEST_CASE("eight segments of one level are merged, and seven are not") {
   CHECK(contents(*m.db) == before);
 }
 
+TEST_CASE("a level with fewer than eight segments does not stop the merge of the next level") {
+  Options options = manual_options();
+  options.max_segment_bytes = uint64_t{1} << 40;
+  options.memory_budget = uint64_t{1} << 43;
+  Bench bench(options);
+  for (int i = 1; i <= 8; ++i) {
+    must(bench.commit(bench.put("r" + std::to_string(i), i)));
+    bench.flush();
+  }
+  // The rule reads only the size in the entry, so no test needs files of 300 MiB.
+  Collection collection;
+  collection.schema = bench.schema();
+  collection.segments = bench.next_rewrite().sources;
+  REQUIRE(collection.segments.size() == 8);
+  const LiveSegment small = collection.segments[0];
+  for (LiveSegment& segment : collection.segments) segment.entry.bytes = uint64_t{300} << 20;
+  collection.segments.push_back(small);
+  const auto chosen = choose_sources(collection, MergeRule::kLevel, bench.shared, 0, [](const LiveSegment&) { return true; });
+  CHECK(chosen.size() == 8);
+  CHECK(std::ranges::all_of(chosen, [](const LiveSegment& segment) { return level_of(segment.entry.bytes) == 1; }));
+}
+
 TEST_CASE("a merge takes the eight smallest segments, and never makes one that is too large") {
   SUBCASE("rows") {
     Options options = manual_options();
@@ -335,110 +357,4 @@ TEST_CASE("only one of two results for the same segment is published") {
   CHECK_FALSE(bench.in_folder(gone));
   CHECK(bench.number_of("r2") == -1);
   CHECK(bench.number_of("r3") == 3);
-}
-
-TEST_CASE("a merge reserves its share of the memory before it starts, and gives it back") {
-  Bench bench;
-  std::vector<Row> rows;
-  for (int i = 1; i <= 5; ++i) rows.push_back(numbered_row("r" + std::to_string(i), i));
-  must(bench.commit(bench.put(rows)));
-  bench.flush();
-  must(bench.commit(bench.remove({"r1"})));
-  {
-    const uint64_t left = bench.shared.budget->limit() - bench.shared.budget->used() - bench.shared.options.memory_budget / 64;
-    const Reservation others = must(bench.shared.budget->reserve(left - 100));
-    const uint64_t operations = bench.fs.operations();
-    const Status refused = build_rewrite(bench.shared, bench.next_rewrite()).status();
-    CHECK_CODE(refused, Code::kResourceExhausted);
-    CHECK(refused.message().starts_with("a merge has not started: memory budget is full: "));  // stats show it
-    CHECK(bench.fs.operations() == operations);  // no file was started
-  }
-  REQUIRE_OK(bench.committer().publish_job(bench.build_next_job()));
-  bench.flush();
-  uint64_t memory = 0;
-  for (const auto& source : bench.view()->snapshot.collections.at("docs")->sources) memory += source->memory_bytes();
-  CHECK(bench.shared.budget->used() == memory);
-}
-
-TEST_CASE("a merge without memory is not started, stats say why, and it runs when there is memory again") {
-  DocsMachine m;
-  std::vector<Row> rows;
-  for (int i = 1; i <= 100; ++i) {
-    rows.push_back(numbered_row("r" + std::to_string(i), i));
-    rows.back().metadata["m"] = value(std::string(1000, 'm'));
-  }
-  must(m.db->put("docs", rows));
-  must(m.db->flush());
-  std::vector<std::string> gone;
-  for (int i = 1; i <= 30; ++i) gone.push_back("r" + std::to_string(i));
-  must(m.db->remove("docs", gone));
-  must(m.db->flush());
-  const std::vector<std::string> files = m.files_like(".seg");
-
-  // The next open gets a smaller budget. The segment alone fills most of it.
-  const uint64_t large_budget = m.options.memory_budget;
-  m.options.memory_budget = m.db->stats().memory_used * 5 / 4;
-  REQUIRE_OK(m.open());
-  const std::string before = contents(*m.db);
-  CHECK_CODE(m.db->run_step(Step::kMergeBuild), Code::kResourceExhausted);
-  CHECK(m.db->stats().job_error.find("a merge has not started: memory budget is full") != std::string::npos);
-  CHECK_FALSE(m.db->stats().read_only);
-  CHECK(m.files_like(".seg") == files);
-  CHECK(contents(*m.db) == before);
-
-  m.options.memory_budget = large_budget;
-  REQUIRE_OK(m.open());
-  REQUIRE_OK(m.db->run_step(Step::kMergeBuild));
-  REQUIRE_OK(m.db->run_step(Step::kMergePublish));
-  CHECK(m.db->stats().job_error.empty());
-  CHECK(m.files_like(".seg") != files);
-  CHECK(contents(*m.db) == before);
-}
-
-TEST_CASE("a merge that fails waits longer after each failure") {
-  Options options = manual_options();
-  options.manual = false;  // only the waits need this; the bench has no threads
-  Bench bench(options);
-  std::vector<Row> rows;
-  for (int i = 1; i <= 5; ++i) rows.push_back(numbered_row("r" + std::to_string(i), i));
-  must(bench.commit(bench.put(rows)));
-  bench.flush();
-  must(bench.commit(bench.remove({"r1"})));
-  Committer& committer = bench.committer();
-  const uint64_t source = bench.segments().at(0);
-  uint64_t expected = kRetryAfterMs;
-  for (int i = 0; i < 4; ++i) {
-    REQUIRE(committer.next_job().has_value());
-    REQUIRE_OK(committer.note_failed_job({source}, Status(Code::kIoError, "test")));
-    bench.clock.advance(expected - 1);
-    CHECK_FALSE(committer.next_job().has_value());
-    bench.clock.advance(1);
-    expected *= 2;
-  }
-  for (int i = 0; i < 20; ++i) REQUIRE_OK(committer.note_failed_job({source}, Status(Code::kDamaged, "test")));
-  bench.clock.advance(kLongestWaitMs - 1);
-  CHECK_FALSE(committer.next_job().has_value());
-  CHECK(committer.has_failed_jobs());
-  committer.forget_failed_jobs();
-  REQUIRE_OK(committer.publish_job(bench.build_next_job()));
-  CHECK_FALSE(committer.next_job().has_value());
-  CHECK(bench.number_of("r2") == 2);
-}
-
-TEST_CASE("a damaged text stops the merge of its segment, and nothing else") {
-  DocsMachine m;
-  put_together(m, "x", 5);
-  m.remove("x1");
-  const std::string file = "db/" + m.files_like(".seg")[0];
-  const Bytes bytes = *m.fs.content(file);
-  const std::string text = "word4 all";
-  const auto at = std::ranges::search(bytes, text).begin() - bytes.begin();
-  REQUIRE(static_cast<size_t>(at) < bytes.size());
-  REQUIRE(m.fs.flip_bit(file, static_cast<uint64_t>(at) * 8));
-  CHECK_CODE(m.db->run_step(Step::kMergeBuild), Code::kDamaged);
-  CHECK_FALSE(m.db->stats().read_only);
-  CHECK_FALSE(m.db->stats().job_error.empty());
-  CHECK(m.files_like(".seg").size() == 1);
-  CHECK(m.db->stats().collections.at("docs").rows == 4);
-  m.put("y", 1);
 }

@@ -171,8 +171,7 @@ TEST_CASE("real disk: a restored copy in the place of an open database stays who
         CHECK_MESSAGE(says_why(text), text.message());
       }
       const Status closed = db->close();
-      if (!only_close) CHECK_CODE(closed, Code::kReadOnly);
-      if (only_close && manual) REQUIRE_OK(closed);  // with threads, a graph build can have asked before
+      CHECK_CODE(closed, Code::kReadOnly);  // it cannot write the last manifest, but every write is safe
       db.reset();
       CHECK(files_in(here) == files);
       CHECK(contents_of(here, options) == restored);

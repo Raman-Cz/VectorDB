@@ -14,7 +14,7 @@ constexpr uint32_t kMaxK = 1000;
 constexpr uint32_t kMinEffort = 10;
 constexpr uint32_t kMaxEffort = 4096;
 constexpr uint32_t kMinSide = 100;  // rows that each side of a hybrid search gives, at least
-constexpr double kRankOffset = 60;
+constexpr double kRankOffset = 10;
 
 Status plan_vector(const store::Schema& schema, const SearchRequest& request, SearchPlan& plan) {
   const store::VectorField* field = nullptr;
@@ -78,7 +78,7 @@ struct Found {
   std::optional<float> text_score;
 };
 
-// Gives each row 1 / (60 + rank) for each side that has it. Ranks start at 1.
+// Gives each row 1 / (10 + rank) for each side that has it. Ranks start at 1.
 std::vector<Found> fuse(const std::vector<RankedRow>& by_vector, const std::vector<RankedRow>& by_text) {
   struct Part {
     Found row;

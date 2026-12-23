@@ -271,7 +271,7 @@ POST /v1/collections/docs/search
  "include": ["metadata"]}
 
 HTTP 200
-{"results": [{"id": "b", "metadata": {"tenant": "t1", "lang": "de"}, "score": 0.0327869, "vector_score": 0.8, "text_score": 1.3862944}],
+{"results": [{"id": "b", "metadata": {"tenant": "t1", "lang": "de"}, "score": 0.1818182, "vector_score": 0.8, "text_score": 1.3862944}],
  "returned": 1, "expected": 1,
  "exact": true, "method": "scan", "stopped_early": false,
  "rows_without_vector": 0, "unknown_fields": [],
@@ -298,7 +298,7 @@ HTTP 200
 - A query text without any word is an error.
 - A word is a run of letters and digits. Only whole words match: `hell` does not find `hello`. Upper and lower case are the same. In Chinese, Japanese and Korean text, each pair of characters is a word.
 - **Several text fields:** each field gets its own BM25 score, from the rows that have a text in this field. The scores are added.
-- **Hybrid:** each list gives its best `max(100, 4 × k)` rows. A row scores `1 / (60 + rank)` in each list, and the two are added.
+- **Hybrid:** each list gives its best `max(100, 4 × k)` rows. A row scores `1 / (10 + rank)` in each list, and the two are added.
 - `vector_score` and `text_score` are there if the row is in the best list of that side.
 - A field that the collection does not have gives `not_found`.
 - **A filter is not access control.** For strict separation, use one collection or one folder for each tenant.
@@ -390,7 +390,7 @@ GET /v1/stats
 HTTP 200
 {"state": "ready",
  "seq": 11, "durable_seq": 11, "flushed_seq": 11, "purged_seq": 11, "epoch": 3,
- "recovery": {"replayed_requests": 0, "dropped_bytes": 0, "removed_orphans": 0, "damaged_graphs": 0},
+ "recovery": {"clean_end": true, "replayed_requests": 0, "dropped_bytes": 0, "removed_orphans": 0, "damaged_graphs": 0},
  "memory": {"used": 4096, "budget": 4294967296, "waiting_memtables": 0},
  "job_error": null, "old_files": 0,
  "purge": {"target_seq": 11, "done": true, "error": null, "tries_again": false},
@@ -398,10 +398,12 @@ HTTP 200
                           "rows_with_vector": {"v1": 2}}}}
 ```
 - If `state` is not `ready`, the key `reason` says why.
+- `clean_end` is `false` if the last run did not end with a normal stop. After a crash of the program this is expected, and no confirmed request is lost. But if the folder was copied or restored, its last log can also be cut, and nothing can show that.
 - `folder_gone` means that somebody deleted, moved or replaced the folder of the running database. New writes are refused. Reads still answer, but a text that is only in a file gives `io_error`. Stop the program, put the folder back, and start it again.
 - If `dropped_bytes` is not 0, `recovery` also names the place, for example `"dropped_file": "00000007.wal", "dropped_at": 8192`.
 - `job_error` says why the last merge, graph build or step of a purge failed. It is null if it worked. The database tries again by itself.
 - `purge` is the newest purge. It is null if nobody has asked for one since the open.
+  - The target is not kept: if the database closes before the purge has begun to delete files, ask again after the open. `purge` is null then.
   - `done` is true when `purged_seq` has reached `target_seq`.
   - `error` says what holds the purge up. It stays until that step works, also if other work succeeds.
   - `tries_again` is true if there is an error and the database tries the step again by itself. The first wait is 1 s, and each next one is longer, up to 1 hour. A new purge call tries at once, and `error` is null again until this try fails. In a `read_only` database `tries_again` is false.

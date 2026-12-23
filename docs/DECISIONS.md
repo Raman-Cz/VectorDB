@@ -82,7 +82,7 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 - **Why:** SQLite, RocksDB and PostgreSQL stop at the damage and open with writes missing.
 - **Rejected: open with what is readable.** It is friendlier, but the loss is silent.
 - **Cost:** a refusal feels like total loss, so a `salvage` command ships in the same version.
-- **Limit:** damage in the last group of a busy log cannot be told from a torn write. If the end of the newest log is missing, for example in an incomplete copy, every request in that end vanishes without an error, also a confirmed one. Each published manifest stores the highest synced group, so both cases cover only what came after it. A closed database ends with a seal, so `check_folder()` gives a note if the seal is missing.
+- **Limit:** damage in the last group of a busy log cannot be told from a torn write. If the end of the newest log is missing, for example in an incomplete copy, every request in that end vanishes without an error, also a confirmed one. Each published manifest stores the highest synced group, so both cases cover only what came after it. A close publishes the manifest once more, so nothing can vanish from a closed database without an error. After a crash, `clean_end` in the stats is false, and `check_folder()` gives a note.
 
 ### D13. No `mmap`
 - **Why:** the OS can write or fail at any time, errors arrive as signals, and a simulated disk cannot replace it.
@@ -214,6 +214,13 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 - **Cost:** in the case above, the real heap grew from 53 to 106 MiB for 0.1 seconds. A search with an old snapshot keeps the old segments in memory, so beside it a purge can hold two copies of all rows until the search ends.
 - **Rejected: refuse puts earlier, so that a rewrite of the largest segment always has space.** A new segment can be almost as large as the budget, so half of the budget would stay empty all the time.
 - **Rejected: write the segment in small parts.** This is possible later, but then one segment becomes several, and each purge would make the folder worse.
+
+### D35. The constant of the rank fusion is 10
+- **Choice:** in a hybrid search, a row gets `1 / (10 + rank)` from each list. Until 23 December 2026, the constant was 60, the usual value from the first paper about this method.
+- **Why:** we measured 4,022 questions of two public sets (SciFact and NFCorpus). With 10, nDCG@10 changed by +0.019, +0.014, +0.002 and +0.006 in the four groups of questions. Three of these changes are probably not chance (95% interval). The third one can be chance. All numbers: `bench/results/2026-12-23/ranks.md`.
+- **Rejected: 2.** It is better on SciFact (+0.026 and +0.016), but not on the test questions of NFCorpus (-0.002). Qdrant uses 1 in the same formula.
+- **Not decided: stems.** To count "run" and "running" as one word gives the larger gain (+0.009 to +0.031). It needs a language for each text field, so it is not in v0.1.
+- **Limit:** both sets are English and scientific, with one small vector model. We saw all four groups before the choice, so 10 is not proven to be the best number.
 
 ## Process
 

@@ -130,8 +130,8 @@ void Runner::count_live_marks() {
   }
 }
 
-void Runner::backup(const Op& op) {
-  const std::string target = "backup-" + std::to_string(op.salt % 1'000'000);
+void Runner::backup() {
+  const std::string target = "backup-" + std::to_string(backups_++);
   const Model at_start = now();
   const Status made = db_->backup(target);
   note("backup: " + made.to_string());
