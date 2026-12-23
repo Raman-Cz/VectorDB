@@ -11,7 +11,8 @@ The main danger for a local server is the browser. A web page that you visit can
 
 | Attack | Protection |
 |---|---|
-| Another machine connects | The server listens on `127.0.0.1` only. No option changes this |
+| Another machine connects | The server listens on `127.0.0.1` and `[::1]` only, the two addresses of the own machine. No option changes this |
+| Another program takes the port on one of the two addresses, to get your requests and your key | The server does not start |
 | A web page sends a request | The browser names the page in the headers `Origin` or `Sec-Fetch-Site`, and the server refuses such requests. With `--dashboard`, only the server's own page may ask. The server never sends a CORS header, so no other page can read an answer |
 | A web page uses a plain form | A `POST` must have the content type `application/json`. A form cannot send that |
 | A web page points its own name to `127.0.0.1` ("DNS rebinding") | The `Host` header must be `127.0.0.1`, `localhost` or `[::1]`, with our port |
@@ -25,7 +26,7 @@ The main danger for a local server is the browser. A web page that you visit can
 - With a key, the traffic is still plain HTTP. Never put the server behind a tunnel or a proxy that others can reach.
 - There is one key, and it opens everything. There are no accounts and no read-only access.
 - **A filter is not access control.** For customers who must not see each other's rows, use one folder for each.
-- 136 clients that send requests slowly can delay everybody for up to 5 s, also `health`.
+- 200 clients that send requests slowly can delay everybody for up to 5 s, also `health`.
 
 ## The files
 

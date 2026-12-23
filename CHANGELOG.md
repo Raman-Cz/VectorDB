@@ -11,5 +11,5 @@ The first version. The formats of the files and of the interfaces can change in 
 - **Changes while the database runs:** add and drop vector fields, add text and metadata fields, change the default vector field.
 - **Deletes:** `purge` rewrites the files that hold deleted rows. It also runs by itself after 7 days.
 - **Care:** `check`, `backup`, `salvage`, `export`, `import`, and a quality report that compares the graph with a full scan.
-- **Interfaces:** an HTTP server for the local machine, a C library, a Python package and a command line.
+- **Interfaces:** an HTTP server for the local machine, a C library, a Python package and a command line. With `--dashboard`, the server shows a page about the database.
 - **Systems:** macOS on ARM64. The build files for Linux were never run.
