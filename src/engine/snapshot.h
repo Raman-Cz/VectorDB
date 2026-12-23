@@ -38,13 +38,27 @@ std::optional<RowPlace> find_row(const CollectionView& view, std::string_view id
 // cannot be read. set() also uses it.
 Result<Row> read_row(const CollectionView& view, RowPlace place, Include include);
 
+// An answer that collects its rows ends when they take more memory than this. One row always fits.
+// Whoever needs more uses the form with `take`.
+inline constexpr uint64_t kMaxAnswerBytes = uint64_t{64} << 20;
+class AnswerSize {
+ public:
+  // False: with this row, the answer is too large.
+  bool add(const Row& row);
+
+ private:
+  uint64_t bytes_ = 0;
+};
+
 // The three calls below put their rows into the result, or give them to `take` if there is one.
+// Without `take`, kTooLarge: the rows pass kMaxAnswerBytes. A list ends its page instead.
 //
 // One answer for each id, also if an id is repeated. An id that no row can have is just missing.
 // At most 10,000 ids (else kTooLarge).
 Result<GetResult> get_rows(const Snapshot& snapshot, const std::string& collection,
                            const std::vector<std::string>& ids, Include include, const TakeRow& take = {});
-// `limit` is 1 to 10,000. It has no time limit. If `take` ends the page early, `next` still is right.
+// `limit` is 1 to 10,000. It has no time limit. A page that ends early has at least one row, and
+// `next` still is right.
 Result<ListResult> list_rows(const Snapshot& snapshot, const std::string& collection, const ListRequest& request,
                              const TakeRow& take = {});
 // The clock is asked only if the request has a time limit.

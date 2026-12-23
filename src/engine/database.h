@@ -47,6 +47,9 @@ class Database {
   Result<GetResult> get(const std::string& collection, const std::vector<std::string>& ids, Include include) const;
   Result<ListResult> list(const std::string& collection, const ListRequest& request) const;
   Result<SearchResponse> search(const std::string& collection, const SearchRequest& request) const;
+  // The rows of one answer take at most 64 MiB of memory. Above that, get and search give kTooLarge.
+  // A list ends its page, with at least one row, and `next` says where to go on.
+  //
   // The same three calls, but the rows go to `take` and not into the result. 10,000 rows can need
   // 50 GB, so whoever sends them on takes them one by one and stops at its limit.
   Result<GetResult> get(const std::string& collection, const std::vector<std::string>& ids, Include include,

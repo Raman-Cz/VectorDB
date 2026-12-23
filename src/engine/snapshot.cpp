@@ -44,14 +44,53 @@ Result<Row> read_row(const CollectionView& view, RowPlace place, Include include
 
 namespace {
 
-// False means that the caller wants no further row.
-bool hand_over(Row row, const TakeRow& take, std::vector<Row>& rows) {
-  if (take) return take(std::move(row));
-  rows.push_back(std::move(row));
-  return true;
+// A value in memory is much larger than in a file: a list of 1,000 nulls has 1 KB there.
+uint64_t memory_of(const filter::Value& value) {
+  uint64_t bytes = sizeof(value);
+  if (const auto* text = std::get_if<std::string>(&value.data)) bytes += text->size();
+  if (const auto* list = std::get_if<filter::List>(&value.data)) {
+    for (const filter::Value& item : *list) bytes += memory_of(item);
+  }
+  if (const auto* object = std::get_if<filter::Object>(&value.data)) {
+    for (const auto& [name, item] : *object) bytes += sizeof(name) + name.size() + memory_of(item);
+  }
+  return bytes;
 }
 
+uint64_t memory_of(const Row& row) {
+  uint64_t bytes = sizeof(row) + row.id.size();
+  for (const auto& [name, values] : row.vectors) bytes += values.size() * sizeof(float);
+  for (const auto& [name, text] : row.texts) bytes += text.size();
+  for (const auto& [name, value] : row.metadata) bytes += sizeof(name) + name.size() + memory_of(value);
+  return bytes;
+}
+
+// Gives the rows of an answer to `take`, or collects them.
+class RowsOut {
+ public:
+  RowsOut(const TakeRow& take, std::vector<Row>& rows) : take_(take), rows_(rows) {}
+  // False: the answer ends with this row.
+  bool add(Row row) {
+    if (take_) return take_(std::move(row));
+    full_ = !size_.add(row);
+    rows_.push_back(std::move(row));
+    return !full_;
+  }
+  bool is_full() const { return full_; }  // of the memory limit, not because `take` has enough
+
+ private:
+  const TakeRow& take_;
+  std::vector<Row>& rows_;
+  AnswerSize size_;
+  bool full_ = false;
+};
+
 }  // namespace
+
+bool AnswerSize::add(const Row& row) {
+  bytes_ += memory_of(row);
+  return bytes_ <= kMaxAnswerBytes || VW_PLANT("engine.answer_without_limit");
+}
 
 Result<GetResult> get_rows(const Snapshot& snapshot, const std::string& collection,
                            const std::vector<std::string>& ids, Include include, const TakeRow& take) {
@@ -60,6 +99,7 @@ Result<GetResult> get_rows(const Snapshot& snapshot, const std::string& collecti
   for (const std::string& id : ids) VW_TRY(check_id(id));
   GetResult result;
   result.seq = snapshot.seq;
+  RowsOut out(take, result.rows);
   for (const std::string& id : ids) {
     const std::optional<RowPlace> place = find_row(*view, id, snapshot.seq);
     if (!place) {
@@ -67,7 +107,9 @@ Result<GetResult> get_rows(const Snapshot& snapshot, const std::string& collecti
       continue;
     }
     VW_ASSIGN(Row row, read_row(*view, *place, include));
-    if (!hand_over(std::move(row), take, result.rows)) break;
+    if (out.add(std::move(row))) continue;
+    if (out.is_full()) return Status(Code::kTooLarge, "the rows take more than 64 MiB. Ask for fewer ids, or for fewer parts of each row");
+    break;
   }
   return result;
 }
@@ -114,12 +156,13 @@ Result<ListResult> list_rows(const Snapshot& snapshot, const std::string& collec
     });
   }
   std::sort_heap(page.begin(), page.end(), by_id);
+  RowsOut out(take, result.rows);
   bool has_next = page.size() > request.limit;
   if (has_next) page.pop_back();
   for (size_t i = 0; i < page.size(); ++i) {
     const auto& [id, place] = page[i];
     VW_ASSIGN(Row row, read_row(*view, place, request.include));
-    const bool more = hand_over(std::move(row), take, result.rows);
+    const bool more = out.add(std::move(row));
     const bool is_last = i + 1 == page.size();
     if (!more && !is_last && !VW_PLANT("engine.short_page_is_the_last")) has_next = true;
     if ((!more || is_last) && has_next) result.next = std::string(id);

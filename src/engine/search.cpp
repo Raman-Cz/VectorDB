@@ -174,14 +174,16 @@ Result<SearchResponse> search_rows(const Snapshot& snapshot, const std::string& 
   }
   auto best = best_rows<Found>(request.k, [&](const Found& f) { return view.sources[f.place.source]->id(f.place.row); });
   for (const Found& row : found) best.add(row);
+  AnswerSize size;
   for (const Found& row : best.take()) {
     VW_ASSIGN(Row content, read_row(view, row.place, request.include));
     SearchHit hit{std::move(content), row.score, row.vector_score, row.text_score};
-    if (!take) {
-      response.hits.push_back(std::move(hit));
-    } else if (!take(std::move(hit))) {
-      break;
+    if (take) {
+      if (!take(std::move(hit))) break;
+      continue;
     }
+    if (!size.add(hit.row)) return Status(Code::kTooLarge, "the hits take more than 64 MiB. Ask for fewer hits, or for fewer parts of each row");
+    response.hits.push_back(std::move(hit));
   }
   return response;
 }
