@@ -315,10 +315,13 @@ Result<SearchResponse> Database::search(const std::string& collection, const Sea
   });
 }
 
+const std::string& Database::folder() const { return impl_->shared.folder; }
+
 Stats Database::stats() const {
   Stats out;
   const Status told = no_throw([&]() -> Status {
     if (const Status usable = impl_->usable(); !usable.ok()) {
+      out.error = usable;
       out.read_only = true;
       out.read_only_reason = usable.message();
     } else {
@@ -328,7 +331,7 @@ Stats Database::stats() const {
   });
   if (told.ok()) return out;
   Stats empty;
-  empty.job_error = told.message();
+  empty.error = told;
   return empty;
 }
 

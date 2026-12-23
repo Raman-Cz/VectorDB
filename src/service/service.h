@@ -6,6 +6,7 @@
 // Every function may come from many threads at once.
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -41,7 +42,37 @@ struct RawVectors {
   size_t dim = 0;
 };
 
-// Lets a long call end early when the program wants to stop.
+// How many calls of one kind may run at once. Each of them keeps a thread of the server or the
+// processors busy for long.
+class Places {
+ public:
+  explicit Places(int count) : count_(count), free_(count) {}
+  int count() const { return count_; }
+  // False means that all places are taken. After true, the caller gives the place back.
+  bool take();
+  void give_back() { ++free_; }
+
+ private:
+  const int count_;
+  std::atomic<int> free_;
+};
+
+// A place until the end of the scope.
+class Place {
+ public:
+  explicit Place(Places& places) : places_(places.take() ? &places : nullptr) {}
+  ~Place() {
+    if (places_ != nullptr) places_->give_back();
+  }
+  Place(const Place&) = delete;
+  Place& operator=(const Place&) = delete;
+  bool taken() const { return places_ != nullptr; }
+
+ private:
+  Places* const places_;
+};
+
+// Lets a long call end early when the program wants to stop, and limits how many run at once.
 class Stopper {
  public:
   void stop();
@@ -49,17 +80,13 @@ class Stopper {
   // Waits, and returns true at once when somebody calls stop().
   bool wait_ms(uint32_t ms);
 
-  // Each call that waits for long keeps a thread of the server busy, so only a few may. False means
-  // that all places are taken. After true, the caller gives the place back.
-  static constexpr int kPlaces = 4;
-  bool take_place();
-  void give_place_back();
+  Places waiting_purges{4};
+  Places quality_reports{2};  // each one can use all processors
 
  private:
-  mutable std::mutex mutex_;  // protects the two below
+  mutable std::mutex mutex_;  // protects stopped_
   std::condition_variable changed_;
   bool stopped_ = false;
-  int free_places_ = kPlaces;
 };
 
 // All answers with rows or collections that exist at the same time use at most this much memory.
@@ -68,8 +95,8 @@ inline constexpr uint64_t kAllAnswers = uint64_t{512} << 20;
 class Service {
  public:
   // Backups go into new folders below `backup_folder`. If it is empty, backups are refused.
-  explicit Service(std::shared_ptr<Database> database, std::string backup_folder = {}, uint64_t all_answers = kAllAnswers)
-      : database_(std::move(database)), backup_folder_(std::move(backup_folder)), answers_(std::make_shared<MemoryLimit>(all_answers)) {}
+  Service(Env& env, std::shared_ptr<Database> database, std::string backup_folder = {}, uint64_t all_answers = kAllAnswers)
+      : env_(env), database_(std::move(database)), backup_folder_(std::move(backup_folder)), answers_(std::make_shared<MemoryLimit>(all_answers)) {}
 
   // `name` is the path of docs/API.md without the collection, for example "rows/put". An empty
   // text means {}. The collection is in the text ("collection": "docs"), or in `collection` if
@@ -102,6 +129,7 @@ class Service {
   Result<Page> list_lines(const std::string& collection, const std::string& after) const;
 
  private:
+  Env& env_;
   const std::shared_ptr<Database> database_;
   const std::string backup_folder_;
   const std::shared_ptr<MemoryLimit> answers_;

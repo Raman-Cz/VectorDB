@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <random>
 
 #include "base/check.h"
 #include "base/plant.h"
@@ -43,6 +44,7 @@ namespace {
 constexpr uint32_t kMaxSamples = 10'000;
 constexpr uint32_t kEnoughSamples = 100;
 constexpr uint32_t kPage = 10'000;
+constexpr uint32_t kDefaultTimeLimitMs = 30'000;
 
 struct Report {
   std::string field;  // the vector field
@@ -50,19 +52,32 @@ struct Report {
   bool from_rows = true;        // else the user gave the queries
   std::vector<double> recalls;  // one for each query
   uint64_t graph_searches = 0;  // the others compared every row, so they are right by definition
+  uint64_t end_ms = 0;          // on the steady clock
+  bool stopped_early = false;   // the time was over, so `recalls` has fewer queries than the user asked for
 };
+
+// The rest of the time. 0 means that the report must end now.
+uint32_t time_left(const Call& call, Report& report) {
+  const uint64_t now = call.env.clock.steady_ms();
+  const uint64_t left = now < report.end_ms ? report.end_ms - now : 0;
+  if (left > 0) return static_cast<uint32_t>(std::min<uint64_t>(left, UINT32_MAX));
+  report.stopped_early = true;
+  return 0;
+}
 
 Status stopped() { return {Code::kResourceExhausted, "the program stops, so the report is not complete"}; }
 
 // About `wanted` ids, spread evenly over all ids in their order. It walks through all ids, because
-// the engine has no way to jump to row number n.
-Result<std::vector<std::string>> sample_ids(const Call& call, uint32_t wanted) {
+// the engine has no way to jump to row number n. If the time ends first, there is no sample: the first
+// rows alone could be of one kind.
+Result<std::vector<std::string>> sample_ids(const Call& call, uint32_t wanted, Report& report) {
   std::vector<std::string> ids;
   ListRequest request;
   request.limit = kPage;
   uint64_t passed = 0;  // rows of the pages before
   while (true) {
     if (call.stopper.stopped()) return stopped();
+    if (time_left(call, report) == 0) return std::vector<std::string>();
     VW_ASSIGN(ListResult page, call.database.list(call.collection, request));
     // Sample number i is row number i * total / wanted.
     const uint64_t total = page.total;
@@ -91,12 +106,19 @@ Result<std::optional<Floats>> stored_vector(const Call& call, const std::string&
 Status compare(const Call& call, Floats query, Report& report) {
   if (call.stopper.stopped()) return stopped();
   SearchRequest request;
+  request.time_limit_ms = time_left(call, report);
+  if (report.stopped_early) return {};
   request.vector = std::move(query);
   request.vector_field = report.field;
   request.k = report.k;
   VW_ASSIGN(const SearchResponse found, call.database.search(call.collection, request));
   request.exact = true;
+  request.time_limit_ms = time_left(call, report);
+  if (report.stopped_early) return {};
   VW_ASSIGN(const SearchResponse truth, call.database.search(call.collection, request));
+  // Without every row, nobody knows the true answer.
+  report.stopped_early = found.stopped_early || truth.stopped_early;
+  if (report.stopped_early) return {};
   if (truth.hits.empty()) return {};  // no row has this vector, so there is nothing to measure
   report.recalls.push_back(recall_of(found, truth));
   if (found.method != Method::kScan) ++report.graph_searches;
@@ -126,6 +148,7 @@ std::string to_json(const Report& report) {
   }
   out.member("sample_size", uint64_t{report.recalls.size()});
   out.member("enough_data", report.recalls.size() >= kEnoughSamples);
+  out.member("stopped_early", report.stopped_early);
   out.member("graph_searches", report.graph_searches);
   out.member("queries_from", report.from_rows ? "stored_rows" : "request");
   out.member("field", report.field);
@@ -135,7 +158,7 @@ std::string to_json(const Report& report) {
 }
 
 Status compare_queries(const Call& call, JsonList queries, Report& report) {
-  for (size_t i = 0; i < queries.size(); ++i) {
+  for (size_t i = 0; i < queries.size() && !report.stopped_early; ++i) {
     auto* query = std::get_if<Floats>(&queries[i].data);
     if (query == nullptr) return invalid("each query must be a list of numbers");
     VW_TRY(compare(call, std::move(*query), report).with_context("query " + std::to_string(i)));
@@ -144,8 +167,11 @@ Status compare_queries(const Call& call, JsonList queries, Report& report) {
 }
 
 Status compare_samples(const Call& call, uint32_t samples, Report& report) {
-  VW_ASSIGN(const std::vector<std::string> ids, sample_ids(call, samples));
+  VW_ASSIGN(std::vector<std::string> ids, sample_ids(call, samples, report));
+  // In a random order, so that a report which ends early has rows from everywhere.
+  std::ranges::shuffle(ids, std::mt19937_64(ids.size()));
   for (const std::string& id : ids) {
+    if (report.stopped_early) break;
     VW_ASSIGN(std::optional<Floats> query, stored_vector(call, id, report.field));
     if (query) VW_TRY(compare(call, std::move(*query), report));
   }
@@ -172,11 +198,18 @@ CallResult quality(Call& call) {
   VW_TRY(call.fields.read("queries", queries));
   VW_TRY(call.fields.read("field", field));
   VW_TRY(call.fields.read("k", report.k));
+  uint32_t limit_ms = kDefaultTimeLimitMs;
+  VW_TRY(read_time_limit(call.fields, limit_ms));
   VW_TRY(call.fields.finish());
   if (samples && queries) return invalid("a quality report needs either 'samples' or 'queries'");
   const size_t wanted = queries ? queries->size() : samples.value_or(kEnoughSamples);
   if (wanted == 0) return invalid("a quality report needs at least one sample");
   if (wanted > kMaxSamples) return Status(Code::kTooLarge, "a quality report has at most 10,000 samples");
+  const Place place(call.stopper.quality_reports);
+  if (!place.taken() && !VW_PLANT("service.every_report_may_run")) {
+    return Status(Code::kResourceExhausted, std::to_string(call.stopper.quality_reports.count()) + " quality reports run already. Send the request again later");
+  }
+  report.end_ms = VW_PLANT("service.quality_without_time_limit") ? UINT64_MAX : call.env.clock.steady_ms() + limit_ms;
   VW_ASSIGN(report.field, vector_field(call, field));
   report.from_rows = !queries;
   VW_TRY(report.from_rows ? compare_samples(call, static_cast<uint32_t>(wanted), report)

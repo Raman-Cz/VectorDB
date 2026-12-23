@@ -235,6 +235,7 @@ CallResult list_rows(Call& call) {
     out.null();
   }
   out.member("total", result.total);
+  out.member("unknown_fields", result.unknown_fields);
   out.member("seq", result.seq);
   out.end_object();
   return finish(out, "Use a smaller 'limit', or leave out vectors or text with 'include'");

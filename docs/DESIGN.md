@@ -349,9 +349,9 @@ A backup needs no flush. It costs up to 256 MiB of log for each live log.
 - If other programs fill the disk, an open can fail, because it must write the rows of the log. No data is lost. Free some space and open again.
 - A backup has the same database id and file numbers as the original. Do not copy single files from one folder to the other.
 - Do not place the folder in a synced or network folder.
-- The server reads the head of a request with a thread of its own. A client that sends half a head, or that sends many requests and reads no answer, holds this thread for up to 5 s. 136 such clients at once can delay everybody, also `health` and `stats`. The HTTP library has no way to limit this.
+- The server reads the head of a request with a thread of its own. A client that sends half a head, or that sends many requests and reads no answer, holds this thread for up to 5 s. 200 such clients at once can delay everybody, also `health` and `stats`. The HTTP library has no way to limit this.
 - Idle connections hold no thread, but each one needs an open file. Connections may use half of the files of the process. Above that, the server closes a new connection at once, and it does not close an idle one early, because the HTTP library cannot do this. Idle ones end after 5 s.
-- The answers have no common memory limit. 128 clients that all ask for 64 MiB at once need 8 GiB.
+- After a refusal, the server reads and drops the rest of the request for up to 2 s and 64 MiB, for at most 64 connections at once. Without this, a client that sends everything before it reads would lose the refusal. The HTTP library refuses a broken head by itself, and then this time is 0.1 s.
 
 ## 16. Tests
 

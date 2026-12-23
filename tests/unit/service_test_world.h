@@ -16,7 +16,7 @@ using nlohmann::json;
 struct World : Machine {
   explicit World(const Options& the_options = manual_options()) : Machine(1, the_options) {
     REQUIRE_OK(open());
-    service.emplace(db);
+    service.emplace(env, db);
   }
   ~World() { service.reset(); }
 
@@ -48,7 +48,7 @@ struct World : Machine {
     service.reset();  // it also owns the database
     process_kill();
     REQUIRE_OK(open());
-    service.emplace(db);
+    service.emplace(env, db);
   }
 
   // The collection of the examples in docs/API.md, with 2 numbers in a vector.

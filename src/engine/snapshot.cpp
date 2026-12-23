@@ -168,6 +168,7 @@ Result<ListResult> list_rows(const Snapshot& snapshot, const std::string& collec
 
   ListResult result;
   result.seq = snapshot.seq;
+  if (request.filter && !VW_PLANT("service.list_hides_a_typo")) result.unknown_fields = unknown_fields(*view, rows, *request.filter, {}).names;
   Page first_rows(request.after, size_t{request.limit} + 1);  // one more says if there is a next page
   for (uint32_t i = 0; i < view->sources.size(); ++i) {
     const RowSource& source = *view->sources[i];

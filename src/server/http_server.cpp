@@ -1,16 +1,14 @@
 #include "server/http_server.h"
 
-#include <sys/resource.h>
-
 #include <algorithm>
 #include <atomic>
-#include <thread>
+#include <vector>
 
 #include "base/plant.h"
-#include "httplib/httplib.h"
 #include "server/access.h"
 #include "server/body.h"
 #include "server/dashboard.h"
+#include "server/listener.h"
 #include "service/service.h"
 
 namespace vw::server {
@@ -20,15 +18,8 @@ constexpr const char* kJsonType = "application/json";
 constexpr const char* kHealthPath = "/v1/health";
 constexpr const char* kPagePath = "/";
 
-// A connection between two requests holds no thread: the library watches all of them with one
-// thread. At most ServerOptions::max_in_work requests are in work, from the end of the head until the
-// answer is sent. So kReservedThreads are always left for `health`, `stats` and refusals. Without
-// them, nobody could ask a busy server what it does.
-constexpr size_t kReservedThreads = 8;
-constexpr size_t kMaxWaiting = 64;
-constexpr size_t kRequestsPerConnection = 100'000;
-constexpr time_t kSilenceSeconds = 5;  // for the whole head, for each read or write, and between two requests
 constexpr uint32_t kAnswerLimitMs = 30'000;
+constexpr int kPortAttempts = 20;
 constexpr size_t kPiece = 16384;  // a new connection takes this much without waiting for the client
 
 struct Route {
@@ -115,14 +106,6 @@ class Place {
   std::atomic<size_t>& in_work_;
 };
 
-// Connections may use half of the files that this process may open. The database needs the others.
-// The system gives a new socket the lowest free number, so a high number means many open files.
-bool leaves_files_for_the_database(socket_t socket) {
-  rlimit limit{};
-  if (getrlimit(RLIMIT_NOFILE, &limit) != 0) return false;
-  return static_cast<rlim_t>(socket) < limit.rlim_cur / 2 || VW_PLANT("server.connections_take_all_files");
-}
-
 }  // namespace
 
 class HttpServer::Impl {
@@ -131,23 +114,15 @@ class HttpServer::Impl {
   ~Impl() { (void)stop(); }
 
   Status start(const std::string& folder) {
-    set_limits();
-    // The library also sets SO_REUSEPORT. With it, another program could take a part of our requests.
-    http_.set_socket_options([](socket_t socket) {
-      httplib::set_socket_opt(socket, SOL_SOCKET, VW_PLANT("server.port_is_shared") ? SO_REUSEPORT : SO_REUSEADDR, 1);
-    });
-    const bool any = options_.port == 0;
-    const int port = any ? http_.bind_to_any_port("127.0.0.1") : (http_.bind_to_port("127.0.0.1", options_.port) ? options_.port : -1);
-    if (port <= 0) return {Code::kIoError, "cannot listen on 127.0.0.1:" + std::to_string(options_.port) + ". Is the port in use?"};
-    address_ = "http://127.0.0.1:" + std::to_string(port);
-    access_.emplace(static_cast<uint16_t>(port), options_.api_key, options_.dashboard);
+    VW_TRY(take_ports());
+    address_ = "http://127.0.0.1:" + std::to_string(port_);
+    access_.emplace(port_, options_.api_key, options_.dashboard);
 
     options_.database.lock_note = address_;
     VW_ASSIGN(database_, Database::open(env_, folder, options_.database));
-    service_.emplace(database_, options_.backup_folder, options_.all_answers);
-    add_handlers();
-    thread_ = std::thread([this] { http_.listen_after_bind(); });
-    http_.wait_until_ready();
+    service_.emplace(env_, database_, options_.backup_folder, options_.all_answers);
+    for (const std::unique_ptr<Listener>& listener : listeners_) add_handlers(*listener);
+    for (const std::unique_ptr<Listener>& listener : listeners_) listener->start();
     return {};
   }
 
@@ -155,8 +130,7 @@ class HttpServer::Impl {
   Status stop() {
     stopping_ = true;
     if (service_) service_->stop();
-    http_.stop();
-    if (thread_.joinable()) thread_.join();  // it waits for the running requests
+    for (const std::unique_ptr<Listener>& listener : listeners_) listener->stop_and_wait();
     return database_ ? std::exchange(database_, nullptr)->close() : Status();
   }
 
@@ -164,25 +138,34 @@ class HttpServer::Impl {
   const Database& database() const { return *database_; }
 
  private:
-  void set_limits() {
-    http_.new_task_queue = [max_threads = options_.max_in_work + kReservedThreads] {
-      return std::make_unique<httplib::ThreadPool>(kReservedThreads, max_threads, kMaxWaiting).release();
-    };
-    http_.set_keep_alive_parking(!VW_PLANT("server.idle_connections_hold_threads"));
-    http_.set_accept_handler(leaves_files_for_the_database);
-    http_.set_keep_alive_max_count(kRequestsPerConnection);
-    http_.set_keep_alive_timeout(kSilenceSeconds);
-    http_.set_read_timeout(kSilenceSeconds);
-    http_.set_write_timeout(kSilenceSeconds);
-    http_.set_payload_max_length(kMaxBody);
-    http_.set_tcp_nodelay(true);
-    // No browser may guess another type for our answers, or keep them.
-    http_.set_default_headers({{"X-Content-Type-Options", "nosniff"}, {"Cache-Control", "no-store"}});
+  // A client that asks for "localhost" tries ::1 first. If another program had our port there, it
+  // would get the requests and the key. So we take the port on both addresses, or on none.
+  Status take_ports() {
+    const bool two_addresses = has_ipv6_loopback() && !VW_PLANT("server.only_ipv4");
+    for (int attempt = 1;; ++attempt) {
+      listeners_.clear();
+      const Result<uint16_t> port = add_listener("127.0.0.1", options_.port);
+      if (!port.ok()) return {Code::kIoError, "cannot listen on 127.0.0.1:" + std::to_string(options_.port) + ". Is the port in use?"};
+      port_ = port.value();
+      if (!two_addresses || add_listener("::1", port_).ok()) return {};
+      if (VW_PLANT("server.starts_beside_a_stranger")) return {};
+      // The system chose a port that is free on 127.0.0.1 only. It chooses another one next time.
+      if (options_.port == 0 && attempt < kPortAttempts) continue;
+      return {Code::kIoError, "cannot listen on [::1]:" + std::to_string(port_) + ". Another program uses this port there. It would get the requests to http://localhost:" +
+                                  std::to_string(port_) + " and the key in them. Take another port, or stop that program"};
+    }
+  }
+  Result<uint16_t> add_listener(const std::string& address, uint16_t port) {
+    listeners_.push_back(std::make_unique<Listener>(options_.max_in_work));
+    return listeners_.back()->take_port(address, port);
   }
 
-  void add_handlers() {
+  void add_handlers(httplib::Server& http) {
+    http.set_payload_max_length(kMaxBody);
+    // No browser may guess another type for our answers, or keep them.
+    http.set_default_headers({{"X-Content-Type-Options", "nosniff"}, {"Cache-Control", "no-store"}});
     // This handler sees every request before its body is read, also one without a route.
-    http_.set_pre_routing_handler([this](const httplib::Request& request, httplib::Response& response) {
+    http.set_pre_routing_handler([this](const httplib::Request& request, httplib::Response& response) {
       const bool only_reads = request.method == "GET" || request.method == "HEAD";
       const bool is_page = options_.dashboard && only_reads && request.path == kPagePath;
       std::optional<Refusal> refusal = access_->check(
@@ -193,25 +176,26 @@ class HttpServer::Impl {
       refuse(response, *refusal);
       return httplib::Server::HandlerResponse::Handled;
     });
-    http_.set_error_handler([](const httplib::Request& request, httplib::Response& response) {
+    http.set_error_handler([](const httplib::Request& request, httplib::Response& response) {
       if (response.body.empty()) refuse(response, refusal_of_library(request, response.status));
     });
-    http_.set_exception_handler([](const httplib::Request&, httplib::Response& response, const std::exception_ptr&) {
-      response.status = 500;  // the error handler adds the text
+    http.set_exception_handler([](const httplib::Request&, httplib::Response& response, const std::exception_ptr&) {
+      response.status = 500;
+      if (!VW_PLANT("server.answer_after_exception")) response.body.clear();  // the error handler adds the text
     });
     if (options_.dashboard) {
-      http_.Get(kPagePath, [this](const httplib::Request&, httplib::Response& response) { show_page(response); });
+      http.Get(kPagePath, [this](const httplib::Request&, httplib::Response& response) { show_page(response); });
     }
     for (const Route& route : kRoutes) {
       const auto with_body = [this, &route](const httplib::Request& request, httplib::Response& response, const httplib::ContentReader& reader) {
         answer(route, request, response, &reader);
       };
       if (route.method == std::string_view("POST")) {
-        http_.Post(route.path, with_body);
+        http.Post(route.path, with_body);
       } else if (route.method == std::string_view("DELETE")) {
-        http_.Delete(route.path, with_body);
+        http.Delete(route.path, with_body);
       } else {
-        http_.Get(route.path, [this, &route](const httplib::Request& request, httplib::Response& response) { answer(route, request, response, nullptr); });
+        http.Get(route.path, [this, &route](const httplib::Request& request, httplib::Response& response) { answer(route, request, response, nullptr); });
       }
     }
   }
@@ -316,8 +300,8 @@ class HttpServer::Impl {
   std::atomic<size_t> in_work_ = 0;  // only a Place changes it
   std::shared_ptr<Database> database_;
   std::optional<service::Service> service_;
-  httplib::Server http_;
-  std::thread thread_;  // runs the loop that accepts connections
+  uint16_t port_ = 0;
+  std::vector<std::unique_ptr<Listener>> listeners_;  // for 127.0.0.1, and for ::1 if there is one
 };
 
 HttpServer::HttpServer(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
