@@ -4,6 +4,7 @@
 
 #include "base/plant.h"
 #include "build_kind.h"
+#include "store/segment_format.h"
 #include "store/segment_remains.h"
 #include "store_test_segments.h"
 
@@ -101,6 +102,33 @@ TEST_CASE("a good segment gives everything back, and no fault") {
     CHECK(remains->find_bad_parts().empty());
     CHECK(compare(*remains, content).all() == 0);
     CHECK(must(remains->extra("codes.1")) == content.extra.at("codes.1"));
+  }
+}
+
+TEST_CASE("a wrong length in the footer never makes rows disappear without a word") {
+  const SegmentContent content = sample_content(500);
+  OneFile disk(segment_bytes(content));
+  const Bytes bytes = *disk.fs().content(disk.path());
+  for (const std::string& section : {format::kIdStarts, format::kMetadataStarts}) {
+    // The list in the footer holds the name, then 8 bytes for the place and 8 bytes for the length.
+    const auto entry = std::find_end(bytes.begin(), bytes.end(), section.begin(), section.end());
+    REQUIRE(entry != bytes.end());
+    const uint64_t length_at = static_cast<uint64_t>(entry - bytes.begin()) + section.size() + 8;
+    REQUIRE(number_at<uint64_t>(bytes, length_at) == 501 * 8);
+    uint64_t usable = 0;
+    for (uint64_t bit = 3; bit < 8; ++bit) {  // 1, 2, 4, 8 and 16 rows more or less
+      CAPTURE(section);
+      CAPTURE(bit);
+      const OneFlip flip(disk, 8 * length_at + bit);
+      const auto remains = open_remains(disk);
+      if (!remains.ok()) continue;  // the next section does not fit to this length
+      ++usable;
+      CHECK(remains.value()->row_count() == 500);
+      const auto& faults = remains.value()->faults();
+      CHECK(std::ranges::any_of(faults, [](const std::string& fault) { return fault.find("do not agree on the number of rows") != std::string::npos; }));
+      static_cast<void>(compare(*remains.value(), content));
+    }
+    CHECK(usable > 0);
   }
 }
 
