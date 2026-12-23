@@ -15,7 +15,7 @@
 // | 8     | file number     |                                                                    |
 // | 8     | collection      | the number of a stored schema                                      |
 // | 4     | rows            | R                                                                  |
-// | 8     | file size       | for the statistics only                                            |
+// | 8     | file size       | must be the size of the file at an open                            |
 // | 8     | graph count     |                                                                    |
 // | 12    | each graph      | 4 bytes field number, 8 bytes file number. Field numbers rise      |
 // | 8     | oldest mark     | wall clock in ms, 0 without marks                                  |

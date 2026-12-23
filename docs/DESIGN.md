@@ -345,9 +345,9 @@ Both checks also look for an id that is visible in two places of one collection.
 ## 14. Quality report
 
 - **On request:** compare graph and scan on stored rows, or better on queries that the user gives. In the review, stored rows gave recall 0.96 and queries of another kind gave 0.58 on the same graph.
-- **Live:** copy graph searches with their snapshot until there are 100 in 24 hours, then about 1%. Exact searches are counted, not sampled. The copy never blocks a search.
+- **Live samples do not exist in v0.1.** The plan was: copy graph searches with their snapshot until there are 100 in 24 hours, then about 1%, and never block a search for it. We left them out because of time. The report on request answers the same question at the moment of the request.
 - A returned row is correct if its score reaches the k-th true score. The report gives the mean, a Wilson 95% range, the value that 5% of the queries are at or below, and the sample size, for filtered and unfiltered searches apart. Below 100 samples it says "not enough data".
-- A flush, merge or purge drops waiting samples and counts them. Queries are never written to disk.
+- Queries are never written to disk.
 
 ## 15. Limits of v0.1
 
