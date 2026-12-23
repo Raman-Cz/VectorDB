@@ -1,0 +1,177 @@
+"""Runs the whole comparison: every product, both settings, several rounds, in a random order.
+
+  python -m bench.compare.run --data <folder with glove and scifact> --work <empty folder> --out bench/results/<date>
+  python -m bench.compare.run --trial ...      small and quick, on a busy machine. The numbers mean nothing
+
+Every measurement is a new process and a new line in <out>/raw.jsonl. After a stop, the same command
+goes on where it ended, and repeats what failed. The report still lists each failure. A result file is only written on a quiet machine: before each measurement
+this waits until other programs use less than 15% of the processor, and it stops if they do not.
+"""
+import argparse
+import json
+import os
+import pathlib
+import random
+import shutil
+import subprocess
+import sys
+
+from bench.common import machine
+from bench.common.dataset import DataSet
+from bench.common.scores import rate_at_recall
+from bench.common.servers import REPOSITORY
+from bench.compare.products import PRODUCTS
+
+HNSWLIB_EFFORTS = (10, 20, 40, 80, 160, 320, 640)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--data", type=pathlib.Path, required=True)
+    parser.add_argument("--work", type=pathlib.Path, required=True, help="databases and logs. Deleted after each product")
+    parser.add_argument("--out", type=pathlib.Path, required=True)
+    parser.add_argument("--glove", default="glove")
+    parser.add_argument("--scifact", default="scifact")
+    parser.add_argument("--hnswlib", type=pathlib.Path, help="the program built from hnswlib_search.cpp")
+    parser.add_argument("--probe", type=pathlib.Path, help="the library built from sync_probe.c")
+    parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--seconds", type=float, default=3.0)
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--only", nargs="*", help="products to run, for example: qdrant vecwell-server")
+    parser.add_argument("--trial", action="store_true")
+    options = parser.parse_args()
+    if options.trial and (REPOSITORY / "bench/results").resolve() in options.out.resolve().parents:
+        sys.exit("a trial must not write into bench/results")
+    options.out.mkdir(parents=True, exist_ok=True)
+    options.work.mkdir(parents=True, exist_ok=True)
+    runner = Runner(options)
+    glove = DataSet(options.data / options.glove)
+    for limit in glove.filters().values():
+        glove.worst_right_scores(limit)  # needs much memory and time, so it must not happen inside of a measurement
+    for job in plan(options):
+        runner.run(job)
+    print(f"done. Next: python -m bench.compare.report {options.out}")
+
+
+def plan(options) -> list[dict]:
+    """All measurements in their order. The seed gives the order, so it can be repeated."""
+    order = random.Random(options.seed)
+    subjects = [(name, variant) for name in PRODUCTS for variant in ("default", "tuned") if not options.only or name in options.only]
+    jobs = []
+    for round_ in range(options.rounds):
+        entries = [{"product": name, "variant": variant, "parts": ["load", "search", "write"]} for name, variant in subjects]
+        if options.hnswlib:
+            entries.append({"product": "hnswlib-neon", "variant": "default", "parts": ["search"]})
+        order.shuffle(entries)
+        jobs += [{"round": round_, "data": options.glove, **entry} for entry in entries]
+    # The first product again, at the end. If it is slower now, the machine got warm and the numbers
+    # between the two are in doubt.
+    first = next(job for job in jobs if "load" in job["parts"])
+    jobs.append({**first, "round": "again"})
+    for name, variant in subjects:
+        for round_ in range(options.rounds):  # LanceDB trains its index with random numbers, so its answers change
+            jobs.append({"round": round_, "data": options.scifact, "parts": ["hybrid"], "product": name, "variant": variant})
+        if options.probe:
+            jobs.append({"round": 0, "data": options.glove, "parts": ["safety"], "product": name, "variant": variant})
+    return jobs
+
+
+class Runner:
+    def __init__(self, options):
+        self.options = options
+        self.raw = options.out / "raw.jsonl"
+        self.done = set()
+        if self.raw.exists():
+            lines = [json.loads(line) for line in self.raw.read_text(encoding="utf-8").splitlines()]
+            self.done = {self.key(line) for line in lines if "failed" not in line}
+        head = {"options": {k: str(v) for k, v in vars(options).items()}, "trial": options.trial, "machine": machine.facts(),
+                "packages": subprocess.run(["uv", "pip", "freeze", "--python", sys.executable], capture_output=True, text=True,
+                                           check=False).stdout.splitlines()}
+        name = f"machine-{head['machine']['time'].replace(':', '')}.json"  # one file for each start
+        (options.out / name).write_text(json.dumps(head, indent=1), encoding="utf-8")
+
+    @staticmethod
+    def key(entry: dict) -> tuple:
+        return entry["round"], entry["data"], entry["part"], entry["product"], entry["variant"]
+
+    def run(self, job: dict) -> None:
+        folder = self.options.work / f"{job['product']}-{job['variant']}"
+        entries = [{**{k: v for k, v in job.items() if k != "parts"}, "part": part} for part in job["parts"]]
+        if all(self.key(entry) in self.done for entry in entries):
+            return
+        # The parts share one folder, so a job that was stopped starts again from its first part. The
+        # report then takes the last line of each part.
+        self.remove(folder)
+        for entry in entries:
+            if job["product"] == "hnswlib-neon":
+                self.measure_hnswlib(entry)
+            else:
+                self.measure(entry, folder, [sys.executable, "-m", "bench.compare.measure", entry["part"]])
+        self.remove(folder)
+
+    def remove(self, folder: pathlib.Path) -> None:
+        for path in self.options.work.glob(f"{folder.name}*"):
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+
+    def measure(self, entry: dict, folder: pathlib.Path, program: list[str]) -> None:
+        answer = self.options.work / "answer.json"
+        answer.unlink(missing_ok=True)
+        command = [*program, "--product", entry["product"], "--variant", entry["variant"], "--data", str(self.options.data / entry["data"]),
+                   "--folder", str(folder), "--out", str(answer), "--seconds", str(self.options.seconds)]
+        environment = dict(os.environ)
+        if entry["part"] == "safety":
+            calls = self.options.work / "calls.txt"
+            calls.unlink(missing_ok=True)
+            environment |= {"SYNC_PROBE_OUT": str(calls), "DYLD_INSERT_LIBRARIES": str(self.options.probe.resolve())}
+        use = self.wait(entry)
+        ended = subprocess.run(command, env=environment, capture_output=True, text=True, check=False)
+        result = json.loads(answer.read_text(encoding="utf-8")) if answer.exists() else {"failed": ended.stderr[-3000:]}
+        self.save(entry, use, command, result)
+
+    def measure_hnswlib(self, entry: dict) -> None:
+        """Only the graph search, without any database around it: the time that a graph search needs at least."""
+        data = DataSet(self.options.data / entry["data"])
+        paths = {name: self.options.work / f"hnswlib.{name}" for name in ("rows", "queries", "found")}
+        data.rows.tofile(paths["rows"])
+        data.queries.tofile(paths["queries"])
+        command = [str(self.options.hnswlib), str(paths["rows"]), str(paths["queries"]), str(paths["found"]), str(data.dim),
+                   str(self.options.seconds), *map(str, HNSWLIB_EFFORTS)]
+        use = self.wait(entry)
+        ended = subprocess.run(command, capture_output=True, text=True, check=False)
+        if ended.returncode != 0:
+            self.save(entry, use, command, {"failed": ended.stderr[-3000:]})
+            return
+        lines = [json.loads(line) for line in ended.stdout.splitlines()]
+        points = [line for line in lines if "effort" in line]
+        found = _read_numbers(paths["found"]).reshape(len(HNSWLIB_EFFORTS), len(data.queries), -1)
+        for point in points:
+            answers = found[HNSWLIB_EFFORTS.index(point["effort"]["ef"])]
+            recalls = data.recalls({q: rows.tolist() for q, rows in enumerate(answers)}, None)
+            point["recall"] = sum(recalls) / len(recalls)
+        self.save(entry, use, command, {"build": lines[0], "search": points})
+        for path in paths.values():
+            path.unlink()
+
+    def wait(self, entry: dict) -> float | None:
+        machine.stop_if_disk_is_nearly_full(self.options.work)
+        print(f"round {entry['round']}: {entry['data']} {entry['part']} {entry['product']} {entry['variant']}", flush=True)
+        return None if self.options.trial else machine.wait_for_quiet()
+
+    def save(self, entry: dict, use: float | None, command: list[str], result: dict) -> None:
+        if "failed" in result:
+            print(f"  FAILED: {result['failed'].strip().splitlines()[-1:]}", flush=True)
+        line = {**result, **entry, "other_programs_percent": use, "trial": self.options.trial, "command": " ".join(command)}
+        with open(self.raw, "a", encoding="utf-8") as file:
+            file.write(json.dumps(line, default=str) + "\n")
+        if points := [(p["recall"], p["rate"]) for p in result.get("search", []) if p["clients"] == 1]:
+            print(f"  at recall 0.95, 1 client: {rate_at_recall(points, 0.95)}", flush=True)
+
+
+def _read_numbers(path: pathlib.Path):
+    import numpy as np
+
+    return np.fromfile(path, dtype=np.int32)
+
+
+if __name__ == "__main__":
+    main()

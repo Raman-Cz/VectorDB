@@ -1,0 +1,11 @@
+# The compared products and the tools of the comparison. Each result also saves the full list of packages.
+chromadb==1.5.9
+lancedb==0.42.1
+qdrant-client==1.21.0
+grpcio==1.86.1
+numpy==2.5.5
+onnxruntime==1.32.0
+orjson==3.13.0
+psutil==7.2.2
+pyarrow==27.0.0
+tokenizers==0.23.3
