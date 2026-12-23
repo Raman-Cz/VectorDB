@@ -45,6 +45,8 @@ Result<uint64_t> Jobs::purge() {
     purge_target_ = std::max(purge_target_, target);
     if (!VW_PLANT("engine.purge_without_flush")) flush_target_ = std::max(flush_target_, target);
     try_failed_jobs_ = look_now_ = true;
+    // An error in the stats means that this purge is held up, and the new try has not failed.
+    if (!VW_PLANT("service.new_purge_shows_the_old_error")) purge_status_ = flush_status_ = Status();
   }
   wake_committer_.notify_one();
   return target;

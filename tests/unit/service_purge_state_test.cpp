@@ -122,6 +122,27 @@ TEST_CASE("a purge that waits for a failed flush says so") {
   world.finish(target);
 }
 
+TEST_CASE("a new purge does not show the error of the old one") {
+  PurgeWorld world;
+  world.ask("admin/purge");
+  SUBCASE("a part of the purge failed") {
+    world.ask("admin/flush");
+    world.fs.set_capacity(1);
+    REQUIRE_FALSE(world.db->run_step(Step::kMergeBuild).ok());
+  }
+  SUBCASE("its flush failed") {
+    world.fs.set_capacity(1);
+    world.error("admin/flush", json::object());
+  }
+  REQUIRE(world.purge_state().at("error").is_string());
+  world.fs.set_capacity(UINT64_MAX);
+  // Nothing has run since the repair. A client that waits must not take the old error for a new one.
+  const uint64_t target = world.ask("admin/purge").at("target_seq");
+  CHECK(world.purge_state() == json{{"target_seq", target}, {"done", false}, {"error", nullptr}, {"tries_again", false}});
+  world.finish(target);
+  CHECK(world.purge_state().at("done") == true);
+}
+
 TEST_CASE("a purge of a read-only database is not tried again") {
   PurgeWorld world;
   const uint64_t target = world.ask("admin/purge").at("target_seq");
