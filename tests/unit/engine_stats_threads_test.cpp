@@ -48,3 +48,27 @@ TEST_CASE("an open after the beginning of a close waits, and gives a database th
     closer.join();
   }
 }
+
+TEST_CASE("after the engine has stopped writing, a worker ends in the middle of its file") {
+  GateMachine m;
+  for (int i = 0; i < 20; ++i) must(m.db->put("docs", {numbered_row(std::to_string(i), i)}));
+  must(m.db->purge());  // it asks for a flush
+  bool stopped = false;
+  int later = 0;
+  m.fs.set([&](const std::string& what, const std::string& path) {
+    const bool changes = what == "write" || what == "sync";
+    if (stopped && what == "sync" && path.ends_with(".wal")) return Status(Code::kIoError, "test");
+    if (!changes || !path.ends_with(".seg")) return Status();
+    if (stopped) {
+      ++later;
+      return Status();
+    }
+    stopped = true;  // the worker is at its first write, and now the committer fails
+    CHECK_CODE(m.db->put("docs", {numbered_row("late", 1)}).status(), Code::kOutcomeUnknown);
+    return Status();
+  });
+  CHECK_FALSE(m.db->run_step(Step::kFlushBuild).ok());
+  CHECK(stopped);
+  CHECK(m.db->stats().read_only);
+  CHECK(later == 0);
+}
