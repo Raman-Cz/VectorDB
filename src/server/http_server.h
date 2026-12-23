@@ -1,5 +1,5 @@
 // The HTTP server for one database folder.
-// Promise: it listens on 127.0.0.1 only, and every request passes the rules of access.h before
+// Promise: it listens on 127.0.0.1 and [::1] only, and every request passes the rules of access.h before
 // anything else reads it. The number of connections, the size of a body and the time for a request
 // and for an answer are limited. `health` and `stats` answer also when all places are taken.
 // Design: docs/API.md sections 1 and 9.
