@@ -297,6 +297,7 @@ TEST_CASE("many threads can scan the same codes") {
 
 // One number of 1e8 moves the mean, and the codes of all rows become nearly equal. A scan with
 // them must stay exact, and it must not take more full comparisons than there are rows.
+#if defined(VW_TEST_HOOKS)  // it counts with probes, and a release has none
 TEST_CASE("a scan whose codes say nothing compares in slot order and stays exact") {
   ThreadPool pool(0);
   for (const Metric metric : {Metric::kDot, Metric::kL2}) {
@@ -325,6 +326,7 @@ TEST_CASE("a scan whose codes say nothing compares in slot order and stays exact
   CHECK(must(index::scan(data.set(), &codes, data.queries[0], {})).full_checks < 600);
   CHECK(hooks::probe_count("index.scan_in_slot_order") == 0);
 }
+#endif
 
 // Rounding makes the product of a unit vector with itself up to 1.0000001.
 TEST_CASE("a cosine score is never above 1 or below -1, and rows cut to 1 are ties") {

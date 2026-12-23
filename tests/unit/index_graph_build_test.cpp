@@ -134,6 +134,7 @@ TEST_CASE("cancel stops a build") {
 
 // Another thread sets `cancel` when the build reaches a certain step. On a busy machine it can come
 // too late to prove something, so the test tries again until it came in the first half of the step.
+#if defined(VW_TEST_HOOKS)  // it counts with probes, and a release has none
 TEST_CASE("cancel stops each step of a build") {
   struct Step {
     const char* probe;
@@ -175,6 +176,7 @@ TEST_CASE("cancel stops each step of a build") {
     CHECK(proofs == 1);
   }
 }
+#endif
 
 // A changed file can hold any bits in its vectors and codes. The answers are then worthless, but
 // each call must end and must stay inside its arrays. The memory checker watches.
