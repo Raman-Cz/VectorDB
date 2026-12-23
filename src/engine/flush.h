@@ -13,8 +13,8 @@ namespace vw {
 
 // Writes one segment with this new file number and these rows, syncs it and opens it. `schema` is
 // the one of the seq at which the rows were picked.
-// kResourceExhausted: the disk is full, or the file cannot be created. The file is in
-// Shared::unused, and the engine goes on.
+// kResourceExhausted: the disk or the memory is full, or the file cannot be created, for example
+// because of too many open files. The file is in Shared::unused, and the engine goes on.
 // After a failed write or sync, the engine has stopped writing (Health). After any other error, for
 // example a failed read, it goes on, and the call can be tried again.
 Result<LiveSegment> write_new_segment(Shared& shared, const store::Schema& schema, uint64_t number, const std::vector<Pick>& picks);
@@ -30,8 +30,8 @@ void discard(Shared& shared, const FlushResult& flush);
 void leave_flush(Shared& shared, const FlushResult& flush);
 
 // Deletes the files of Shared::unused and syncs the folder. A file that is on hold, or that the disk
-// does not delete, stays in the list, and this is not an error. A failed sync ends the writing. Only the thread of
-// the committer calls it.
+// does not delete, stays in the list, and this is not an error. A failed sync ends the writing. Only
+// the thread of the committer calls it.
 Status delete_unused(Shared& shared);
 
 }  // namespace vw

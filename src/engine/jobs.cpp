@@ -8,9 +8,26 @@
 #include "engine/no_throw.h"
 
 namespace vw {
+
+// The way of a flush. stage_ says where it is, and mutex_ protects it.
+//
+//               committer: offer_flush()             flush worker: build_ready()
+//   kNone ----------------------------> kReady ----------------------------> kBuilding
+//     ^      (a sealed memtable waits)     ^                                     |
+//     |                                    | committer: the build has failed,    | flush worker:
+//     |                                    | it runs again after kRetryAfterMs   | the files are written,
+//     |  committer: publish_built()        |                                     | or the build failed
+//     +------------------------------------+------------- kBuilt <---------------+
+//        (published, or the writing ended)                 ^    |
+//                                                          +----+ committer: the publish has failed,
+//                                                                 the same files are tried again
+//
+// job_stage_ is the same for a merge, a graph or a part of a purge, with the job worker
+// (jobs_merge.cpp). In manual mode one thread does all of it, step by step.
+
 namespace {
 
-constexpr uint64_t kIdleMs = 60'000;  // a sleeping committer looks at the wall clock this often
+constexpr uint64_t kIdleMs = 60'000;  // a committer without work wakes up this often
 
 Status closed() { return invalid("the database is closed"); }
 
@@ -61,7 +78,10 @@ Result<WriteResult> Jobs::write(Call call, Durability level) {
   }
   {
     std::unique_lock lock(mutex_);
-    room_.wait(lock, [&] { return stopping_ || queued_bytes_ == 0 || queued_bytes_ + waiting.bytes <= kQueueBytes; });
+    // The queue holds only pointers, so a call that waits here needs the same memory as one inside. A
+    // delete never waits here: puts that wait for a flush can fill the queue.
+    const bool passes = is_delete(waiting.call) && !VW_PLANT("engine.deletes_wait_for_room");
+    room_.wait(lock, [&] { return stopping_ || passes || queued_bytes_ == 0 || queued_bytes_ + waiting.bytes <= kQueueBytes; });
     if (stopping_) return closed();
     queue_.push_back(&waiting);
     queued_bytes_ += waiting.bytes;
@@ -196,7 +216,7 @@ bool Jobs::must_wake(const std::deque<Waiting*>& taken) const {
   // The flush worker can have ended the writing. Then nothing else is left to do.
   if (shared_.health.read_only()) return !taken.empty();
   if (look_now_ || job_stage_ == Stage::kBuilt || (stage_ == Stage::kBuilt && retry_is_due())) return true;
-  if (!taken.empty() && !(committer_->puts_must_wait() && !is_delete(taken.front()->call))) return true;
+  if (committer_->can_commit(taken)) return true;
   return flush_is_asked() && retry_is_due();
 }
 
