@@ -400,6 +400,12 @@ TEST_CASE("a file number or an epoch that nobody can reach is damage, and the me
     CHECK(m.open().message().find("00000090.wal: the epoch " + std::to_string(epoch)) != std::string::npos);
     delete_file(m, "00000090.wal");
   }
+  store::Manifest high = manifest;
+  high.generation = (uint64_t{1} << 61) + 1;
+  REQUIRE_OK(store::publish_manifest(m.fs, "db", high));
+  check_refused(m, Code::kDamaged);
+  CHECK(m.open().message().starts_with("MANIFEST: the number " + std::to_string(high.generation)));
+  REQUIRE_OK(store::publish_manifest(m.fs, "db", manifest));
   must(wal::LogWriter::create(m.fs, "db", identity, 90, uint64_t{1} << 61, next_group));
   REQUIRE_OK(m.open());
   CHECK(m.db->stats().epoch > uint64_t{1} << 61);

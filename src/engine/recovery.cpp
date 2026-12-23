@@ -161,8 +161,10 @@ class Opening {
   Status read_log() {
     next_group_ = manifest_.first_group;
     epoch_ = manifest_.epoch;
-    VW_TRY(check_number("MANIFEST", "the epoch", manifest_.epoch));
-    VW_TRY(check_number("MANIFEST", "the file number", manifest_.next_file_number));
+    for (const uint64_t number : {manifest_.epoch, manifest_.next_file_number, manifest_.generation, manifest_.next_collection,
+                                  manifest_.flushed_seq, manifest_.durable_group}) {
+      VW_TRY(check_number("MANIFEST", "the number", number));
+    }
     if (manifest_.oldest_log == 0) return check_no_requests();
     const auto apply = [&](const wal::GroupHeader& header, ByteSpan payload) { return apply_group(header, payload); };
     const auto report = wal::read_logs(fs_, shared_.folder, {manifest_.database_id, manifest_.secret}, manifest_.oldest_log,
