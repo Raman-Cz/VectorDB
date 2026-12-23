@@ -81,20 +81,24 @@ TEST_CASE("a page of another origin is refused before its body is read") {
     CHECK(world.get("/v1/stats", "Origin: " + origin + "\r\n").status == 403);
   }
   CHECK(world.raw(create_with(head + "Origin: http://" + world.host + "\r\nOrigin: https://evil.com\r\n")).status == 403);
+  // Without the dashboard, the server has no page, so nobody can come from it.
+  const std::string ours = "Origin: http://" + world.host + "\r\n";
+  CHECK(world.raw(create_with(head + ours)).status == 403);
+  CHECK(world.raw(create_with(head + ours + "Sec-Fetch-Site: same-origin\r\n")).status == 403);
+  CHECK(world.get("/v1/stats", ours + "Sec-Fetch-Site: same-origin\r\n").status == 403);
   CHECK(world.server->database().stats().seq == 0);
-  CHECK(world.raw(create_with(head + "Origin: http://" + world.host + "\r\n")).status == 200);
+  CHECK(world.raw(create_with(head)).status == 200);
 }
 
 TEST_CASE("Sec-Fetch-Site of another site is refused") {
   const ServerWorld world;
-  for (const char* site : {"cross-site", "same-site", "Cross-Site", "", "something-new"}) {
+  for (const char* site : {"cross-site", "same-site", "Cross-Site", "", "something-new", "same-origin"}) {
     CAPTURE(site);
     const Reply reply = world.get("/v1/stats", "Sec-Fetch-Site: " + std::string(site) + "\r\n");
     CHECK(reply.status == 403);
     CHECK(reply.code() == "forbidden");
   }
-  CHECK(world.get("/v1/stats", "Sec-Fetch-Site: same-origin\r\nSec-Fetch-Site: cross-site\r\n").status == 403);
-  CHECK(world.get("/v1/stats", "Sec-Fetch-Site: same-origin\r\n").status == 200);
+  CHECK(world.get("/v1/stats", "Sec-Fetch-Site: none\r\nSec-Fetch-Site: cross-site\r\n").status == 403);
   CHECK(world.get("/v1/stats", "Sec-Fetch-Site: none\r\n").status == 200);
 }
 

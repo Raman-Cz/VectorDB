@@ -19,6 +19,11 @@ Result<Arguments> parse_arguments(const std::vector<std::string>& words, const U
     // Both forms are common: --port 7431 and --port=7431.
     const size_t equal_sign = words[i].find('=');
     const std::string name = words[i].substr(0, equal_sign);
+    if (std::ranges::find(usage.flags, name) != usage.flags.end()) {
+      if (equal_sign != std::string::npos) return invalid("option " + name + " takes no value");
+      arguments.flags.insert(name);
+      continue;
+    }
     if (std::ranges::find(usage.options, name) == usage.options.end()) return invalid("unknown option " + name);
     if (arguments.options.contains(name)) return invalid("option " + name + " is there twice");
     if (equal_sign == std::string::npos && i + 1 == words.size()) return invalid("option " + name + " needs a value");

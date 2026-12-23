@@ -19,7 +19,8 @@ Refusal forbidden(std::string message) { return {403, "forbidden", std::move(mes
 
 }  // namespace
 
-AccessRules::AccessRules(uint16_t port, std::string key) : key_(std::move(key)) {
+AccessRules::AccessRules(uint16_t port, std::string key, bool has_page)
+    : key_(std::move(key)), has_page_(has_page || VW_PLANT("server.page_rule_without_page")) {
   for (const std::string name : {"127.0.0.1", "localhost", "[::1]"}) {
     hosts_.push_back(name + ":" + std::to_string(port));
     if (port == 80) hosts_.push_back(name);  // a browser leaves the port 80 out
@@ -28,26 +29,34 @@ AccessRules::AccessRules(uint16_t port, std::string key) : key_(std::move(key)) 
 
 bool AccessRules::is_our_host(std::string_view host) const { return std::ranges::find(hosts_, lower_case(host)) != hosts_.end(); }
 
-std::optional<Refusal> AccessRules::check(const AccessHeaders& headers, bool needs_key) const {
+// A browser says in Sec-Fetch-Site which page sent the request, and a page cannot change this. It
+// also sends Origin, but not with a GET to the page's own server. Other programs send neither.
+std::optional<Refusal> AccessRules::check_browser(const AccessHeaders& headers, bool only_reads) const {
+  const Refusal refusal = forbidden(has_page_ ? "only the page of this server may use it from a browser" : "web pages may not use this server");
+  if (headers.fetch_sites.size() > 1 || headers.origins.size() > 1) return refusal;
+  const std::string site = headers.fetch_sites.empty() ? "" : lower_case(headers.fetch_sites.front());
+  const bool from_our_page = has_page_ && site == "same-origin";
+  // "none" means that the user typed the address. We refuse every value that we do not know.
+  if (!headers.fetch_sites.empty() && site != "none" && !from_our_page && !VW_PLANT("server.fetch_site_not_checked")) return refusal;
+  if (headers.origins.empty()) {
+    if (from_our_page && !only_reads && !VW_PLANT("server.write_without_origin")) return refusal;
+    return std::nullopt;
+  }
+  if (!from_our_page && !VW_PLANT("server.origin_without_fetch_site")) return refusal;
+  // The caller has checked Host. The same text in Origin is the same name and the same port.
+  if (headers.origins.front() != "http://" + headers.hosts.front() && !VW_PLANT("server.origin_not_checked")) return refusal;
+  return std::nullopt;
+}
+
+std::optional<Refusal> AccessRules::check(const AccessHeaders& headers, const AccessNeeds& needs) const {
   // A page can point its own name to 127.0.0.1. For the browser, page and server then have the same
   // origin, and only the name in Host tells them apart.
   const bool host_ok = headers.hosts.size() == 1 && is_our_host(headers.hosts.front());
   if (!host_ok && !VW_PLANT("server.host_not_checked")) {
     return forbidden("the Host header must be 127.0.0.1, localhost or [::1] with the port of this server");
   }
-  for (const std::string& origin : headers.origins) {
-    constexpr std::string_view kScheme = "http://";
-    const bool ours = lower_case(origin.substr(0, kScheme.size())) == kScheme && is_our_host(std::string_view(origin).substr(kScheme.size()));
-    if (!ours && !VW_PLANT("server.origin_not_checked")) return forbidden("web pages of another origin may not use this server");
-  }
-  // "none" means that the user typed the address. We refuse every value that we do not know.
-  for (const std::string& site : headers.fetch_sites) {
-    const std::string value = lower_case(site);
-    if (value != "same-origin" && value != "none" && !VW_PLANT("server.fetch_site_not_checked")) {
-      return forbidden("web pages of another site may not use this server");
-    }
-  }
-  if (key_.empty() || !needs_key) return std::nullopt;
+  if (const std::optional<Refusal> refusal = check_browser(headers, needs.only_reads)) return refusal;
+  if (key_.empty() || !needs.key) return std::nullopt;
   constexpr std::string_view kBearer = "bearer ";
   bool key_ok = headers.authorizations.size() == 1;
   if (key_ok) {

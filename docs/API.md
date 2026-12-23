@@ -7,7 +7,8 @@ If the code and this file disagree, one of them has a bug.
 
 - The server listens on `http://127.0.0.1:7431`. `vecwell serve <folder> --port 8000` takes another port.
 - Bodies are JSON in UTF-8. The path prefix is `/v1`.
-- An empty body means `{}`. An address with a part behind `?` is refused.
+- An empty body means `{}`.
+- An address with a part behind `?`, or with `%`, `\`, `//`, `..` or a byte outside of printable ASCII, is refused. No name of a collection needs one of them. A slash at the end makes another address: `/v1/collections/docs/` is `not_found`.
 - **Verbs:** `put` (add or replace a row), `set` (change parts of a row), `get`, `list`, `delete`, `search`.
 - Unknown keys in a body are refused. A typo must not be ignored.
 - Numbers must be finite. NaN and infinity are refused.
@@ -223,11 +224,14 @@ Answer
  "recovery": {"replayed_requests": 12, "dropped_bytes": 40, "dropped_file": "00000007.wal", "dropped_at": 8192,
               "removed_orphans": 0, "damaged_graphs": 0},
  "memory": {"used": 52428800, "budget": 4294967296, "waiting_memtables": 0},
+ "job_error": null, "old_files": 0,
  "collections": {"docs": {"rows": 1200, "deleted_rows": 30, "segments": 2, "graphs": 1, "untrusted_graphs": 0,
                           "rows_with_vector": {"v1": 1200}}}}
 ```
 - If `state` is `read_only`, the key `reason` says why.
 - `dropped_file` and `dropped_at` are only there if `dropped_bytes` is not 0.
+- `job_error` says why the last merge, graph build or step of a purge failed. It is null if it worked. The database tries again by itself.
+- `old_files` is the number of old files that wait for their removal, because a backup reads them or the disk refused it. They can hold deleted rows.
 
 **Quality** measures the recall of the graph against an exact scan.
 ```json
@@ -287,6 +291,9 @@ The server also has limits for time and for the number of clients.
 | Time to take one answer | 30 s |
 | Requests in work at once | 128. The next one gets `resource_exhausted`. `health` and `stats` always answer |
 | Bodies in memory at once | 256 MiB. The next one gets `resource_exhausted` |
+| Answers in memory at once | 512 MiB. An answer that needs more gets `resource_exhausted` |
+
+Answers with rows or collections count from their first byte until the client has them. The others are small and always come: `health`, `stats`, errors, and the answers of writes. A write has happened when its answer is made, so no limit can refuse this answer.
 
 A request must say its size in `Content-Length`. A chunked body is refused.
 
@@ -299,10 +306,15 @@ Python's `put_many` splits a large list into several requests. It is not one ato
 
 1. The server listens on `127.0.0.1` only. v0.1 has no option for another address.
 2. A request whose `Host` is not `127.0.0.1`, `localhost` or `[::1]` with our port is refused.
-3. A request with an `Origin` header that is not our own address is refused.
-4. A request with `Sec-Fetch-Site: cross-site` or `same-site` is refused.
+3. A request from a web page is refused. A browser names the page in `Origin` or in `Sec-Fetch-Site`. Only `Sec-Fetch-Site: none` passes, which means that the user typed the address.
+4. With `--dashboard`, the page of the server itself passes too. Such a request has `Sec-Fetch-Site: same-origin`, and its `Origin` is `http://` and the exact text of `Host`. A read may leave out `Origin`, because browsers do.
 5. A `POST` needs the content type `application/json`. A `DELETE` or `POST` can therefore not come from a plain web form.
 6. No CORS header is ever sent.
 7. If `VECWELL_API_KEY` is set, every call except `health` needs `Authorization: Bearer <key>`.
+
+**Dashboard:** `vecwell serve <folder> --dashboard` shows one page at `GET /`. Without the option, this address is `not_found`.
+- The page needs no key, because it holds no data. It asks the API, and there each call needs the key.
+- The program holds the page. It reads no file for it.
+- The header `Content-Security-Policy` allows only the script and the style of the page, by their hashes, and only calls to this server. No other page can show it in a frame.
 
 **Limit:** without a key, every program and account on this machine can call the server.

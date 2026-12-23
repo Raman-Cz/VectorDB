@@ -121,12 +121,33 @@ class RawClient {
   std::string buffer_;
 };
 
+// No test may open a server that other machines can reach, also not one with a planted bug. A new
+// file gets the lowest free number, so the first numbers are enough.
+inline void end_if_others_can_reach_us() {
+  for (int file = 0; file < 4096; ++file) {
+    int listens = 0;
+    socklen_t size = sizeof listens;
+    if (::getsockopt(file, SOL_SOCKET, SO_ACCEPTCONN, &listens, &size) != 0 || listens == 0) continue;
+    sockaddr_storage address{};
+    size = sizeof address;
+    if (::getsockname(file, static_cast<sockaddr*>(static_cast<void*>(&address)), &size) != 0) continue;
+    const void* bytes = &address;
+    const bool local = address.ss_family == AF_INET ? static_cast<const sockaddr_in*>(bytes)->sin_addr.s_addr == htonl(INADDR_LOOPBACK)
+                       : address.ss_family == AF_INET6 ? IN6_IS_ADDR_LOOPBACK(&static_cast<const sockaddr_in6*>(bytes)->sin6_addr) != 0
+                                                       : address.ss_family == AF_UNIX;
+    if (local) continue;
+    std::fputs("a server of this test listened on another address than 127.0.0.1 and [::1]\n", stderr);
+    ::_exit(1);
+  }
+}
+
 // A server on a simulated disk and clock, on a free port.
 struct ServerWorld {
   explicit ServerWorld(server::ServerOptions options = {}) {
     options.port = 0;
     options.database = manual_options();
     server = must(server::HttpServer::start(env, "db", options));
+    end_if_others_can_reach_us();
     port = std::stoi(server->address().substr(server->address().rfind(':') + 1));
     host = "127.0.0.1:" + std::to_string(port);
   }

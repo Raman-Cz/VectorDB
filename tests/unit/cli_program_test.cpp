@@ -28,14 +28,6 @@ void make_database(const std::string& folder, int rows) {
   REQUIRE_OK(database->close());
 }
 
-// Another author builds check and salvage. Until then, the program must report an error.
-bool waits_for_engine(const Finished& result, const std::string& command) {
-  if (result.err.find("is not in this version yet") == std::string::npos) return false;
-  CHECK(result.code == 1);
-  MESSAGE("WAITS FOR THE ENGINE: ", command);
-  return true;
-}
-
 bool exists(const std::string& path) {
   struct stat info {};
   return ::stat(path.c_str(), &info) == 0;
@@ -158,7 +150,6 @@ TEST_CASE("check says that there is no fault") {
   const TempFolder temp;
   make_database(temp.path() + "/db", 10);
   const Finished checked = run({"check", temp.path() + "/db"});
-  if (waits_for_engine(checked, "check")) return;
   CHECK_MESSAGE(checked.code == 0, checked.err);
   CHECK(checked.out == "no fault found\n");
 }
@@ -167,7 +158,6 @@ TEST_CASE("salvage of a healthy database gives the same rows") {
   const TempFolder temp;
   make_database(temp.path() + "/db", 10);
   const Finished saved = run({"salvage", temp.path() + "/db", temp.path() + "/new"});
-  if (waits_for_engine(saved, "salvage")) return;
   CHECK_MESSAGE(saved.code == 0, saved.err);
   CHECK(saved.out == "10 rows are in " + temp.path() + "/new\n");
   CHECK(run({"export", temp.path() + "/new", "docs"}).out == run({"export", temp.path() + "/db", "docs"}).out);

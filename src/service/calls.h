@@ -7,6 +7,7 @@
 #include <string>
 
 #include "service/fields.h"
+#include "service/json_writer.h"
 #include "service/service.h"
 
 namespace vw::service {
@@ -18,16 +19,18 @@ struct Call {
   Fields fields;
   std::string collection;                // empty for calls without one
   const std::optional<RawVectors>& vectors;
+  MemoryShare& memory;  // for an answer with rows or collections
   std::optional<uint64_t> row = {};      // set while one row is read, so that an error can name it
 };
 
 using CallResult = Result<std::string>;  // the JSON of the answer
 
-// A page of `list` ends after the row that brings it to this size. All others are an error if they
-// pass kMaxAnswer. The size is the one of the JSON text.
+// A page of `list` ends after the row that brings its JSON to this size.
 inline constexpr size_t kFullPage = size_t{16} << 20;
-inline constexpr size_t kMaxAnswer = size_t{64} << 20;
-Status answer_too_large(const char* fewer);  // `fewer` says how to get fewer rows
+// The text of a writer with a MemoryShare, or the limit that stopped it. `fewer` says how to get a
+// smaller answer. The answer of a write never uses such a writer: the write has happened, so no limit
+// may turn its answer into an error. That answer is not longer than the request.
+CallResult finish(JsonWriter& out, const char* fewer);
 
 CallResult create_collection(Call& call);
 CallResult list_collections(Call& call);

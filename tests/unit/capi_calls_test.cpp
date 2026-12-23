@@ -204,10 +204,6 @@ TEST_CASE("a backup goes below the folder of the options") {
   const TempFolder temp;
   const Handle db(temp.path() + "/db", json{{"backup_dir", temp.path()}}.dump());
   const Outcome outcome = db.call("admin/backup", {{"name", "copy"}});
-  if (outcome.answer.dump().find("is not in this version yet") != std::string::npos) {
-    MESSAGE("WAITS FOR THE ENGINE: backup");
-    return;
-  }
   CHECK(outcome.result == VECWELL_OK);
   CHECK(Handle(temp.path() + "/copy").opened.result == VECWELL_OK);
 }

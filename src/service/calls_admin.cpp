@@ -67,22 +67,22 @@ CallResult create_collection(Call& call) {
 
 CallResult list_collections(Call& call) {
   VW_TRY(call.fields.finish());
-  JsonWriter out;
+  JsonWriter out(call.memory);
   out.begin_object();
   out.key("collections");
   out.begin_list();
   for (const auto& [name, stats] : call.database.stats().collections) write_spec(out, stats.spec);
   out.end_list();
   out.end_object();
-  return out.take();
+  return finish(out, "Or ask for one collection");
 }
 
 CallResult show_collection(Call& call) {
   VW_TRY(call.fields.finish());
   VW_ASSIGN(const CollectionSpec spec, spec_of(call.database, call.collection));
-  JsonWriter out;
+  JsonWriter out(call.memory);
   write_spec(out, spec);
-  return out.take();
+  return finish(out, "");
 }
 
 CallResult drop_collection(Call& call) {
@@ -118,6 +118,13 @@ CallResult show_stats(Call& call) {
   out.member("budget", stats.memory_budget);
   out.member("waiting_memtables", stats.waiting_memtables);
   out.end_object();
+  out.key("job_error");
+  if (stats.job_error.empty()) {
+    out.null();
+  } else {
+    out.value(stats.job_error);
+  }
+  out.member("old_files", stats.old_files);
   out.key("collections");
   out.begin_object();
   for (const auto& [name, collection] : stats.collections) {

@@ -2,6 +2,7 @@
 #pragma once
 
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -10,15 +11,17 @@
 
 namespace vw::cli {
 
-// What one command takes. Every option takes a value.
+// What one command takes.
 struct Usage {
-  std::vector<std::string_view> values;   // for example <folder>
-  std::vector<std::string_view> options;  // for example --port
+  std::vector<std::string_view> values;        // for example <folder>
+  std::vector<std::string_view> options = {};  // with a value, for example --port
+  std::vector<std::string_view> flags = {};    // without a value, for example --dashboard
 };
 
 struct Arguments {
   std::vector<std::string> values;  // as many as Usage::values
   std::map<std::string, std::string, std::less<>> options;
+  std::set<std::string, std::less<>> flags;
 };
 
 bool asks_for_help(const std::vector<std::string>& words);
