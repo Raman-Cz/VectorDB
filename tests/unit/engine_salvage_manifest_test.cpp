@@ -196,4 +196,63 @@ TEST_CASE("a dropped collection does not come back, and a name goes to the newer
   }
 }
 
+TEST_CASE("without a manifest, a segment stands before the first request that is newer than its rows") {
+  for (const bool deleted : {false, true}) {
+    CAPTURE(deleted);
+    SalvageMachine m;
+    m.write({{"x", 1}, {"y", 1}});
+    must(m.db->flush());
+    if (deleted) m.erase({"x"});  // the request directly after the newest one of the segment
+    else m.write({{"x", 2}});
+    m.close();
+    REQUIRE_OK(m.fs.remove(kManifestPath));
+    static_cast<void>(m.salvage_all());
+    CHECK(m.numbers() == m.expected());
+  }
+}
+
+TEST_CASE("an old manifest over a newer database: a note names each segment that it does not know") {
+  SalvageMachine m;
+  m.write({{"a", 1}, {"b", 2}});
+  must(m.db->flush());
+  REQUIRE_OK(m.db->backup("old"));
+  for (int i = 0; i < 9; ++i) m.write({{SalvageMachine::row_name(i), i}});
+  must(m.db->flush());
+  const uint64_t seq = m.db->stats().seq;
+  const std::string newest = m.files_like(".seg").back();
+  m.close();
+  // With the newest log, salvage sees a gap in the groups. Without it, only the segment is left.
+  for (const std::string& name : m.files_like(".wal")) REQUIRE_OK(m.fs.remove("db/" + name));
+  for (const std::string& name : must(m.fs.list("old"))) {
+    if (m.fs.content("db/" + name).has_value()) REQUIRE_OK(m.fs.remove("db/" + name));
+    REQUIRE_OK(must(m.fs.create("db/" + name))->write_at(0, *m.fs.content("old/" + name)));
+  }
+  REQUIRE_OK(must(m.fs.create("db/00000090.seg"))->write_at(0, Bytes(100)));  // a crash has stopped its creation
+  const SalvageReport report = m.salvage_all();
+  CHECK(m.numbers() == std::map<std::string, int>{{"a", 1}, {"b", 2}});
+  CHECK_MESSAGE(report.problems.empty(), all_lines(report));  // a crash leaves such files too
+  const std::string start = "MANIFEST does not name this segment, so it was not used. ";
+  CHECK_MESSAGE(has_line_in(report.notes, newest + ": " + start + "It has 9 rows, and its newest request has seq " + std::to_string(seq) + ". "),
+                all_lines(report));
+  CHECK_MESSAGE(has_line_in(report.notes, "00000090.seg: " + start + "It cannot be read: "), all_lines(report));
+}
+
+TEST_CASE("files of two databases and no manifest: a note says which database was taken") {
+  Broken m;
+  SalvageMachine second(2);  // another seed, so another database
+  second.fill();
+  second.close();
+  const std::string segment = second.files_like(".seg").at(0);
+  const Bytes bytes = *second.fs.content("db/" + segment);
+  REQUIRE_OK(must(m.fs.create("db/00000090.seg"))->write_at(0, bytes));
+  REQUIRE_OK(m.fs.remove(kManifestPath));
+  const auto files = m.files_like(".seg").size() - 1 + m.files_like(".wal").size();
+  const SalvageReport report = m.salvage_all();
+  check_all_live(m);
+  CHECK_MESSAGE(has_line_in(report.notes, "The folder: it holds files of 2 databases. The one with the most files was taken: " + std::to_string(files) +
+                                              " files, for example " + m.files_like(".seg").at(0) + ". Left out: 1 file"),
+                all_lines(report));
+  CHECK_MESSAGE(has_line(report, "00000090.seg"), all_lines(report));  // its rows are not in the new database
+}
+
 }  // namespace vw::test

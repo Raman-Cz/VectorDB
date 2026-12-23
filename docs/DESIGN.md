@@ -329,8 +329,10 @@ Both checks also look for an id that is visible in two places of one collection.
 *Limit: a deleted row whose mark is lost is visible once. No check can tell it from a good row.*
 
 **Salvage** reads whatever is valid, writes a new folder, and lists what it could not read. A state that a crash can leave is a note, not a problem: a newest log without a seal, or one whose header was never whole. The note names the last seq that was found.
+A segment that the manifest does not name is a note too, with its number of rows and its newest seq. A crash can leave such a file, and an old manifest that somebody put back looks the same. In the second case, the file can hold rows that are nowhere else. An open deletes it in both cases.
+The caller gives the memory budget. The new database must fit into it.
 
-**Salvage without a manifest** uses every segment, and every log in which a group has a right proof. The secret comes from the log headers (D32). The list of deleted rows is lost, so deleted rows can come back, and the report says so. The order comes from the segments themselves: each one stores the seq of its newest request. If no secret is left, the logs give no rows.
+**Salvage without a manifest** uses every segment, and every log in which a group has a right proof. The secret comes from the log headers (D32). The list of deleted rows is lost, so deleted rows can come back, and the report says so. The order comes from the segments themselves: each one stores the seq of its newest request. If no secret is left, the logs give no rows. If the folder holds files of two databases, salvage takes the one with more files, and a note says so.
 
 ## 13. One owner
 
