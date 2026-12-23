@@ -22,10 +22,12 @@ c++ -std=c++17 -O3 -I<hnswlib 0.8.0> bench/compare/hnswlib_search.cpp -o $W/hnsw
 export QDRANT_BINARY=<the program from the release page of Qdrant 1.21.0>
 $W/venv/bin/python -I bench/compare/prepare_data.py glove --source <glove.6B.50d.txt> --out $W/data/glove
 $W/venv/bin/python -I bench/compare/prepare_data.py scifact --downloads $W/downloads --out $W/data/scifact
+$W/venv/bin/python -I bench/compare/prepare_data.py nfcorpus --downloads $W/downloads --out $W/data/nfcorpus
 
 $W/venv/bin/python -m bench.compare.run --data $W/data --work $W/work --out bench/results/<date> \
     --hnswlib $W/hnswlib_search --probe $W/sync_probe.dylib
 $W/venv/bin/python -m bench.compare.report bench/results/<date>
+$W/venv/bin/python -m bench.compare.ranks --data $W/data --work $W/work --out bench/results/<date>/ranks.jsonl
 $W/venv/bin/python -m bench.crash.run --product <vecwell|qdrant|chroma> --kills 200 --work $W/crash --out <file.jsonl>
 $W/venv/bin/python -m bench.crash.report <file.jsonl>... > bench/results/<date>/crash.md
 ```
@@ -34,7 +36,10 @@ $W/venv/bin/python -m bench.crash.report <file.jsonl>... > bench/results/<date>/
   stops if they do not. `--trial` skips this rule, and such numbers cannot go into `bench/results`.
 - After a stop, start the same command again. It goes on where it ended and repeats what failed. The report lists each
   failure, also a repaired one.
-- For a quick look: `prepare_data.py ... --rows 5000`, then `run --trial --glove <name> --rounds 1 --seconds 0.2`.
+- The run has stages: `main` (load and search: vecwell, Qdrant, hnswlib), `filter`, `write`, `others` (Chroma, LanceDB),
+  `hybrid`, `safety`. The most important one comes first, and each stage gives complete tables without the later ones.
+  `--stages main` runs one of them.
+- For a quick look: `prepare_data.py ... --rows 5000`, then `run --trial --glove <name> --rounds 1 --seconds 0.1`.
 - The tests of the judges: `$W/venv/bin/python -m unittest bench/tests/test_*.py`.
 - All servers listen on 127.0.0.1, and telemetry is off. Only `prepare_data.py` uses the network, for two downloads.
 
@@ -62,7 +67,8 @@ $W/venv/bin/python -m bench.crash.report <file.jsonl>... > bench/results/<date>/
 |---|---|---|
 | GloVe 6B, 50 numbers. 1,000 random words are the queries and are not stored | 399,001 | PDDL 1.0 |
 | BEIR SciFact, title and text, 300 judged questions | 5,183 | Claims CC BY 4.0, abstracts ODC-By 1.0. The BEIR page says CC BY-SA 4.0 |
-| Vectors of SciFact from all-MiniLM-L6-v2, 384 numbers, run here with ONNX | | Model: Apache-2.0 |
+| BEIR NFCorpus, only for `ranks.py` | 3,633 | "Free to use for academic purposes" |
+| Vectors of both from all-MiniLM-L6-v2, 384 numbers, run here with ONNX | | Model: Apache-2.0 |
 
 None of it is in this repository. FiQA was the other candidate. We took SciFact, because its authors publish its license.
 
@@ -75,6 +81,8 @@ None of it is in this repository. FiQA was the other candidate. We took SciFact,
 - **Long vectors in the speed test.** GloVe has 50 numbers. With 768 or more, the cost of one comparison dominates.
 - **Correlated filters.** Our filter is random, which is the easy case. A tenant whose rows lie close together is harder.
 - **Changing data.** Searches run alone. We do not measure them while rows are written or deleted.
+- **The same minute for all.** Chroma and LanceDB run after the others. The first product runs again after the first stage
+  and at the end, and the report shows the difference.
 - **Other clients.** The clients are Python, and the times of a server include their JSON work. A faster language would
   show more of the difference between the servers.
 - **A power cut.** The crash runs kill the process, and the system still writes its cache. They say nothing about a crash

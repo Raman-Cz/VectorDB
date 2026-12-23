@@ -1,7 +1,7 @@
 """Makes the two data sets for the comparison. Nothing of them belongs into git.
 
   python -I bench/compare/prepare_data.py glove --source <glove.6B.50d.txt> --out <folder> [--rows 5000]
-  python -I bench/compare/prepare_data.py scifact --downloads <folder> --out <folder> [--rows 500]
+  python -I bench/compare/prepare_data.py <scifact|nfcorpus> --downloads <folder> --out <folder> [--rows 500]
 
 This file uses no other file of bench/, so that `python -I` works. With -I, Python loads no code
 from the folders with downloaded files.
@@ -10,7 +10,10 @@ glove    GloVe 6B, 50 numbers. The file has 400,001 lines, not 400,000. Public D
          1,000 random words are taken out and become the queries, so no query is stored.
 scifact  BEIR SciFact: 5,183 abstracts, 300 test questions with judgements. The claims have the
          license CC BY 4.0, the abstracts ODC-By 1.0. The BEIR page names CC BY-SA 4.0 for its copy.
-         The vectors come from all-MiniLM-L6-v2 (384 numbers, Apache-2.0), run here with ONNX.
+nfcorpus BEIR NFCorpus: 3,633 medical abstracts, 323 test questions. "Free to use for academic purposes",
+         say its authors. Only ranks.py uses it. The judgements come from links on a website, not from people
+         who judged each answer.
+         The vectors of both come from all-MiniLM-L6-v2 (384 numbers, Apache-2.0), run here with ONNX.
 """
 import argparse
 import hashlib
@@ -28,6 +31,10 @@ DOWNLOADS = {
     "scifact.zip": (
         "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip",
         "536e14446a0ba56ed1398ab1055f39fe852686ecad24a6306c80c490fa8e0165",
+    ),
+    "nfcorpus.zip": (
+        "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/nfcorpus.zip",
+        "efe5be03f8c5b86a5870102d0599d227c8c6e2484328e68c6522560385671b0b",
     ),
     "model.onnx": (f"{MODEL}/onnx/model.onnx", "6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452"),
     "tokenizer.json": (f"{MODEL}/tokenizer.json", "be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037"),
@@ -96,30 +103,40 @@ def embed(texts: list[str], downloads: pathlib.Path) -> np.ndarray:
     return unit(vectors)
 
 
-def scifact(downloads: pathlib.Path, out: pathlib.Path, count: int | None) -> None:
-    with zipfile.ZipFile(download("scifact.zip", downloads)) as archive:
-        documents = [json.loads(line) for line in archive.read("scifact/corpus.jsonl").splitlines()]
-        questions = {q["_id"]: q["text"] for q in map(json.loads, archive.read("scifact/queries.jsonl").splitlines())}
-        lines = archive.read("scifact/qrels/test.tsv").decode("utf-8").splitlines()[1:]
-    judged: dict[str, dict[str, int]] = {}
-    for line in lines:
-        question, document, judgement = line.split("\t")
-        judged.setdefault(question, {})[document] = int(judgement)
+def beir(name: str, downloads: pathlib.Path, out: pathlib.Path, count: int | None) -> None:
+    with zipfile.ZipFile(download(f"{name}.zip", downloads)) as archive:
+        documents = [json.loads(line) for line in archive.read(f"{name}/corpus.jsonl").splitlines()]
+        questions = {q["_id"]: q["text"] for q in map(json.loads, archive.read(f"{name}/queries.jsonl").splitlines())}
+        judged, more_judged = (read_judgements(archive, f"{name}/qrels/{part}.tsv") for part in ("test", "train"))
     if count is not None:  # for a trial: the judged documents first, and few questions
-        judged = dict(list(judged.items())[:20])
+        judged, more_judged = dict(list(judged.items())[:20]), {}
         wanted = {document for documents_ in judged.values() for document in documents_}
-        documents = sorted(documents, key=lambda d: d["_id"] not in wanted)[:count]
+        documents = sorted(documents, key=lambda d: d["_id"] not in wanted)[:max(count, len(wanted))]
     number = {document["_id"]: i for i, document in enumerate(documents)}
     texts = [f"{document['title']} {document['text']}".strip() for document in documents]  # as BEIR joins them
-    query_texts = [questions[question] for question in judged]
-    judgements = [{str(number[d]): j for d, j in documents_.items()} for documents_ in judged.values()]
-    save(out, embed(texts, downloads), embed(query_texts, downloads),
-         {"texts": texts, "query_texts": query_texts, "judgements": judgements})
+
+    def question_files(prefix: str, judged: dict) -> dict:
+        judgements = [{str(number[d]): j for d, j in documents_.items()} for documents_ in judged.values()]
+        return {f"{prefix}query_texts": [questions[question] for question in judged], f"{prefix}judgements": judgements}
+
+    test, train = question_files("", judged), question_files("train_", more_judged)
+    save(out, embed(texts, downloads), embed(test["query_texts"], downloads), {"texts": texts, **test, **train})
+    if more_judged:  # more questions about the same documents. Only ranks.py uses them
+        np.save(out / "train_queries.npy", embed(train["train_query_texts"], downloads))
+
+
+def read_judgements(archive: zipfile.ZipFile, name: str) -> dict[str, dict[str, int]]:
+    """question -> document -> judgement"""
+    judged: dict[str, dict[str, int]] = {}
+    for line in archive.read(name).decode("utf-8").splitlines()[1:]:
+        question, document, judgement = line.split("\t")
+        judged.setdefault(question, {})[document] = int(judgement)
+    return judged
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("data", choices=["glove", "scifact"])
+    parser.add_argument("data", choices=["glove", "scifact", "nfcorpus"])
     parser.add_argument("--source", type=pathlib.Path)
     parser.add_argument("--downloads", type=pathlib.Path)
     parser.add_argument("--out", type=pathlib.Path, required=True)
@@ -128,7 +145,7 @@ def main() -> None:
     if options.data == "glove":
         glove(options.source, options.out, options.rows)
     else:
-        scifact(options.downloads, options.out, options.rows)
+        beir(options.data, options.downloads, options.out, options.rows)
 
 
 if __name__ == "__main__":
