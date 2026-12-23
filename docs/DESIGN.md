@@ -233,6 +233,8 @@ One flush runs at a time, in order. At most 2 sealed memtables wait. If the curr
 - Merges, graph builds and purges share one queue, one job at a time. Flushes have their own worker.
 
 **Memory budget.** One budget covers memtables, segments, graphs and merges. It keeps space for one merge of the largest size, and for deletes, before it accepts other writes.
+**Requests that wait.** The words of a row take up to 24 times the bytes of its text for a moment, and up to 47 times for Chinese signs. So a put or set reserves an estimate (48 times) before it cuts the words of a row, and then keeps only what the row really needs, until its answer. If the budget has no room for that, the request is not refused yet. Only one such request at a time goes on without a reservation, and the committer then asks the budget for its exact size. So all callers together hold at most the budget plus one request.
+
 In memory: ids, metadata, keyword index, full vectors, codes and graphs. Text is read from the file when needed.
 
 ## 9. Vector search

@@ -1,9 +1,11 @@
-// Failed allocations in the thread pool. The caller of parallel_for gets the exception, and nobody
-// uses `body` after that.
+// Failed allocations in the thread pool and in the test hooks. The caller of parallel_for gets the
+// exception, and nobody uses `body` after that. The hooks throw nothing.
 #include <atomic>
 #include <chrono>
+#include <string>
 #include <thread>
 
+#include "base/plant.h"
 #include "base/thread_pool.h"
 #include "failing_new.h"
 #include "test_util.h"
@@ -78,3 +80,28 @@ TEST_CASE("a pool that cannot start all its threads ends those that run, and pas
   }
   CHECK(failed >= 4);  // the list, and something for each thread
 }
+
+#if defined(VW_TEST_HOOKS)
+TEST_CASE("the test hooks never throw, and a name that found no memory is counted") {
+  const uint64_t before = hooks::lost_names();
+  static_cast<void>(hooks::plant_is_on("a planted bug that was seen before"));
+  hooks::hit_probe("a probe that was seen before");
+  {
+    const FailingNew all(1, INT64_MAX);
+    CHECK_FALSE(hooks::plant_is_on("a planted bug that was seen before"));  // needs no memory
+    hooks::hit_probe("a probe that was seen before");
+  }
+  CHECK(hooks::lost_names() == before);
+  CHECK(hooks::probe_count("a probe that was seen before") == 2);
+  bool is_on = true;
+  {
+    const FailingNew all(1, INT64_MAX);
+    is_on = hooks::plant_is_on("a planted bug with a long name, seen without memory");
+    hooks::hit_probe("a probe with a long name, seen without memory");
+  }
+  CHECK_FALSE(is_on);
+  CHECK(hooks::lost_names() == before + 2);
+  CHECK(hooks::seen_plants().back() == "(" + std::to_string(before + 2) + " times a name found no memory)");
+  CHECK(hooks::probe_count("a probe with a long name, seen without memory") == 0);
+}
+#endif
