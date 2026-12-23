@@ -65,6 +65,7 @@ TEST_CASE("a backup is the same database, and the source does not change") {
   CHECK(copy->stats().seq == seq);
   CHECK(contents(*copy) == before);
   CHECK(copy->stats().collections.at("docs").graphs == 1);
+  CHECK(copy->stats().recovery.clean_end);  // the copy proves its whole log, as after a close
   // It is alive, and it has no connection with the source.
   must(copy->put("docs", {numbered_row("only here", 1)}));
   CHECK(m.number_of("only here") == -1);

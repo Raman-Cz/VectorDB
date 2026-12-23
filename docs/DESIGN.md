@@ -110,7 +110,7 @@ File name: `<number>.wal`. Integers are little-endian.
 - The secret bytes are in the manifest, and a copy is in the header of every log file. No client ever sees them. Without them, stored data could look like a group. A client could guess the 64 bits of one proof with a chance of 1 in 2^64.
 - The file number and the position are part of the proof but are not stored. A copy of a group in any other place is then never valid, for example inside a row that holds a copy of a log file.
 - **Seal:** after 200 ms without writes, and at close: sync the log, write one empty group with the new `durable_group`, sync again. A close also seals a log without any group. So the newest log of a closed database always ends with a seal.
-- **Close:** after its seal, a close publishes the manifest once more, and `durable_group` is then the number of this seal. If the log loses its end later, the manifest proves it (rule 5 below). If this publish fails, the close gives the error, but every write is safe. All other publishes never name a seal, only the group before it. So an open can tell a close from a pause.
+- **Close:** after its seal, a close publishes the manifest once more, and `durable_group` is then the number of this seal. If the log loses its end later, the manifest proves it (rule 5 below). If this publish fails, the close gives the error, but every write is safe. A backup does the same in its copy. All other publishes never name a seal, only the group before it. So an open can tell a close from a pause.
 
 **Rotation** (start of a new file)
 1. If the old file has groups that are not synced, sync it. The log module refuses to start a new file before that, because the header of the new file proves it.
