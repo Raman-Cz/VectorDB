@@ -9,6 +9,7 @@
 #include "engine/memtable.h"
 #include "engine/prepare.h"
 #include "engine/segment.h"
+#include "../unit/engine_test_content.h"
 #include "fuzz_files.h"
 #include "fuzz_sections.h"
 #include "store/manifest.h"

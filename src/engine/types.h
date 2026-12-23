@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -90,8 +91,12 @@ struct Include {
   bool metadata = false;
 };
 
+// Takes the rows of a long answer one by one, so that nobody must hold all of them. False means that
+// the caller has enough. Then the engine reads no further row.
+using TakeRow = std::function<bool(Row)>;
+
 struct GetResult {
-  std::vector<Row> rows;  // in the order of the request
+  std::vector<Row> rows;  // in the order of the request; empty if a TakeRow got them
   std::vector<std::string> missing;
   uint64_t seq = 0;
 };
@@ -104,7 +109,7 @@ struct ListRequest {
   Include include;
 };
 struct ListResult {
-  std::vector<Row> rows;  // in id order (bytes)
+  std::vector<Row> rows;  // in id order (bytes); empty if a TakeRow got them
   std::optional<std::string> next;
   uint64_t total = 0;     // all rows that match, over all pages
   uint64_t seq = 0;
@@ -128,9 +133,10 @@ struct SearchHit {
   std::optional<float> vector_score;
   std::optional<float> text_score;
 };
+using TakeHit = std::function<bool(SearchHit)>;  // like TakeRow
 enum class Method { kScan, kGraph, kMixed };
 struct SearchResponse {
-  std::vector<SearchHit> hits;
+  std::vector<SearchHit> hits;  // empty if a TakeHit got them
   uint64_t expected = 0;
   bool exact = true;
   Method method = Method::kScan;
@@ -170,8 +176,8 @@ struct Stats {
   uint64_t memory_budget = 0;
   uint64_t waiting_memtables = 0;
   std::string job_error;  // of the last merge, graph build or purge step; empty if it worked
-  // Old files that wait for their removal, because a backup holds them or the disk refused it. They
-  // can hold deleted rows.
+  // Old files that wait for their removal: a search with an old snapshot or a backup still reads
+  // them, or the disk refused it. They can hold deleted rows.
   uint64_t old_files = 0;
   RecoveryReport recovery;
   std::map<std::string, CollectionStats> collections;

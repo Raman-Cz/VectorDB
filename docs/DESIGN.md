@@ -187,7 +187,7 @@ Marks have no files of their own. They cost at most one bit for each row. A merg
 3. It syncs the folder.
 4. If any log group is not synced, it syncs the log. Then it builds the manifest with **every mark known now**. *Without the sync, a merge could drop an old row because of a newer write that a power cut then removes. Looking at the marks is not enough, because a merge removes a row together with its mark.*
 5. It writes `MANIFEST.tmp`, syncs it, renames it to `MANIFEST` and syncs the folder.
-6. It installs the new snapshot. Only now does it delete files that the manifest no longer lists.
+6. It installs the new snapshot. Only now does it delete files that the manifest no longer lists. A segment that a search, a job or a backup still uses keeps its file until that use ends (D33).
 7. It syncs the folder. Only now may it report them as gone.
 
 Only a flush or a recovery changes `flushed_seq`.
@@ -232,13 +232,17 @@ One flush runs at a time, in order. At most 2 sealed memtables wait. If the curr
 **Merge.** A worker joins segments without the rows that were marked at its start.
 - Level = `floor(log8(bytes / 32 MiB))`, at least 0. Eight segments of one level are merged.
 - A segment is also rewritten at 20% marked rows, when its oldest mark reaches the purge age (**7 days** by default), or when it holds a dropped field.
-- Largest segment: 1 GiB, 1,000,000 rows, or one fifth of the memory budget, whichever is smallest. Larger merges do not happen.
+- Largest segment: 1 GiB, 1,000,000 rows, or one fifth of the memory budget, whichever is smallest. Larger merges do not happen. The same limit in bytes counts for the memory that the merge needs.
 - Merges, graph builds and purges share one queue, one job at a time. Flushes have their own worker.
 
-**Memory budget.** One budget covers memtables, segments, graphs and merges. It keeps space for one merge of the largest size, and for deletes, before it accepts other writes.
+**Memory budget.** One budget covers memtables, segments, graphs, merges and flushes. It keeps space for one merge of the largest size, and for deletes, before it accepts other writes.
+- **A new segment is written one part at a time.** The writer asks for a text, a vector field or an index when it needs it. So a build holds one vector field and one text at most, and not the whole segment.
+- **Before a merge starts, it reserves the memory for the new segment and for the work.** Without that memory it does not start. `job_error` in the stats says why, and the merge is tried again later.
+- **A flush counts its memory in the same way, but it never waits.** It is the way to get memory back.
+
 **Requests that wait.** The words of a row take up to 24 times the bytes of its text for a moment, and up to 47 times for Chinese signs. So a put or set reserves an estimate (48 times) before it cuts the words of a row, and then keeps only what the row really needs, until its answer. If the budget has no room for that, the request is not refused yet. Only one such request at a time goes on without a reservation, and the committer then asks the budget for its exact size. So all callers together hold at most the budget plus one request.
 
-In memory: ids, metadata, keyword index, full vectors, codes and graphs. Text is read from the file when needed.
+In memory: ids, metadata, keyword index, full vectors, codes and graphs. Text is read from the file when needed. The file is open only during that read (D33).
 
 ## 9. Vector search
 
@@ -293,8 +297,8 @@ A filter asks the time limit while it runs. After a stop, only rows that were ch
 **Purge** is a job in the merge queue, so no merge runs at the same time.
 1. Flush.
 2. Rewrite every segment that holds a marked row or a dropped field.
-3. Publish with `purge started` up to the seq **of the flush in step 1**. Delete the old files and logs. Sync the folder.
-4. Wait until no search, backup or waiting sample uses the old files.
+3. Publish with `purge started` up to the seq **of the flush in step 1**.
+4. Wait until no search, backup or waiting sample uses the old files. Delete them and the old logs. Sync the folder.
 5. Check that every data file in the folder is listed in the manifest, or belongs to a flush that is running now. Otherwise wait and check again.
 6. Publish `purge complete` up to the same seq. The stats show it as `purged_seq`.
 
@@ -345,6 +349,9 @@ A backup needs no flush. It costs up to 256 MiB of log for each live log.
 - If other programs fill the disk, an open can fail, because it must write the rows of the log. No data is lost. Free some space and open again.
 - A backup has the same database id and file numbers as the original. Do not copy single files from one folder to the other.
 - Do not place the folder in a synced or network folder.
+- The server reads the head of a request with a thread of its own. A client that sends half a head, or that sends many requests and reads no answer, holds this thread for up to 5 s. 136 such clients at once can delay everybody, also `health` and `stats`. The HTTP library has no way to limit this.
+- Idle connections hold no thread, but each one needs an open file. Connections may use half of the files of the process. Above that, the server closes a new connection at once, and it does not close an idle one early, because the HTTP library cannot do this. Idle ones end after 5 s.
+- The answers have no common memory limit. 128 clients that all ask for 64 MiB at once need 8 GiB.
 
 ## 16. Tests
 

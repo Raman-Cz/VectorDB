@@ -77,6 +77,13 @@ struct FieldList {
   }
   friend bool operator==(const FieldList&, const FieldList&) = default;
 };
+// The order in which a FieldFinder is fast.
+inline std::vector<const store::IndexedField*> fields_by_name(const store::Schema& schema) {
+  std::vector<const store::IndexedField*> fields;
+  for (const store::IndexedField& field : schema.fields) fields.push_back(&field);
+  std::ranges::sort(fields, {}, [](const store::IndexedField* field) -> const std::string& { return field->name; });
+  return fields;
+}
 inline bool contains(const std::vector<uint32_t>& rising, uint32_t field) {
   return std::binary_search(rising.begin(), rising.end(), field);
 }
@@ -109,7 +116,9 @@ inline void write_bits(ByteWriter& out, const Bitmap& rows) {
 inline Result<Bitmap> read_bits(ByteReader& in, uint32_t rows) {
   const ByteSpan bits = in.get_bytes((uint64_t{rows} + 7) / 8);
   if (!in.ok()) return damaged("the list of rows with a text is too short");
-  if (rows % 8 != 0 && (bits.back() >> (rows % 8)) != 0) return damaged("the list of rows with a text names a row that does not exist");
+  if (rows % 8 != 0 && (bits.back() >> (rows % 8)) != 0) {
+    return damaged("the list of rows with a text names a row that does not exist");
+  }
   Bitmap out(rows);
   for (uint32_t row = 0; row < rows; ++row) {
     if (((bits[row / 8] >> (row % 8)) & 1U) != 0) out.set(row);

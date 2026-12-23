@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <filesystem>
 #include <functional>
 #include <random>
 #include <thread>
@@ -23,21 +22,27 @@ double seconds_of(const std::function<void()>& work) {
   return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
 
-// The largest growth of the heap while `work` runs, looked at every 20 milliseconds.
-uint64_t peak_of(const std::function<void()>& work) {
-  const uint64_t before = heap_in_use();
+// The largest growth of the heap and of the budget while `work` runs, looked at every 20 milliseconds.
+struct Peak {
+  uint64_t real = 0;
+  uint64_t reserved = 0;
+};
+Peak peak_of(const Database& db, const std::function<void()>& work) {
+  const uint64_t heap = heap_in_use();
+  const uint64_t used = db.stats().memory_used;
   std::atomic<bool> done{false};
-  uint64_t peak = before;
+  Peak peak;
   std::thread look([&] {
     while (!done) {
-      peak = std::max(peak, heap_in_use());
+      peak.real = std::max(peak.real, std::max(heap_in_use(), heap) - heap);
+      peak.reserved = std::max(peak.reserved, std::max(db.stats().memory_used, used) - used);
       std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
   });
   work();
   done = true;
   look.join();
-  return peak - before;
+  return peak;
 }
 
 Options large_options() {
@@ -77,22 +82,16 @@ struct Loaded {
     must(db->create_collection(spec));
     for (int part = 0; part < parts; ++part) put_part(*db, kPart, part, dim);
   }
-  uint64_t file_bytes(const std::string& ending) const {
-    uint64_t bytes = 0;
-    for (const auto& file : std::filesystem::directory_iterator(folder.path() + "/db")) {
-      if (file.path().string().ends_with(ending)) bytes += file.file_size();
-    }
-    return bytes;
-  }
   TempFolder folder;
   Options options = large_options();
   std::shared_ptr<Database> db;
 };
 
-void measured_step(Database& db, const std::string& what, uint64_t reserved) {
+void measured_step(Database& db, const std::string& what) {
   double seconds = 0;
-  const uint64_t peak = peak_of([&] { seconds = seconds_of([&] { REQUIRE_OK(db.run_step(Step::kMergeBuild)); }); });
-  MESSAGE(what << ": " << seconds << " s, real peak " << (peak >> 20) << " MiB, reserved " << (reserved >> 20) << " MiB");
+  const Peak peak = peak_of(db, [&] { seconds = seconds_of([&] { REQUIRE_OK(db.run_step(Step::kMergeBuild)); }); });
+  MESSAGE(what << ": " << seconds << " s, real peak " << (peak.real >> 20) << " MiB, reserved " << (peak.reserved >> 20)
+               << " MiB");
 }
 
 }  // namespace
@@ -100,7 +99,7 @@ void measured_step(Database& db, const std::string& what, uint64_t reserved) {
 TEST_CASE("speed: a merge of 96,000 rows, and its memory" * doctest::skip()) {
   for (const uint32_t dim : {4U, 384U}) {
     Loaded m(dim, 8);
-    measured_step(*m.db, std::to_string(dim) + " numbers, merge", m.file_bytes(".seg"));
+    measured_step(*m.db, std::to_string(dim) + " numbers, merge");
     REQUIRE_OK(m.db->run_step(Step::kMergePublish));
     CHECK(m.db->stats().collections.at("docs").segments == 1);
   }
@@ -110,7 +109,7 @@ TEST_CASE("speed: a graph of 12,000 rows, its memory, and a close during the bui
   for (const uint32_t dim : {4U, 384U}) {
     const std::string where = std::to_string(dim) + " numbers, ";
     Loaded m(dim, 1);
-    measured_step(*m.db, where + "graph", uint64_t{kPart} * kGraphBuildBytes);
+    measured_step(*m.db, where + "graph");
     REQUIRE_OK(m.db->close());
     m.options.manual = false;
     for (const int wait_ms : {100, 500}) {

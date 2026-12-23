@@ -273,11 +273,9 @@ Status Committer::note_failed_flush(const Status& error) {
 }
 
 void Committer::retire(std::vector<LiveSegment> gone) {
-  std::erase_if(retired_, [](const auto& file) { return file.expired(); });
   for (const LiveSegment& segment : gone) {
-    shared_.unused.add(store::file_name(store::FileKind::kSegment, segment.entry.number));
+    shared_.unused.add(store::file_name(store::FileKind::kSegment, segment.entry.number), segment.file->in_use());
     for (const auto& [field, number] : segment.entry.graphs) shared_.unused.add(store::file_name(store::FileKind::kGraph, number));
-    retired_.push_back(segment.file->in_use());
   }
 }
 

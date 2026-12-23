@@ -42,13 +42,69 @@ Result<Row> read_row(const CollectionView& view, RowPlace place, Include include
   return out;
 }
 
+namespace {
+
+// A value in memory is much larger than in a file: a list of 1,000 nulls has 1 KB there.
+uint64_t memory_of(const filter::Value& value) {
+  uint64_t bytes = sizeof(value);
+  if (const auto* text = std::get_if<std::string>(&value.data)) bytes += text->size();
+  if (const auto* list = std::get_if<filter::List>(&value.data)) {
+    for (const filter::Value& item : *list) bytes += memory_of(item);
+  }
+  if (const auto* object = std::get_if<filter::Object>(&value.data)) {
+    for (const auto& [name, item] : *object) bytes += sizeof(name) + name.size() + memory_of(item);
+  }
+  return bytes;
+}
+
+uint64_t memory_of(const Row& row) {
+  uint64_t bytes = sizeof(row) + row.id.size();
+  for (const auto& [name, values] : row.vectors) bytes += values.size() * sizeof(float);
+  for (const auto& [name, text] : row.texts) bytes += text.size();
+  for (const auto& [name, value] : row.metadata) bytes += sizeof(name) + name.size() + memory_of(value);
+  return bytes;
+}
+
+// Gives the rows of an answer to `take`, or collects them.
+class RowsOut {
+ public:
+  RowsOut(const TakeRow& take, std::vector<Row>& rows) : take_(take), rows_(rows) {}
+  // False: the answer ends with this row.
+  bool add(Row row) {
+    if (take_) return take_(std::move(row));
+    full_ = !size_.add(row);
+    rows_.push_back(std::move(row));
+    return !full_;
+  }
+  bool is_full() const { return full_; }  // of the memory limit, not because `take` has enough
+
+ private:
+  const TakeRow& take_;
+  std::vector<Row>& rows_;
+  AnswerSize size_;
+  bool full_ = false;
+};
+
+}  // namespace
+
+bool AnswerSize::add(const Row& row) {
+  bytes_ += memory_of(row);
+  return bytes_ <= kMaxAnswerBytes || VW_PLANT("engine.answer_without_limit");
+}
+
+Status too_large_answer(const std::string& what) {
+  return Status(Code::kTooLarge, "the answer takes more than 64 MiB. Ask for fewer " + what +
+                                     ", or for fewer parts of each row");
+}
+
 Result<GetResult> get_rows(const Snapshot& snapshot, const std::string& collection,
-                           const std::vector<std::string>& ids, Include include) {
+                           const std::vector<std::string>& ids, Include include, const TakeRow& take) {
   VW_ASSIGN(const CollectionView* view, snapshot.collection(collection));
   if (ids.size() > kMaxRowsPerRequest) return Status(Code::kTooLarge, "one request can ask for at most 10,000 ids");
   for (const std::string& id : ids) VW_TRY(check_id(id));
   GetResult result;
   result.seq = snapshot.seq;
+  RowsOut out(take, result.rows);
   for (const std::string& id : ids) {
     const std::optional<RowPlace> place = find_row(*view, id, snapshot.seq);
     if (!place) {
@@ -56,12 +112,50 @@ Result<GetResult> get_rows(const Snapshot& snapshot, const std::string& collecti
       continue;
     }
     VW_ASSIGN(Row row, read_row(*view, *place, include));
-    result.rows.push_back(std::move(row));
+    if (out.add(std::move(row))) continue;
+    if (out.is_full()) return too_large_answer("ids");
+    break;
   }
   return result;
 }
 
-Result<ListResult> list_rows(const Snapshot& snapshot, const std::string& collection, const ListRequest& request) {
+namespace {
+
+// Finds the first ids of a list behind `after`. It keeps only `size` of them at any time.
+class Page {
+ public:
+  using Entry = std::pair<std::string_view, RowPlace>;
+  Page(const std::string& after, size_t size) : after_(after), size_(size) {}
+
+  void add(std::string_view id, RowPlace place) {
+    if (id < after_ || (id == after_ && !repeat_last_)) return;
+    if (entries_.size() == size_) {
+      if (id >= entries_.front().first) return;
+      std::pop_heap(entries_.begin(), entries_.end(), by_id);
+      entries_.pop_back();
+    }
+    entries_.emplace_back(id, place);
+    std::push_heap(entries_.begin(), entries_.end(), by_id);
+  }
+  // In id order. This ends the use of the object.
+  std::vector<Entry> take() {
+    std::sort_heap(entries_.begin(), entries_.end(), by_id);
+    return std::move(entries_);
+  }
+
+ private:
+  static bool by_id(const Entry& a, const Entry& b) { return a.first < b.first; }
+
+  const std::string_view after_;
+  const size_t size_;
+  const bool repeat_last_ = VW_PLANT("engine.list_repeats_last_id");
+  std::vector<Entry> entries_;  // a heap: the largest id is in front
+};
+
+}  // namespace
+
+Result<ListResult> list_rows(const Snapshot& snapshot, const std::string& collection, const ListRequest& request,
+                             const TakeRow& take) {
   VW_ASSIGN(const CollectionView* view, snapshot.collection(collection));
   if (request.limit == 0) return invalid("limit must be at least 1");
   if (request.limit > kMaxRowsPerRequest) return Status(Code::kTooLarge, "limit can be at most 10,000");
@@ -74,11 +168,7 @@ Result<ListResult> list_rows(const Snapshot& snapshot, const std::string& collec
 
   ListResult result;
   result.seq = snapshot.seq;
-  // The first ids of this page and one more, which says if there is a next page. The largest id is
-  // in front.
-  using Entry = std::pair<std::string_view, RowPlace>;
-  const auto by_id = [](const Entry& a, const Entry& b) { return a.first < b.first; };
-  std::vector<Entry> page;
+  Page first_rows(request.after, size_t{request.limit} + 1);  // one more says if there is a next page
   for (uint32_t i = 0; i < view->sources.size(); ++i) {
     const RowSource& source = *view->sources[i];
     Bitmap& matching = rows.sources[i].matching;
@@ -88,27 +178,21 @@ Result<ListResult> list_rows(const Snapshot& snapshot, const std::string& collec
       matching &= without;
     }
     result.total += matching.count();
-    const bool repeat_last = VW_PLANT("engine.list_repeats_last_id");
-    matching.for_each([&](uint32_t row) {
-      const std::string_view id = source.id(row);
-      if (id <= request.after && !(repeat_last && id == request.after)) return;
-      if (page.size() > request.limit) {
-        if (id >= page.front().first) return;
-        std::pop_heap(page.begin(), page.end(), by_id);
-        page.pop_back();
-      }
-      page.emplace_back(id, RowPlace{i, row});
-      std::push_heap(page.begin(), page.end(), by_id);
-    });
+    matching.for_each([&](uint32_t row) { first_rows.add(source.id(row), {i, row}); });
   }
-  std::sort_heap(page.begin(), page.end(), by_id);
-  const bool has_next = page.size() > request.limit;
+  std::vector<Page::Entry> page = first_rows.take();
+  RowsOut out(take, result.rows);
+  bool has_next = page.size() > request.limit;
   if (has_next) page.pop_back();
-  for (const auto& [id, place] : page) {
+  for (size_t i = 0; i < page.size(); ++i) {
+    const auto& [id, place] = page[i];
     VW_ASSIGN(Row row, read_row(*view, place, request.include));
-    result.rows.push_back(std::move(row));
+    const bool more = out.add(std::move(row));
+    const bool is_last = i + 1 == page.size();
+    if (!more && !is_last && !VW_PLANT("engine.short_page_is_the_last")) has_next = true;
+    if ((!more || is_last) && has_next) result.next = std::string(id);
+    if (!more) break;
   }
-  if (has_next) result.next = result.rows.back().id;
   return result;
 }
 
@@ -116,7 +200,8 @@ Result<std::vector<RowPlace>> rows_that_match(const CollectionView& view, uint64
   VW_TRY(filter::check_filter(filter));
   for (const std::string& field : filter::fields_of(filter)) {
     if (field_named(view.schema->fields, field) != nullptr || VW_PLANT("engine.delete_by_undeclared_field")) continue;
-    return Status(Code::kNotFound, "a delete by filter can use declared fields only, and " + field + " is not declared");
+    return Status(Code::kNotFound, "a delete by filter can use declared fields only, and " + field +
+                                       " is not declared");
   }
   VW_ASSIGN(const Matching rows, match_rows(view, seq, filter, {}));
   std::vector<RowPlace> places;

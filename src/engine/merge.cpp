@@ -6,6 +6,7 @@
 
 #include "base/plant.h"
 #include "engine/flush.h"
+#include "engine/picked_content.h"
 
 namespace vw {
 
@@ -40,58 +41,72 @@ bool many_marks(const LiveSegment& segment) {
   return marked > 0 && marked * (VW_PLANT("engine.rewrites_too_late") ? 4 : 5) >= segment.entry.row_count;
 }
 
+// If one segment can hold all these rows, and if the merge can start.
+bool fit_together(const std::vector<LiveSegment>& segments, const store::Schema& schema, const Shared& shared) {
+  uint64_t bytes = 0;
+  uint64_t memory = 0;
+  uint64_t rows = 0;
+  for (const LiveSegment& segment : segments) {
+    const uint64_t live = segment.entry.row_count - segment.file->marked_count();
+    bytes += live_bytes(segment);
+    memory += build_memory(*segment.file, live, schema);
+    rows += live;
+  }
+  // The memory can be more than the bytes in the file. Writers keep space free for one merge of the
+  // largest size, so a larger one could wait for ever.
+  const bool can_start = memory <= shared.max_segment_bytes() || VW_PLANT("engine.merge_larger_than_the_free_memory");
+  return bytes <= shared.max_segment_bytes() && rows <= shared.options.max_segment_rows && can_start;
+}
+
 // The eight smallest of the lowest level that has eight. None if they are too large together.
-std::vector<LiveSegment> choose_level(const std::vector<LiveSegment>& usable, const Shared& shared) {
+std::vector<LiveSegment> choose_level(const std::vector<LiveSegment>& usable, const store::Schema& schema,
+                                      const Shared& shared) {
   std::map<uint32_t, std::vector<LiveSegment>> levels;
   for (const LiveSegment& segment : usable) levels[level_of(segment.entry.bytes)].push_back(segment);
   for (auto& [level, segments] : levels) {
     if (segments.size() < kMergeSegments) continue;
     std::ranges::stable_sort(segments, {}, [](const LiveSegment& s) { return live_bytes(s); });
     segments.resize(kMergeSegments);
-    uint64_t bytes = 0;
-    uint64_t rows = 0;
-    for (const LiveSegment& segment : segments) {
-      bytes += live_bytes(segment);
-      rows += segment.entry.row_count - segment.file->marked_count();
-    }
-    if (VW_PLANT("engine.merge_without_limit") || (bytes <= shared.max_segment_bytes() && rows <= shared.options.max_segment_rows)) return segments;
+    if (fit_together(segments, schema, shared) || VW_PLANT("engine.merge_without_limit")) return segments;
   }
   return {};
 }
 
 }  // namespace
 
-std::vector<LiveSegment> choose_sources(const Collection& collection, MergeRule rule, const Shared& shared, uint64_t now_ms,
-                                        const std::function<bool(const LiveSegment&)>& may_use) {
+std::vector<LiveSegment> choose_sources(const Collection& collection, MergeRule rule, const Shared& shared,
+                                        uint64_t now_ms, const std::function<bool(const LiveSegment&)>& may_use) {
   std::vector<LiveSegment> usable;
   for (const LiveSegment& segment : collection.segments) {
     if (may_use(segment)) usable.push_back(segment);
   }
-  if (rule == MergeRule::kLevel) return choose_level(usable, shared);
+  if (rule == MergeRule::kLevel) return choose_level(usable, *collection.schema, shared);
   for (const LiveSegment& segment : usable) {
-    const bool wanted = rule == MergeRule::kMustGo ? must_go(segment, *collection.schema, shared.options.purge_age_ms, now_ms) : many_marks(segment);
+    const bool wanted = rule == MergeRule::kMustGo
+                            ? must_go(segment, *collection.schema, shared.options.purge_age_ms, now_ms)
+                            : many_marks(segment);
     if (wanted) return {segment};
   }
   return {};
 }
 
 Result<RewriteResult> build_rewrite(Shared& shared, Rewrite work) {
-  // The share for the new segment. The old ones keep theirs until no snapshot uses them. The space
-  // that deletes need stays free.
-  Reservation memory;
-  if (!VW_PLANT("engine.merge_without_memory")) {
-    VW_ASSIGN(memory, shared.budget->reserve(live_bytes(work), shared.options.memory_budget / 64));
-  }
   RewriteResult out;
   std::vector<Pick> picks;
-  uint64_t count = 0;
+  uint64_t needed = 0;
   for (const LiveSegment& source : work.sources) {
     std::vector<uint32_t>& rows = out.rows.emplace_back();
     source.file->visible_rows(work.seq, source.entry.row_count).for_each([&](uint32_t row) { rows.push_back(row); });
-    count += rows.size();
-    if (!rows.empty()) picks.push_back({source.file.get(), rows});
+    if (rows.empty()) continue;
+    picks.push_back({source.file.get(), rows});
+    needed += build_memory(*source.file, rows.size(), *work.schema);
   }
-  if (count > 0) {
+  if (!picks.empty()) {
+    // The old segments keep their memory until no snapshot uses them. The space that deletes need
+    // stays free.
+    if (VW_PLANT("engine.merge_without_memory")) needed = 0;
+    const auto memory = shared.budget->reserve(needed, shared.options.memory_budget / 64);
+    if (!memory.ok()) return memory.status().with_context("a merge has not started");
     VW_ASSIGN(const uint64_t free_disk, shared.env.fs.free_space(shared.folder));
     if (free_disk < live_bytes(work) + shared.options.min_free_for_deletes) {
       return Status(Code::kResourceExhausted, "the disk has too little space for a merge");
@@ -103,7 +118,8 @@ Result<RewriteResult> build_rewrite(Shared& shared, Rewrite work) {
 }
 
 void discard(Shared& shared, const RewriteResult& result) {
-  if (!result.segment.has_value() || VW_PLANT("engine.discarded_part_stays") || VW_PLANT("engine.purge_misses_a_failed_file")) return;
+  if (VW_PLANT("engine.discarded_part_stays") || VW_PLANT("engine.purge_misses_a_failed_file")) return;
+  if (!result.segment.has_value()) return;
   shared.unused.add(store::file_name(store::FileKind::kSegment, result.segment->entry.number));
 }
 

@@ -19,14 +19,17 @@ std::weak_ptr<const void> Segment::in_use() const { return rows_; }
 
 bool Segment::has_dropped_field(const store::Schema& schema) const {
   const auto is_gone = [](uint32_t field, const auto& fields) {
-    return std::none_of(fields.begin(), fields.end(), [&](const auto& known) { return known.id == field; });
+    return std::ranges::none_of(fields, [&](const auto& known) { return known.id == field; });
   };
   const sections::FieldList& written = rows_->fields;
-  const std::vector<uint32_t> texts = rows_->file->text_fields();
-  return std::any_of(written.vectors.begin(), written.vectors.end(),
-                     [&](uint32_t f) { return is_gone(f, schema.vectors) && rows_->file->vectors(f) != nullptr; }) ||
-         std::any_of(texts.begin(), texts.end(), [&](uint32_t f) { return is_gone(f, schema.texts); }) ||
-         std::any_of(written.indexed.begin(), written.indexed.end(), [&](uint32_t f) { return is_gone(f, schema.fields); });
+  for (const uint32_t field : written.vectors) {
+    // The list also names fields without any value here. They leave nothing in the file.
+    if (is_gone(field, schema.vectors) && rows_->file->vectors(field) != nullptr) return true;
+  }
+  for (const uint32_t field : rows_->file->text_fields()) {
+    if (is_gone(field, schema.texts)) return true;
+  }
+  return std::ranges::any_of(written.indexed, [&](uint32_t field) { return is_gone(field, schema.fields); });
 }
 
 void Segment::mark(uint32_t row, uint64_t seq) {
@@ -63,19 +66,39 @@ std::span<const float> Segment::vector(uint32_t field, uint32_t row) const {
   return {vectors->set.at(*slot), vectors->set.dim};
 }
 
-Result<std::optional<std::string>> Segment::text(uint32_t field, uint32_t row) const {
-  if (!has_text(field, row)) return std::optional<std::string>();
-  VW_ASSIGN(auto text, rows_->file->text(field, row));
-  if (!text) return damaged("segment " + std::to_string(number()) + ": a text of row " + std::to_string(row) + " is missing");
-  if (!valid_utf8(*text) && !VW_PLANT("engine.segment_text_not_checked")) {
-    return damaged("segment " + std::to_string(number()) + ": a text of row " + std::to_string(row) + " is not valid UTF-8");
+Result<std::optional<std::string>> Segment::checked_text(uint32_t row, Result<std::optional<std::string>> text) const {
+  if (!text.ok()) return text;
+  const std::string name = "segment " + std::to_string(number()) + ": a text of row " + std::to_string(row);
+  if (!text.value()) return damaged(name + " is missing");
+  if (!valid_utf8(*text.value()) && !VW_PLANT("engine.segment_text_not_checked")) {
+    return damaged(name + " is not valid UTF-8");
   }
   return text;
 }
 
-bool Segment::has_text(uint32_t field, uint32_t row) const {
-  const auto words = rows_->texts.find(field);
-  return words != rows_->texts.end() && row < row_count() && words->second.present.test(row);
+Result<std::optional<std::string>> Segment::text(uint32_t field, uint32_t row) const {
+  if (!has_text(field, row)) return std::optional<std::string>();
+  return checked_text(row, rows_->file->text(field, row));
+}
+
+Result<std::unique_ptr<TextReader>> Segment::open_texts() const {
+  struct Reader final : TextReader {
+    Reader(const Segment& the_segment, store::SegmentTexts the_texts)
+        : segment(the_segment), texts(std::move(the_texts)) {}
+    Result<std::optional<std::string>> text(uint32_t field, uint32_t row) override {
+      if (!segment.has_text(field, row)) return std::optional<std::string>();
+      return segment.checked_text(row, texts.text(field, row));
+    }
+    const Segment& segment;
+    store::SegmentTexts texts;
+  };
+  VW_ASSIGN(store::SegmentTexts texts, rows_->file->open_texts());
+  return std::unique_ptr<TextReader>(std::make_unique<Reader>(*this, std::move(texts)));
+}
+
+std::optional<uint64_t> Segment::text_size(uint32_t field, uint32_t row) const {
+  if (!rows_->texts.contains(field)) return std::nullopt;  // also if the field was dropped
+  return rows_->file->text_size(field, row);
 }
 
 uint64_t Segment::written_seq(uint32_t) const { return rows_->newest_seq; }
@@ -127,8 +150,20 @@ std::shared_lock<std::shared_mutex> Segment::text_lock() const { return {}; }
 uint64_t Segment::memory_bytes() const {
   uint64_t total = rows_->memory + marks_->memory_bytes();
   // Each search that runs at the same time needs 2 more bytes for each node. This counts one.
-  for (const auto& [field, graph] : graphs_) total += graph.second->memory_bytes() + 2 * uint64_t{graph.second->nodes()};
+  for (const auto& [field, graph] : graphs_) {
+    total += graph.second->memory_bytes() + 2 * uint64_t{graph.second->nodes()};
+  }
   return total;
+}
+
+uint64_t Segment::build_bytes(const store::Schema& schema) const {
+  const auto has_no_index = [&](const store::IndexedField& field) { return !rows_->indexes.contains(field.id); };
+  const auto new_fields = static_cast<uint64_t>(std::ranges::count_if(schema.fields, has_no_index));
+  const uint64_t metadata_bytes = rows_->file->metadata_bytes();
+  const uint64_t new_indexes = most_index_bytes(row_count(), new_fields, metadata_bytes);
+  // While a segment opens, the stored form of one index is in memory too.
+  const uint64_t largest = std::max(rows_->file->largest_extra(), new_indexes);
+  return rows_->memory + row_count() * kBuildRowBytes + new_indexes + largest;
 }
 
 }  // namespace vw

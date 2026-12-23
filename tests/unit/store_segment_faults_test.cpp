@@ -160,6 +160,8 @@ TEST_CASE("many threads read one segment at the same time") {
   const SegmentContent content = content_for_faults();
   must(write_segment(fs, folder.path(), id16(1), 34, kKey, content));
   const auto reader = must(SegmentReader::open(fs, folder.path(), id16(1), 34, kKey, std::nullopt));
+  SUBCASE("through one open file") {}
+  SUBCASE("each call opens the file") { reader->close_file(); }
   std::atomic<int> wrong{0};
   std::vector<std::thread> threads;
   for (uint32_t t = 0; t < 8; ++t) {

@@ -43,7 +43,8 @@ std::optional<Id16> database_id_of_file(File& file) {
   return id;
 }
 
-Result<ContainerReader> ContainerReader::load_damaged(File& file, const FileIdentity& expected, std::vector<std::string>& faults) {
+Result<ContainerReader::Layout> ContainerReader::load_damaged(File& file, const FileIdentity& expected,
+                                                              std::vector<std::string>& faults) {
   VW_ASSIGN(const uint64_t size, file.size());
   if (size < kHeaderSize + sizeof(uint32_t) + kTailSize) return damaged("the file has only " + std::to_string(size) + " bytes");
   if (size > max_file_size(expected.kind)) return damaged("the file has " + std::to_string(size) + " bytes, and that is too many");
@@ -66,31 +67,31 @@ Result<ContainerReader> ContainerReader::load_damaged(File& file, const FileIden
   for (const FooterPlace& place : possible_places(tail_at, footer_at, footer_length)) {
     Bytes footer(place.length);
     VW_TRY(read_exact(file, place.at, footer));
-    ContainerReader reader;
-    reader.identity_ = expected;
-    reader.file_size_ = size;
-    if (!reader.parse_footer(footer, place.at).ok()) continue;
+    Layout layout;
+    layout.identity = expected;
+    layout.file_size = size;
+    if (!layout.parse_footer(footer, place.at).ok()) continue;
     if (!good_tail || crc32c(footer) != checksum) {
       faults.push_back("bytes " + std::to_string(place.at) + " to " + std::to_string(size - 1) +
                        " (the footer) are damaged. The list of the sections in it is usable");
     }
-    return reader;
+    return layout;
   }
   return damaged("the footer at the end is damaged or missing. Without it, nobody can tell good bytes from bad ones");
 }
 
 Result<ContainerReader> ContainerReader::open_damaged(std::unique_ptr<File> file, const FileIdentity& expected,
                                                       std::vector<std::string>& faults) {
-  auto reader = load_damaged(*file, expected, faults);
-  if (!reader.ok()) return reader.status().with_context(file_name(expected.kind, expected.number));
-  reader->file_ = std::move(file);
-  return reader;
+  auto layout = load_damaged(*file, expected, faults);
+  if (!layout.ok()) return layout.status().with_context(file_name(expected.kind, expected.number));
+  return ContainerReader(std::make_shared<const Layout>(std::move(layout).value()), std::move(file));
 }
 
 std::vector<ContainerReader::BadPart> ContainerReader::find_bad_parts() const {
+  const std::vector<Section>& sections = layout_->sections;
   std::vector<BadPart> parts;
   Bytes chunk;
-  for (uint64_t index = 0; index < chunk_checksums_.size(); ++index) {
+  for (uint64_t index = 0; index < layout_->chunk_checksums.size(); ++index) {
     chunk.resize(chunk_length(index));
     if (read_chunk(index, chunk).ok()) continue;
     const uint64_t at = kHeaderSize + index * kChunkSize;
@@ -100,21 +101,12 @@ std::vector<ContainerReader::BadPart> ContainerReader::find_bad_parts() const {
   // Both lists rise, so one walk over them is enough, however many parts are bad.
   size_t first = 0;
   for (BadPart& part : parts) {
-    while (first < sections_.size() && sections_[first].offset + sections_[first].length <= part.at) ++first;
-    for (size_t i = first; i < sections_.size() && sections_[i].offset < part.at + part.bytes; ++i) {
-      if (sections_[i].length > 0) part.sections.push_back(sections_[i].name);
+    while (first < sections.size() && sections[first].offset + sections[first].length <= part.at) ++first;
+    for (size_t i = first; i < sections.size() && sections[i].offset < part.at + part.bytes; ++i) {
+      if (sections[i].length > 0) part.sections.push_back(sections[i].name);
     }
   }
   return parts;
-}
-
-Result<ContainerReader::Range> ContainerReader::chunk_around(const std::string& section, uint64_t offset) const {
-  VW_ASSIGN(const Section* found, find(section));
-  if (offset >= found->length) return invalid("the position is outside of section " + section);
-  const uint64_t index = (found->offset + offset - kHeaderSize) / kChunkSize;
-  const uint64_t begin = std::max(found->offset, kHeaderSize + index * kChunkSize);
-  const uint64_t end = std::min(found->offset + found->length, kHeaderSize + (index + 1) * kChunkSize);
-  return Range{begin - found->offset, end - begin};
 }
 
 Result<uint64_t> ContainerReader::position_of(const std::string& section) const {

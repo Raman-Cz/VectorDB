@@ -63,7 +63,8 @@ Result<SearchPlan> plan_search(const store::Schema& schema, const SearchRequest&
   VW_TRY(plan_vector(schema, request, plan));
   VW_TRY(plan_text(schema, request, plan));
   plan.k = request.k;
-  if (request.vector && request.text && !VW_PLANT("engine.hybrid_sides_too_short")) plan.k = std::max(kMinSide, 4 * request.k);
+  const bool both_sides = request.vector && request.text;
+  if (both_sides && !VW_PLANT("engine.hybrid_sides_too_short")) plan.k = std::max(kMinSide, 4 * request.k);
   plan.effort = request.effort;
   plan.exact = request.exact;
   return plan;
@@ -86,16 +87,18 @@ std::vector<Found> fuse(const std::vector<RankedRow>& by_vector, const std::vect
   std::vector<Part> parts;
   const size_t first_rank = VW_PLANT("engine.ranks_start_at_zero") ? 0 : 1;
   const auto share = [&](size_t i) { return 1.0 / (kRankOffset + static_cast<double>(i + first_rank)); };
-  for (size_t i = 0; i < by_vector.size(); ++i) parts.push_back({{by_vector[i].place, 0, by_vector[i].score, {}}, share(i)});
-  for (size_t i = 0; i < by_text.size(); ++i) parts.push_back({{by_text[i].place, 0, {}, by_text[i].score}, share(i)});
+  for (size_t i = 0; i < by_vector.size(); ++i) {
+    parts.push_back({{by_vector[i].place, 0, by_vector[i].score, {}}, share(i)});
+  }
+  for (size_t i = 0; i < by_text.size(); ++i) {
+    parts.push_back({{by_text[i].place, 0, {}, by_text[i].score}, share(i)});
+  }
   // The two parts of one row come together, the vector part first.
-  std::stable_sort(parts.begin(), parts.end(), [](const Part& a, const Part& b) {
-    return std::pair(a.row.place.source, a.row.place.row) < std::pair(b.row.place.source, b.row.place.row);
-  });
+  std::ranges::stable_sort(parts, {}, [](const Part& part) { return part.row.place; });
   std::vector<Found> out;
   double sum = 0;
   for (const Part& part : parts) {
-    const bool same_row = !out.empty() && out.back().place.source == part.row.place.source && out.back().place.row == part.row.place.row;
+    const bool same_row = !out.empty() && out.back().place == part.row.place;
     sum = same_row ? sum + part.sum : part.sum;
     if (same_row) {
       out.back().text_score = part.row.text_score;
@@ -120,11 +123,11 @@ uint64_t possible_hits(const CollectionView& view, const SearchPlan& plan, bool 
   }
   uint64_t total = 0;
   for (const Bitmap& rows : by_vector.possible) total += rows.count();
+  // A row that both sides can find counts once.
+  const Bitmap none;
   for (size_t i = 0; i < by_text.possible.size(); ++i) {
-    by_text.possible[i].for_each([&](uint32_t row) {
-      const bool counted = !by_vector.possible.empty() && row < by_vector.possible[i].size() && by_vector.possible[i].test(row);
-      total += counted ? 0U : 1U;
-    });
+    const Bitmap& counted = by_vector.possible.empty() ? none : by_vector.possible[i];
+    by_text.possible[i].for_each([&](uint32_t row) { total += row < counted.size() && counted.test(row) ? 0U : 1U; });
   }
   return total;
 }
@@ -137,7 +140,7 @@ std::function<bool()> time_limit(Clock& clock, uint32_t limit_ms) {
 }  // namespace
 
 Result<SearchResponse> search_rows(const Snapshot& snapshot, const std::string& collection,
-                                   const SearchRequest& request, Clock& clock) {
+                                   const SearchRequest& request, Clock& clock, const TakeHit& take) {
   VW_ASSIGN(const CollectionView* found_view, snapshot.collection(collection));
   const CollectionView& view = *found_view;
   VW_ASSIGN(const SearchPlan plan, plan_search(*view.schema, request));
@@ -172,11 +175,19 @@ Result<SearchResponse> search_rows(const Snapshot& snapshot, const std::string& 
     for (const RankedRow& row : by_vector.best) found.push_back({row.place, row.score, row.score, {}});
     for (const RankedRow& row : by_text.best) found.push_back({row.place, row.score, {}, row.score});
   }
-  auto best = best_rows<Found>(request.k, [&](const Found& f) { return view.sources[f.place.source]->id(f.place.row); });
+  const auto id_of = [&](const Found& f) { return view.sources[f.place.source]->id(f.place.row); };
+  auto best = best_rows<Found>(request.k, id_of);
   for (const Found& row : found) best.add(row);
+  AnswerSize size;
   for (const Found& row : best.take()) {
     VW_ASSIGN(Row content, read_row(view, row.place, request.include));
-    response.hits.push_back({std::move(content), row.score, row.vector_score, row.text_score});
+    SearchHit hit{std::move(content), row.score, row.vector_score, row.text_score};
+    if (take) {
+      if (!take(std::move(hit))) break;
+      continue;
+    }
+    if (!size.add(hit.row)) return too_large_answer("hits");
+    response.hits.push_back(std::move(hit));
   }
   return response;
 }

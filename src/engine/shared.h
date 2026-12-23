@@ -13,6 +13,7 @@
 
 #include "base/budget.h"
 #include "base/checksum.h"
+#include "base/plant.h"
 #include "base/thread_pool.h"
 #include "engine/file_hold.h"
 #include "engine/new_file_fs.h"
@@ -48,43 +49,58 @@ class Health {
   std::string reason_;
 };
 
-// Files that the manifest does not name any more. A full disk can refuse to delete a file, and a
-// FileHold can protect it, so a name stays here until its file is gone. That does no harm: the next
-// open deletes such files too.
+// Files that the manifest does not name any more. A name stays here until its file is gone. That does
+// no harm: the next open deletes such files too. Three things can make a file stay:
+// - A search with an old snapshot, or a job, still uses the segment. It opens the file again for each
+//   text, so the file needs its name. A segment that is in no snapshot can never come back into one,
+//   so nobody can begin to use the file later.
+// - A FileHold protects it.
+// - The disk refuses to delete it, for example because it is full.
 class UnusedFiles {
  public:
-  void add(std::string name) {
+  // `user` is alive as long as somebody can still open the file. Without one, nobody can.
+  void add(std::string name, std::weak_ptr<const void> user = {}) {
     std::lock_guard guard(mutex_);
-    names_.push_back(std::move(name));
+    files_.push_back({std::move(name), std::move(user)});
   }
-  std::vector<std::string> names() const {
+  // The files that may be deleted now.
+  std::vector<std::string> free_names(const HeldNames& held) const {
     std::lock_guard guard(mutex_);
-    return names_;
+    std::vector<std::string> names;
+    for (const File& file : files_) {
+      if (!file.in_use(held)) names.push_back(file.name);
+    }
+    return names;
   }
   void forget(const std::string& name) {
     std::lock_guard guard(mutex_);
-    std::erase(names_, name);
+    std::erase_if(files_, [&](const File& file) { return file.name == name; });
   }
-  bool empty() const {
-    std::lock_guard guard(mutex_);
-    return names_.empty();
-  }
+  bool empty() const { return size() == 0; }
   uint64_t size() const {
     std::lock_guard guard(mutex_);
-    return names_.size();
+    return files_.size();
   }
-  bool any_in(const HeldNames& held) const {
+  bool any_in_use(const HeldNames& held) const {
     std::lock_guard guard(mutex_);
-    return std::ranges::any_of(names_, [&](const std::string& name) { return held.contains(name); });
+    return std::ranges::any_of(files_, [&](const File& file) { return file.in_use(held); });
   }
   bool any_free(const HeldNames& held) const {
     std::lock_guard guard(mutex_);
-    return std::ranges::any_of(names_, [&](const std::string& name) { return !held.contains(name); });
+    return std::ranges::any_of(files_, [&](const File& file) { return !file.in_use(held); });
   }
 
  private:
-  mutable std::mutex mutex_;  // protects names_
-  std::vector<std::string> names_;
+  struct File {
+    std::string name;
+    std::weak_ptr<const void> user;
+    bool in_use(const HeldNames& held) const {
+      return (!user.expired() && !VW_PLANT("engine.file_deleted_under_a_search")) ||
+             (held.contains(name) && !VW_PLANT("engine.hold_ignored"));
+    }
+  };
+  mutable std::mutex mutex_;  // protects files_
+  std::vector<File> files_;
 };
 
 struct Shared {
