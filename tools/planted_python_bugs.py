@@ -47,7 +47,7 @@ BUGS = [
     Bug("fork_not_checked", "_database.py", "if os.getpid() != self._process:\n            raise", "if False:\n            raise", "processes"),
     Bug("child_closes_for_the_parent", "_database.py", "if os.getpid() != self._process:\n            return", "if False:\n            return", "processes"),
     Bug("nobody_closes_at_the_end", "_database.py", "            database.close()", "            pass", "processes"),
-    Bug("nobody_closes_a_lost_database", "_database.py", "            self.close()", "            pass", "database"),
+    Bug("nobody_closes_a_lost_database", "_database.py", "free for others\n            self.close()", "free for others\n            pass", "database"),
     Bug("close_hides_the_first_error", "_database.py", "            if error is None:\n", "            if True:\n", "database"),
     Bug("nobody_hears_of_a_failed_close", "_database.py", "            if error is None:\n                raise", "            if error is None:\n                pass", "database"),
     Bug("closed_twice", "_database.py", "handle, self._handle = self._handle, 0", "handle = self._handle", "database"),
