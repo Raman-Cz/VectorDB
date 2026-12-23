@@ -15,7 +15,7 @@ vecwell is a project for learning and testing. **If you need your data tomorrow,
 
 | Take | If |
 |---|---|
-| [sqlite-vec](https://github.com/asg017/sqlite-vec) | your app has SQLite, and you have fewer than about 100,000 vectors. It compares every vector, so it misses none. SQLite brings transactions and its own keyword search |
+| [sqlite-vec](https://github.com/asg017/sqlite-vec) | your app has SQLite. It compares every vector, so it misses none, but a search takes longer with each new row. We know no fixed limit: another project tested its own scan in SQLite with [735,000 rows](docs/research/09-direction-demand.md). Measure it with your data. SQLite brings transactions and its own keyword search |
 | [pgvector](https://github.com/pgvector/pgvector) | you run Postgres. Your vectors live beside your other data, with joins, backups, replicas and user accounts |
 | [Qdrant](https://github.com/qdrant/qdrant) | you want a server for many clients or several machines. It is strong at searches with filters, and it has keyword and vector search |
 | [LanceDB](https://github.com/lancedb/lancedb) | several processes must open the same data at the same time, or you want old versions of a table. It has keyword search too |
@@ -117,7 +117,7 @@ More limits: [docs/DESIGN.md](docs/DESIGN.md) section 15 and [docs/API.md](docs/
 - **A second, simple model** of the database gets the same random requests, and every answer must agree. Its author worked from the documents, not from the engine's code.
 - **Planted bugs:** the engine holds more than 250 known mistakes that a test can switch on. For each one, a test must fail.
 - **Fuzzing** changes files and requests at random and repairs the checksums. Checked builds look for memory errors and for races between threads.
-- **A second reader** of the files, [tools/read_format.py](tools/read_format.py), follows [docs/FORMAT.md](docs/FORMAT.md) and must print the same rows as the engine.
+- **A second reader** of the files, [tools/read_format.py](tools/read_format.py), follows [docs/FORMAT.md](docs/FORMAT.md) and must print the same rows as the engine, also after a kill in the middle of a write.
 
 These tests found many faults, and they can miss others. [CONTRIBUTING.md](CONTRIBUTING.md) shows how to run them.
 

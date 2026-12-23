@@ -3,7 +3,7 @@
 vecwell 0.1 is alpha software, and no outside person has reviewed its security. Use it for data that you can lose and that others may see.
 The exact rules are in [docs/API.md](docs/API.md) section 9 and [docs/DESIGN.md](docs/DESIGN.md) section 15.
 
-**Report a problem:** the project is not published, so there is no address yet. The owner adds one here before the first release.
+**Report a problem:** there is no contact yet, because the project is not published.
 
 ## What the server protects against
 
