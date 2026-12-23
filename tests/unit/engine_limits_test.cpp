@@ -149,3 +149,20 @@ TEST_CASE("the memory of a dropped collection comes back when puts need it") {
     if (in_segments) CHECK(refused > 0);  // otherwise this test shows nothing
   }
 }
+
+TEST_CASE("the bytes of answered calls leave the queue, so writers never wait for ever") {
+  Options options = threaded(16 << 20);
+  GateMachine m(options);
+  const std::string text(4 << 20, ' ');
+  constexpr int kPuts = 24;  // each counts as 8 MiB, and the queue takes 128 MiB
+  std::atomic<int> done{0};
+  std::thread writer([&] {
+    for (int i = 0; i < kPuts; ++i) {
+      if (!m.db->put("docs", {{"r" + std::to_string(i % 3), {}, {{"body", text}}, {}}}, Durability::kOs).ok()) return;
+      ++done;
+    }
+  });
+  CHECK(becomes_true([&] { return done == kPuts; }));
+  static_cast<void>(m.db->close());  // after a mistake, it ends the wait
+  writer.join();
+}

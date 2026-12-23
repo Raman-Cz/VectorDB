@@ -224,7 +224,7 @@ void Jobs::run_committer() {
     if (answered == 0) continue;
     {
       std::lock_guard lock(mutex_);
-      queued_bytes_ -= answered;
+      if (!VW_PLANT("engine.queue_never_gets_smaller")) queued_bytes_ -= answered;
     }
     room_.notify_all();
   }
@@ -277,7 +277,7 @@ Status Jobs::build_ready() {
     if (status.ok()) retry_at_ms_ = 0;
   }
   wake_committer_.notify_one();
-  if (shared_.health.read_only()) wake_flush_callers();
+  if (shared_.health.read_only() && !VW_PLANT("engine.failed_flush_wakes_nobody")) wake_flush_callers();
   if (status.ok() || !shared_.options.manual) return status;
   std::lock_guard turn(turn_);
   return publish_built();

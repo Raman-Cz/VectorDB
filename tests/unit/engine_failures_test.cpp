@@ -80,3 +80,20 @@ TEST_CASE("an open that runs out of memory gives an error, and the folder can be
   REQUIRE_OK(m.open());
   CHECK(m.db->stats().collections.at("docs").rows == 1);
 }
+
+TEST_CASE("flush() returns at once when the flush worker fails") {
+  GateMachine m(threaded(64 << 20));
+  must(m.db->put("docs", {numbered_row("a", 1)}));
+  m.fs.set([](const std::string& what, const std::string& path) {
+    return what == "sync" && path.ends_with(".seg") ? Status(Code::kIoError, "the test fails this sync") : Status();
+  });
+  std::atomic<bool> returned{false};
+  Status flushed;
+  std::thread caller([&] {
+    flushed = m.db->flush().status();
+    returned = true;
+  });
+  CHECK(becomes_true([&] { return returned.load(); }));  // otherwise it waits for one minute
+  caller.join();
+  CHECK_CODE(flushed, Code::kReadOnly);
+}
