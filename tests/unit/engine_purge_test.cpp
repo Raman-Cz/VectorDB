@@ -100,7 +100,11 @@ TEST_CASE("a purge removes the values of a dropped field also if no row was dele
   drop.drop_vector = "w";
   must(m.db->change_schema("docs", drop));
   REQUIRE_FALSE(files_with(m.fs, bytes_of(values)).empty());
-  run_purge(m, must(m.db->purge()));
+  const uint64_t target = must(m.db->purge());
+  // The purge begins after this flush. Before it, an ordinary rewrite could do the work.
+  must(m.db->flush());
+  REQUIRE_FALSE(files_with(m.fs, bytes_of(values)).empty());
+  run_purge(m, target);
   CHECK(files_with(m.fs, bytes_of(values)).empty());
 }
 
