@@ -20,12 +20,27 @@ to the disk after a kill. A power cut can do more damage, and nothing here says 
 
 
 def main() -> None:
-    columns = [summary([json.loads(line) for line in pathlib.Path(name).read_text(encoding="utf-8").splitlines()]) for name in sys.argv[1:]]
+    files = [[json.loads(line) for line in pathlib.Path(name).read_text(encoding="utf-8").splitlines()] for name in sys.argv[1:]]
+    columns = [summary(lines) for lines in files]
     print(NOTE)
     print("| | " + " | ".join(column["Product"] for column in columns) + " |")
     print("|---|" + "---|" * len(columns))
     for row in list(columns[0])[1:]:
         print(f"| {row} | " + " | ".join(str(column[row]) for column in columns) + " |")
+    for lines in files:
+        print_cases(lines)
+
+
+def print_cases(lines: list[dict]) -> None:
+    """Each run with a problem: what was killed when, and what was seen."""
+    head = lines[0]
+    cases = [run for run in lines[1:] if "cannot_be_read" in run or "problems" in run]
+    print(f"\n## {head['product']} {head['version']}: {len(cases)} cases in {len(lines) - 1} runs\n\nRepeat: `{head['repeat']}`")
+    for run in cases:
+        kills = " Then: ".join(f"{k['phase']}, process {k['pid']} {k.get('name', '')}, {len(k.get('children', []))} children, {k['time']}." for k in run["killed"])
+        seen = run.get("cannot_be_read") or json.dumps({kind: len(rows) for kind, rows in run["problems"].items() if rows})
+        print(f"\n- **Kill {run['kill']}, folder {run['folder']}**, after {run['seconds_of_writing']} s of writing. Killed while {kills}\n"
+              f"  Seen after the restart: `{seen}`\n  Readable after one more restart: {run.get('can_be_read_after_one_more_restart', 'yes')}")
 
 
 def summary(lines: list[dict]) -> dict:

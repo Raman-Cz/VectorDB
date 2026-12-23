@@ -84,11 +84,14 @@ class Runner:
         if self.raw.exists():
             lines = [json.loads(line) for line in self.raw.read_text(encoding="utf-8").splitlines()]
             self.done = {self.key(line) for line in lines if "failed" not in line}
-        head = {"options": {k: str(v) for k, v in vars(options).items()}, "trial": options.trial, "machine": machine.facts(),
+        head = {"vecwell_commit": machine.commit_of(REPOSITORY), "options": {k: str(v) for k, v in vars(options).items()}, "trial": options.trial, "machine": machine.facts(),
                 "packages": subprocess.run(["uv", "pip", "freeze", "--python", sys.executable], capture_output=True, text=True,
                                            check=False).stdout.splitlines()}
         name = f"machine-{head['machine']['time'].replace(':', '')}.json"  # one file for each start
-        (options.out / name).write_text(json.dumps(head, indent=1), encoding="utf-8")
+        (options.out / name).write_text(self.public(json.dumps(head, indent=1)), encoding="utf-8")
+
+    def public(self, text: str) -> str:
+        return machine.without_private_paths(text, {"work": self.options.work, "data": self.options.data, "repository": REPOSITORY})
 
     @staticmethod
     def key(entry: dict) -> tuple:
@@ -162,7 +165,7 @@ class Runner:
             print(f"  FAILED: {result['failed'].strip().splitlines()[-1:]}", flush=True)
         line = {**result, **entry, "other_programs_percent": use, "trial": self.options.trial, "command": " ".join(command)}
         with open(self.raw, "a", encoding="utf-8") as file:
-            file.write(json.dumps(line, default=str) + "\n")
+            file.write(self.public(json.dumps(line, default=str)) + "\n")
         if points := [(p["recall"], p["rate"]) for p in result.get("search", []) if p["clients"] == 1]:
             print(f"  at recall 0.95, 1 client: {rate_at_recall(points, 0.95)}", flush=True)
 

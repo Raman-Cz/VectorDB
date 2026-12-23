@@ -81,6 +81,26 @@ def wait_for_quiet(timeout: float = 900.0) -> float:
     return use
 
 
+def clone_folder(source: pathlib.Path, target: pathlib.Path) -> None:
+    """A copy that shares its blocks with the original (`cp -c`), so it needs almost no space. A normal copy
+    writes the holes of a file out: a damaged index of 16 MB that claims 404 GB filled our disk."""
+    subprocess.run(["cp", "-cR", str(source), str(target)], check=True)
+
+
+def without_private_paths(text: str, folders: dict[str, pathlib.Path]) -> str:
+    """Result files go into git, so they must not show where a user keeps his files."""
+    for name, folder in folders.items():
+        for path in {str(folder), str(folder.absolute()), str(folder.resolve())} - {"."}:
+            text = text.replace(path, f"<{name}>")
+    return text.replace(str(pathlib.Path.home()), "~")
+
+
+def commit_of(repository: pathlib.Path) -> str:
+    """The commit of our own code. A `+` means that files were changed after it."""
+    command = ["git", "-C", str(repository), "describe", "--always", "--exclude=*", "--dirty=+"]
+    return subprocess.run(command, capture_output=True, text=True, check=True).stdout.strip()
+
+
 def facts() -> dict:
     """The machine and its state, for the head of a result file."""
 

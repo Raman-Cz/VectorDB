@@ -7,9 +7,12 @@ confirmed write is there. The client is the same for vecwell, Qdrant and Chroma.
 What this shows: what is there after a crash of the PROCESS. The system still writes its cache to the
 disk, so this is weaker than a power cut and says nothing about one.
 
-One line of the output is one kill. --work keeps the folder and the log of each run with a problem.
+One line of the output is one kill. For the first 3 runs with a problem, --work keeps the log, the folder, and
+"<folder>.as-killed": a clone from the moment after the kill, before any restart touched it. The seed repeats
+the plan of the run (what is written, and for how long). The exact moment inside of the server is still random.
 """
 import argparse
+import datetime
 import json
 import math
 import pathlib
@@ -19,8 +22,10 @@ import sys
 import threading
 import time
 
+import psutil
+
 from bench.common.http_client import HttpError
-from bench.common.machine import facts, stop_if_disk_is_nearly_full
+from bench.common.machine import clone_folder, facts, stop_if_disk_is_nearly_full, without_private_paths
 from bench.crash.ledger import DELETED, Ledger, Write
 from bench.crash.stores import STORES, Store
 
@@ -28,6 +33,7 @@ WRITERS = 4
 KILLS_IN_ONE_FOLDER = 20  # old files, merges and index builds only exist after some restarts
 SHORTEST_RUN, LONGEST_RUN = 0.02, 3.0  # seconds of writing before the kill
 SHARE_OF_KILLS_AT_START = 0.15  # these kills hit the server while it opens the folder
+KEPT_CASES = 3  # damaged folders to keep
 PLANTS = ("missing", "changed", "returned", "invented")
 
 
@@ -83,6 +89,7 @@ class CrashRun:
         self.store_type = STORES[options.product]
         self.kills = 0
         self.folders = 0
+        self.cases = 0
         self.out = open(options.out, "a", encoding="utf-8")
 
     def run(self) -> None:
@@ -97,7 +104,9 @@ class CrashRun:
         store.create()
         if self.folders == 1:
             self.write({"product": store.name, "version": store.version(), "setting": store.setting, "seed": self.options.seed,
-                        "writers": WRITERS, "planted": self.options.plant, "machine": facts()})
+                        "writers": WRITERS, "planted": self.options.plant, "machine": facts(),
+                        "repeat": f"python -m bench.crash.run --product {store.name} --kills {self.options.kills} "
+                                  f"--seed {self.options.seed} --work <empty folder> --out <new file>"})
         ledger, next_id = Ledger(), WRITERS
         for _ in range(KILLS_IN_ONE_FOLDER):
             if self.kills == self.options.kills:
@@ -105,10 +114,18 @@ class CrashRun:
             entry, next_id = self.write_and_kill(store, ledger, next_id)
             good = self.restart_and_check(store, ledger, entry)
             self.write(entry)
-            if not good:  # keep it for a person to look at
+            if not good:
+                self.cases += 1
                 store.server.stop()
+                if self.cases > KEPT_CASES:
+                    self.remove(folder)
                 return
         store.server.stop()
+        self.remove(folder)
+
+    @staticmethod
+    def remove(folder: pathlib.Path) -> None:
+        """The folder, its log and its clone."""
         for path in folder.parent.glob(f"{folder.name}*"):
             shutil.rmtree(path) if path.is_dir() else path.unlink()
 
@@ -119,21 +136,33 @@ class CrashRun:
         writers = [Writer(i, store, ledger, self.random.getrandbits(64), next_id + i) for i in range(WRITERS)]
         for writer in writers:
             writer.start()
+        killed = [self.describe_process(store, "writing")]
         time.sleep(run_for)
+        killed[0]["time"] = utc_now()
         store.server.kill()
         for writer in writers:
             writer.join()
         next_id = (max(writer.next_id for writer in writers) // WRITERS + 1) * WRITERS
         entry = {"kill": self.kills, "folder": self.folders, "seconds_of_writing": round(run_for, 3), "killed_at_start": False,
-                 "confirmed_requests": ledger.confirmed_requests - before, "open_requests": len(ledger.open_requests),
+                 "killed": killed, "confirmed_requests": ledger.confirmed_requests - before, "open_requests": len(ledger.open_requests),
                  "refused": [writer.refused for writer in writers if writer.refused]}
         if self.random.random() < SHARE_OF_KILLS_AT_START and self.kills < self.options.kills:
             self.kills += 1
             entry["killed_at_start"] = True
             store.server.spawn()
             time.sleep(self.random.uniform(0.0, 0.5))
+            killed.append({"phase": "opening", "pid": store.server.process.pid, "time": utc_now()})
             store.server.kill()
+        clone = store.server.folder.with_name(store.server.folder.name + ".as-killed")
+        shutil.rmtree(clone, ignore_errors=True)
+        clone_folder(store.server.folder, clone)
         return entry, next_id
+
+    @staticmethod
+    def describe_process(store: Store, phase: str) -> dict:
+        """The process that gets the kill. A child would survive it and could still write, so the result names them."""
+        process = psutil.Process(store.server.process.pid)
+        return {"phase": phase, "pid": process.pid, "name": process.name(), "children": [child.name() for child in process.children(recursive=True)]}
 
     def restart_and_check(self, store: Store, ledger: Ledger, entry: dict) -> bool:
         """False if something is wrong. Then the rows are read again after 3 s, and after a normal
@@ -188,11 +217,16 @@ class CrashRun:
             store.put(client, {99_999_999: 1})
 
     def write(self, line: dict) -> None:
-        self.out.write(json.dumps(line) + "\n")
+        self.out.write(without_private_paths(json.dumps(line), {"work": self.options.work}) + "\n")
         self.out.flush()
         if "kill" in line:
             print(f"kill {line['kill']}: {line['confirmed_requests']} confirmed requests, {line.get('rows', 'no')} rows, "
                   f"{line.get('problems') or line.get('cannot_be_read') or 'no problem'}", flush=True)
+
+
+def utc_now() -> str:
+    """The same clock and form as in the logs of the servers."""
+    return datetime.datetime.now(datetime.UTC).isoformat(timespec="milliseconds")
 
 
 def main() -> None:

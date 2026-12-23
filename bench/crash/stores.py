@@ -6,7 +6,8 @@ import numpy as np
 import orjson
 
 from bench.common.http_client import HttpClient
-from bench.common.servers import ChromaServer, QdrantServer, Server, VecwellServer
+from bench.common.machine import commit_of
+from bench.common.servers import REPOSITORY, ChromaServer, QdrantServer, Server, VecwellServer
 from bench.crash.ledger import DAMAGED
 
 DIM = 256
@@ -93,7 +94,7 @@ class VecwellStore(Store):
                 return stored
 
     def version(self) -> str:
-        return "0.1.0"
+        return f"0.1.0, commit {commit_of(REPOSITORY)}"
 
 
 class QdrantStore(Store):

@@ -28,7 +28,7 @@ class Resume(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.options = argparse.Namespace(work=pathlib.Path(folder.name) / "work", out=pathlib.Path(folder.name) / "out", trial=True)
+        self.options = argparse.Namespace(data=pathlib.Path(folder.name) / "data", work=pathlib.Path(folder.name) / "work", out=pathlib.Path(folder.name) / "out", trial=True)
         self.options.work.mkdir()
         self.options.out.mkdir()
 
