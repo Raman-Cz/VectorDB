@@ -29,13 +29,29 @@ def docs(db):
     return db.create_collection("docs", dim=2, metric="dot", text="body", fields={"tenant": "string", "year": "int"})
 
 
+_started = []
+
+
+@pytest.fixture(autouse=True)
+def no_program_outlives_its_test():
+    """A test can fail while its program still waits. Without this, the program would run for ever."""
+    yield
+    while _started:
+        program = _started.pop()
+        if program.poll() is None:
+            program.kill()
+            program.communicate()
+
+
 def start_program(code, *arguments, **options):
     """Starts another Python with this code. Its own package path is the same as ours."""
     environment = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, sys.path)))
     command = [sys.executable, "-c", textwrap.dedent(code), *map(str, arguments)]
-    return subprocess.Popen(
+    program = subprocess.Popen(
         command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, env=environment, **options
     )
+    _started.append(program)
+    return program
 
 
 def run_program(code, *arguments, seconds=60, **options):

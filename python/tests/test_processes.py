@@ -332,3 +332,19 @@ def test_kill_9_in_the_middle_of_put_many(folder, wait, durability):
         assert len(stored) in (confirmed, confirmed + 200)  # the request that ran may be there, but only all of it
         assert stored == [(f"{i:09}", [i % 1000, 1], f"word{i} " * 5, i) for i in range(len(stored))]
         assert docs.search(text=f"word{confirmed - 1}")[0].id == f"{confirmed - 1:09}"
+
+
+def test_a_program_of_a_failed_test_does_not_run_on(tmp_path):
+    here = os.path.dirname(os.path.abspath(__file__))
+    (tmp_path / "conftest.py").write_text(open(os.path.join(here, "conftest.py"), encoding="utf-8").read(), encoding="utf-8")
+    (tmp_path / "test_fails.py").write_text(
+        "from conftest import start_program\n"
+        "def test_fails():\n"
+        "    program = start_program('import time; time.sleep(600)')\n"
+        "    open('pid', 'w').write(str(program.pid))\n"
+        "    assert False\n"
+    )
+    code, output, _ = run_program("import pytest, sys; sys.exit(pytest.main(['-q', '-p', 'no:cacheprovider']))", cwd=str(tmp_path))
+    assert code == 1 and "1 failed" in output
+    with pytest.raises(ProcessLookupError):
+        os.kill(int((tmp_path / "pid").read_text()), 0)

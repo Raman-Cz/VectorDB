@@ -124,9 +124,10 @@ class Rows(List[Row]):
 class Page(List[Row]):
     """The answer of list(): a list of Row in the order of their ids, and:
 
-    next   give it as `after` to get the next page. None if this is the last page
-    total  the number of rows that match, on all pages
-    seq    the number of the last request that this answer has seen
+    next            give it as `after` to get the next page. None if this is the last page
+    total           the number of rows that match, on all pages
+    unknown_fields  names in the filter that no row has. Probably a typing mistake
+    seq             the number of the last request that this answer has seen
 
     >>> page = docs.list(limit=100)
     >>> len(page), page.total, page.next
@@ -137,6 +138,7 @@ class Page(List[Row]):
         super().__init__(Row(row) for row in answer["rows"])
         self.next: Optional[str] = answer["next"]
         self.total: int = answer["total"]
+        self.unknown_fields: List[str] = answer["unknown_fields"]
         self.seq: int = answer["seq"]
 
 
@@ -215,6 +217,19 @@ class DryRun:
     matching: int  # the rows that a delete would remove now
 
 
+@dataclass(frozen=True)
+class FolderCheck:
+    """What vecwell.check_folder() returns. `if result:` is the same as `if result.ok:`."""
+
+    ok: bool  # True: no problem
+    open_error: Optional[str]  # why vecwell.open() refuses this folder. None: it does not
+    problems: List[str]  # one text for each fault
+    notes: List[str]  # these are no faults
+
+    def __bool__(self) -> bool:
+        return self.ok  # else `if vecwell.check_folder(folder):` would be true for a damaged folder
+
+
 class VectorField(TypedDict, total=False):
     dim: int
     metric: str
@@ -239,17 +254,25 @@ class Quality(TypedDict):
     lowest_5_percent: Optional[float]  # 5% of the queries have this recall or a lower one
     sample_size: int
     enough_data: bool  # False: fewer than 100 samples
+    stopped_early: bool  # True: the time limit ended the report before the last query
     graph_searches: int  # the others were scans, which are always right
     queries_from: str  # "stored_rows" or "request"
     field: str  # the vector field
     k: int
 
 
+class Purge(TypedDict):
+    target_seq: int
+    done: bool
+    error: Optional[str]  # what holds the purge up. None: nothing
+    tries_again: bool  # True: the library tries the failed step again by itself
+
+
 class Stats(TypedDict, total=False):
     """What Database.stats() returns: a dict with these keys."""
 
-    state: str  # "ready" or "read_only"
-    reason: str  # only if the state is "read_only"
+    state: str  # see Database.health()
+    reason: str  # only if the state is not "ready"
     seq: int
     durable_seq: int  # up to here, the changes survive a power cut
     flushed_seq: int
@@ -259,4 +282,5 @@ class Stats(TypedDict, total=False):
     memory: Dict[str, int]
     job_error: Optional[str]  # why the last merge, graph or purge step failed. None: it did not
     old_files: int  # files that nobody needs, and that the library could not delete yet
+    purge: Optional[Purge]  # the newest purge. None: nobody has asked for one since the open
     collections: Dict[str, Dict[str, Any]]  # rows, deleted_rows, segments, graphs, ... of each one

@@ -98,7 +98,7 @@ def test_damage_says_what_to_do(folder):
     (segment,) = pathlib.Path(folder).glob("*.seg")
     content = segment.read_bytes()
     segment.write_bytes(content.replace(b"a text on the disk", b"a text on the disc"))
-    with pytest.raises(vecwell.Damaged, match="vecwell salvage"):
+    with pytest.raises(vecwell.Damaged, match=r"vecwell.check_folder\(.*vecwell salvage"):
         vecwell.open(folder)
     segment.write_bytes(content)
     vecwell.open(folder).close()
@@ -142,7 +142,8 @@ def test_a_failed_write_is_outcome_unknown_and_then_read_only(folder):
         """,
         folder,
     )
-    assert (code, errors) == (0, "")
+    # Nobody closed the database, so the end of the program does it, and it shows the disk error once.
+    assert (code, errors.count("Traceback"), errors.count("vecwell.ReadOnly: ")) == (0, 1, 1)
     stored = int(output)
     assert stored >= 100 and stored % 100 == 0
     with vecwell.open(folder) as db:
@@ -178,7 +179,6 @@ def test_a_full_disk_is_resource_exhausted(small_disk):
 def test_a_purge_on_a_full_disk_says_so_and_works_later(small_disk, monkeypatch, free):
     # With about 30 MB, the purge can flush, but it cannot write the large segment again. With 12 MB, it
     # cannot even flush. The exact limit moves, so test_database.py checks the two messages.
-    monkeypatch.setattr(vecwell._database, "ERROR_MUST_LAST", 1.0)
     disk = small_disk(1500)
     with vecwell.open(disk / "db") as db:
         docs = db.create_collection("docs", dim=384)
@@ -188,9 +188,11 @@ def test_a_purge_on_a_full_disk_says_so_and_works_later(small_disk, monkeypatch,
         with open(disk / "filler", "wb", buffering=0) as filler, contextlib.suppress(OSError):
             while shutil.disk_usage(disk).free > free * 1_000_000:
                 filler.write(bytes(2_000_000))
-        with pytest.raises(vecwell.ResourceExhausted):
+        with monkeypatch.context() as patch, pytest.raises(vecwell.ResourceExhausted):
+            patch.setattr(vecwell._database, "ERROR_MUST_LAST", 1.0)
             db.purge(wait=True)
         assert db.health() == "ready"
         os.remove(disk / "filler")
+        # The old error can stay in stats() until the new purge has done its work.
         assert db.purge(wait=True) == db.stats()["purged_seq"]
         assert docs.count() == 19_998

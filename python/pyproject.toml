@@ -8,8 +8,8 @@ name = "vecwell"
 description = "One local store for text and vectors: keyword and vector search together, real deletes, honest answers"
 dynamic = ["version"]
 requires-python = ">=3.9"
-license = "Apache-2.0 AND MIT"
-license-files = ["LICENSE*"]
+license = "Apache-2.0 AND MIT AND Unicode-3.0"
+license-files = ["LICENSE", "extern/NOTICES.md", "extern/*/LICENSE"]
 keywords = ["vector database", "hybrid search", "bm25", "embeddings", "embedded database"]
 classifiers = [
   "Development Status :: 3 - Alpha",
@@ -28,3 +28,8 @@ version = { attr = "vecwell._library.__version__" }
 
 [tool.mypy]
 strict = true
+
+[tool.pytest.ini_options]
+# The tests write up to 3 GB, and pytest would keep the folders of the last 3 runs. So it keeps only
+# the folder of a test that failed. This needs pytest 7.3.
+tmp_path_retention_policy = "failed"

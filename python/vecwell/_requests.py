@@ -77,17 +77,14 @@ class PackedRow(NamedTuple):
     numbers: Optional["array[float]"]  # None: every vector of the row is in `text`
 
 
-def pack_row(row: Any, position: int, take_vector: bool) -> PackedRow:
+def pack_row(row: Any, position: int) -> PackedRow:
     """Takes a copy of everything, because a generator can change and yield the same dict again."""
     if not isinstance(row, AnyMapping):
         raise InvalidArgument(
             f"a row must be a dict like {{'id': 'a', 'text': 'hello'}}, not {type(row).__name__}", row=position
         )
-    field: Optional[str] = None
-    numbers: Optional["array[float]"] = None
-    if take_vector:
-        row, field, vector = _without_vector(row)
-        numbers = None if vector is None else to_numbers(vector, position)
+    row, field, vector = _without_vector(row)
+    numbers = None if vector is None else to_numbers(vector, position)
     return PackedRow(to_json(row, position), field, numbers)
 
 
@@ -138,7 +135,7 @@ class Request:
                 numbers = array("f")
                 for row in self.rows:
                     numbers.extend(row.numbers or ())
-                answer = _library.put_vectors(handle, body, field, numbers, len(self.rows), dim)
+                answer = _library.call_with_vectors(handle, call, body, field, numbers, len(self.rows), dim)
         except Error as error:
             if error.row is not None:
                 error.row += self.first

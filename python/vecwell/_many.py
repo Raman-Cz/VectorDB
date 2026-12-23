@@ -21,10 +21,9 @@ class ManyWriter:
 
     def write(self, rows: Iterable[Any]) -> Dict[str, Any]:
         """Returns the last answer, with the counts of all of them."""
-        take_vector = self._call == "rows/put"  # the library has no call for rows/set with numbers
         try:
             for position, row in enumerate(rows):
-                self._waiting.add(pack_row(row, position, take_vector))
+                self._waiting.add(pack_row(row, position))
                 if self._waiting.is_full():
                     self._send(self._waiting)
             if self._waiting.rows or not self._total:
