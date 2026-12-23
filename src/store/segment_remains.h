@@ -69,7 +69,8 @@ class SegmentRemains {
   SegmentRemains(Token, ContainerReader file, std::vector<std::string> faults, uint32_t rows)
       : file_(std::move(file)), faults_(std::move(faults)), row_count_(rows) {}
   // kDamaged if nothing can be read, not even the number of rows.
-  static Result<std::unique_ptr<SegmentRemains>> open(Fs& fs, const std::string& folder, const Id16& database_id, uint64_t number);
+  static Result<std::unique_ptr<SegmentRemains>> open(Fs& fs, const std::string& folder, const Id16& database_id,
+                                                      uint64_t number);
   SegmentRemains(const SegmentRemains&) = delete;
   SegmentRemains& operator=(const SegmentRemains&) = delete;
 

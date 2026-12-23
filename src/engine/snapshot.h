@@ -4,6 +4,7 @@
 // Design: docs/DESIGN.md sections 8 to 11. The meaning of each call: docs/API.md sections 4 to 6.
 #pragma once
 
+#include <compare>
 #include <map>
 #include <memory>
 #include <string>
@@ -32,6 +33,7 @@ struct Snapshot {
 struct RowPlace {
   uint32_t source = 0;  // position in CollectionView::sources
   uint32_t row = 0;
+  friend auto operator<=>(const RowPlace&, const RowPlace&) = default;
 };
 std::optional<RowPlace> find_row(const CollectionView& view, std::string_view id, uint64_t seq);
 // The row as a user sees it: fields by name, and only fields of the schema. An error if a text
@@ -49,6 +51,7 @@ class AnswerSize {
  private:
   uint64_t bytes_ = 0;
 };
+Status too_large_answer(const std::string& what);  // kTooLarge; `what` is "ids" or "hits"
 
 // The three calls below put their rows into the result, or give them to `take` if there is one.
 // Without `take`, kTooLarge: the rows pass kMaxAnswerBytes. A list ends its page instead.
@@ -65,8 +68,8 @@ Result<ListResult> list_rows(const Snapshot& snapshot, const std::string& collec
 Result<SearchResponse> search_rows(const Snapshot& snapshot, const std::string& collection,
                                    const SearchRequest& request, Clock& clock, const TakeHit& take = {});
 
-// For a delete by filter and its dry run: declared fields only (else kInvalidArgument), no time
-// limit. In no special order.
+// For a delete by filter and its dry run: declared fields only (else kNotFound), no time limit. In no
+// special order.
 Result<std::vector<RowPlace>> rows_that_match(const CollectionView& view, uint64_t seq, const filter::Filter& filter);
 
 }  // namespace vw

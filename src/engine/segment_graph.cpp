@@ -23,7 +23,8 @@ Result<Bytes> read_graph_file(Fs& fs, const std::string& folder, const store::Fi
 Result<Bytes> Segment::build_graph(uint32_t field, ThreadPool& pool, const std::atomic<bool>* cancel) const {
   const SegmentVectors* vectors = rows_->vectors_of(field);
   if (vectors == nullptr) return invalid("segment " + std::to_string(number()) + " has no vector in this field");
-  VW_ASSIGN(const index::Graph graph, index::Graph::build(vectors->set, vectors->codes, index::GraphParams(), pool, cancel));
+  VW_ASSIGN(const index::Graph graph,
+            index::Graph::build(vectors->set, vectors->codes, index::GraphParams(), pool, cancel));
   ByteWriter out;
   out.put(kVersion);
   out.put(number());
@@ -52,7 +53,8 @@ Result<std::shared_ptr<Segment>> Segment::with_graph(Fs& fs, const std::string& 
   const auto segment = in.get<uint64_t>();
   const auto of_field = in.get<uint32_t>();
   if ((segment != number() || of_field != field) && !VW_PLANT("engine.graph_of_other_segment_accepted")) {
-    return damaged(name + ": the graph belongs to segment " + std::to_string(segment) + ", field " + std::to_string(of_field));
+    return damaged(name + ": the graph belongs to segment " + std::to_string(segment) + ", field " +
+                   std::to_string(of_field));
   }
   auto graph = index::Graph::read(in.get_bytes(in.remaining()), vectors->codes);
   if (!graph.ok()) return graph.status().with_context(name);

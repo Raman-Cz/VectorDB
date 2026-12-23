@@ -43,6 +43,7 @@ const Field* field_named(const std::vector<Field>& fields, const std::string& na
   }
   return nullptr;
 }
-Result<const store::VectorField*> vector_field_named(const store::Schema& schema, const std::string& name);  // kNotFound
+// kNotFound if there is none.
+Result<const store::VectorField*> vector_field_named(const store::Schema& schema, const std::string& name);
 
 }  // namespace vw
