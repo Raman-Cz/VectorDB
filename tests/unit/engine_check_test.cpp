@@ -56,10 +56,32 @@ TEST_CASE("the check works between all steps of the background work") {
   REQUIRE_OK(m.open());
   for (const Action& action : crossing_actions()) {
     CAPTURE(action.name);
-    if (action.name == "sync") continue;  // the check before it has synced the log
     REQUIRE_OK(action.run(m));
+    const uint64_t operations = m.fs.operations();
     REQUIRE_OK(m.db->check());
+    REQUIRE(m.fs.operations() == operations);
   }
+}
+
+TEST_CASE("a check syncs nothing, and it works on a database that only reads") {
+  Machine m;
+  REQUIRE_OK(m.open());
+  REQUIRE_OK(m.db->create_collection({"docs", {{"v", 2, index::Metric::kL2, ""}}, "", {}, {}}).status());
+  const auto put = [&](const std::string& id, Durability level) {
+    return m.db->put("docs", {{id, {{"v", {1, 2}}}, {}, {}}}, level);
+  };
+  REQUIRE_OK(put("a", Durability::kOs).status());
+  REQUIRE(m.db->stats().durable_seq < m.db->stats().seq);
+  const uint64_t operations = m.fs.operations();
+  m.fs.fail_sync_at(operations + 1);
+  REQUIRE_OK(m.db->check());
+  CHECK(m.fs.operations() == operations);
+  CHECK_FALSE(m.db->stats().read_only);
+  CHECK(m.db->stats().durable_seq < m.db->stats().seq);
+  m.fs.fail_write_at(operations + 1);  // a part of this group can be in the log now
+  CHECK_CODE(put("b", Durability::kDisk).status(), Code::kOutcomeUnknown);
+  REQUIRE(m.db->stats().read_only);
+  REQUIRE_OK(m.db->check());
 }
 
 TEST_CASE("the check finds one flipped bit in every file and names the file") {

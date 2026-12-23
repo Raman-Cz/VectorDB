@@ -1,5 +1,7 @@
 // The search for groups behind damaged bytes: it must find the same groups as a slow, simple
 // search, and its cost must not depend on what the blocks contain. Also: read errors.
+#include <algorithm>
+
 #include "wal/layout.h"
 #include "wal/scan.h"
 #include "wal_test_watched_fs.h"

@@ -69,8 +69,6 @@ class OpenFolders {
   std::map<Key, Entry> entries_;
 };
 
-Status not_built(const char* what) { return invalid(std::string(what) + " is not in this version yet"); }
-
 }  // namespace
 
 class Database::Impl {
@@ -243,6 +241,8 @@ Stats Database::stats() const {
   out.purged_seq = numbers.purged_seq;
   out.waiting_memtables = numbers.waiting_memtables;
   out.epoch = impl_->jobs->epoch();
+  out.job_error = impl_->jobs->job_error();
+  out.old_files = impl_->shared.unused.size();
   out.memory_used = impl_->shared.budget->used();
   out.memory_budget = impl_->shared.budget->limit();
   out.recovery = impl_->report;
@@ -278,11 +278,17 @@ Status Database::run_step(Step step) {
   return impl_->jobs->run_step(step);
 }
 
-Status Database::merge() { return not_built("merge"); }
-Result<uint64_t> Database::purge() { return not_built("purge"); }
+Status Database::merge() {
+  VW_TRY(impl_->usable());
+  return impl_->jobs->merge();
+}
+Result<uint64_t> Database::purge() {
+  VW_TRY(impl_->usable());
+  return impl_->jobs->purge();
+}
 Status Database::check() const {
   VW_TRY(impl_->usable());
-  VW_ASSIGN(const auto hold, impl_->jobs->hold_files());
+  VW_ASSIGN(const auto hold, impl_->jobs->hold_files(HoldLog::kAsItIs));
   return check_files(impl_->shared, *hold);
 }
 Status Database::backup(const std::string& target_folder) {

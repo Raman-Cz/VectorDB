@@ -80,6 +80,8 @@ class LogWriter {
   uint64_t durable_group() const { return durable_group_; }
   bool has_unsynced() const { return durable_group_ + 1 != next_group_; }
   uint64_t size() const { return offset_; }
+  // The end of the last complete group. After a failed write it is below size().
+  uint64_t complete_size() const { return complete_size_; }
 
  private:
   LogWriter() = default;
@@ -92,6 +94,7 @@ class LogWriter {
   uint64_t next_group_ = 0;
   uint64_t durable_group_ = 0;  // first_group - 1 for a new file: the older ones are safe
   uint64_t offset_ = 0;
+  uint64_t complete_size_ = 0;
   bool last_is_seal_ = false;
   bool failed_ = false;  // after any error every later call fails, and also after a rotation
 };

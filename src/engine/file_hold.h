@@ -20,7 +20,7 @@
 
 namespace vw {
 
-// The names on hold. Several holds can name the same file.
+// A set of file names. A name can be in it several times, for example for two holds.
 class HeldNames {
  public:
   void add(const std::vector<std::string>& names);
@@ -34,8 +34,14 @@ class HeldNames {
 
 struct LogPart {
   uint64_t number = 0;
-  // Everything before it is synced. The newest log grows on, so a reader stops here.
+  // The newest log grows on, so a reader stops here.
   uint64_t bytes = 0;
+};
+
+// What a FileHold needs of the newest log.
+enum class HoldLog {
+  kSynced,   // for a copy, which must hold every request that survives a power cut
+  kAsItIs,   // for a check, which must not change the disk, and must work on a read-only database
 };
 
 // Any thread may read it and end it. It may live longer than the database.

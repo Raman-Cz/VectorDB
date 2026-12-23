@@ -73,6 +73,7 @@ class Fs {
   // Makes created, renamed and removed names in this folder safe from a power cut, and in no other
   // folder. A failure is kIoError as for File::sync, and it has the same meaning.
   virtual Status sync_folder(const std::string& folder) = 0;
+  // A folder that is gone gives kIoError: the engine asks only about a folder that it has opened.
   virtual Result<uint64_t> free_space(const std::string& folder) = 0;
 
   // Takes <folder>/LOCK in an existing folder and writes `note` into it. If another process holds it, the error is

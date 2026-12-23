@@ -10,12 +10,14 @@
 namespace vw {
 Committer::Committer(Shared& shared, State state, store::Manifest manifest, wal::LogWriter log,
                      std::vector<uint64_t> old_logs)
-    : shared_(shared), state_(std::move(state)), manifest_(std::move(manifest)), log_(std::move(log)) {
+    : shared_(shared), first_new_file_(shared.next_file.load()), state_(std::move(state)), manifest_(std::move(manifest)), log_(std::move(log)) {
   // The first publish, which is a part of the open, deletes the old ones. So nobody needs their length.
   for (const uint64_t number : old_logs) logs_.push_back({number, 0});
   logs_.push_back({log_.number(), 0});
   view_.durable_seq = view_.flushed_seq = manifest_.flushed_seq;
   view_.purged_seq = manifest_.purge_completed;
+  // A purge that a crash has ended goes on. Its caller may still wait for it.
+  if (manifest_.purge_started > manifest_.purge_completed) purge_target_ = manifest_.purge_started;
 }
 
 Status Committer::stop_on(const Status& error) {
@@ -134,11 +136,11 @@ Status Committer::seal_log() {
   return {};
 }
 
-Result<std::shared_ptr<const FileHold>> Committer::hold_files() {
+Result<std::shared_ptr<const FileHold>> Committer::hold_files(HoldLog log) {
   // The manifest can hold a mark whose new row is only in the log. So the log belongs to the set.
-  if (!VW_PLANT("engine.hold_without_sync")) VW_TRY(sync_log());
+  if (log == HoldLog::kSynced && !VW_PLANT("engine.hold_without_sync")) VW_TRY(sync_log());
   std::vector<LogPart> logs = logs_;
-  logs.back().bytes = log_.size();
+  logs.back().bytes = log_.complete_size();
   return std::make_shared<const FileHold>(shared_.held, manifest_, std::move(logs), state_.seq());
 }
 
@@ -152,13 +154,13 @@ std::optional<uint64_t> Committer::ms_until_timer() const {
   };
   if (has_unsynced()) at(unsynced_since_ms_ + kSyncAfterMs);
   if (can_seal_log()) at(last_write_ms_ + kSealAfterMs);
-  if (!shared_.unused.empty()) at(delete_again_ms_);
+  if (!shared_.unused.empty() && !VW_PLANT("engine.old_files_not_tried_again")) at(delete_again_ms_);
   return wait;
 }
 
 Status Committer::run_timers() {
   const uint64_t now = shared_.env.clock.steady_ms();
-  if (!shared_.unused.empty() && now >= delete_again_ms_) VW_TRY(delete_files());
+  if (!shared_.unused.empty() && now >= delete_again_ms_ && !VW_PLANT("engine.old_files_not_tried_again")) VW_TRY(delete_files());
   if (can_seal_log() && now >= last_write_ms_ + kSealAfterMs) return seal_log();
   if (has_unsynced() && now >= unsynced_since_ms_ + kSyncAfterMs) return sync_log();
   return {};
@@ -247,11 +249,12 @@ Status Committer::publish_flush(FlushResult& flush) {
   disk_full_ = false;
   flush_error_ = {};
   sealed_.pop_front();
-  for (std::string& name : state_.install(std::move(flush))) shared_.unused.add(std::move(name));
+  leave_flush(shared_, flush);
+  retire(state_.install(std::move(flush)));
   view_.flushed_seq = manifest_.flushed_seq;
   publish_view();
   for (const LogPart& log : logs_) {
-    if (log.number < manifest_.oldest_log) shared_.unused.add(wal::log_name(log.number));
+    if (log.number < manifest_.oldest_log && !VW_PLANT("engine.old_logs_stay")) shared_.unused.add(wal::log_name(log.number));
   }
   std::erase_if(logs_, [&](const LogPart& log) { return log.number < manifest_.oldest_log; });
   return delete_files();
@@ -263,9 +266,26 @@ Status Committer::note_failed_flush(const Status& error) {
   return delete_files();
 }
 
+void Committer::retire(std::vector<LiveSegment> gone) {
+  std::erase_if(retired_, [](const auto& file) { return file.expired(); });
+  for (const LiveSegment& segment : gone) {
+    shared_.unused.add(store::file_name(store::FileKind::kSegment, segment.entry.number));
+    for (const auto& [field, number] : segment.entry.graphs) shared_.unused.add(store::file_name(store::FileKind::kGraph, number));
+    retired_.push_back(segment.file->in_use());
+  }
+}
+
 Status Committer::delete_files() {
-  delete_again_ms_ = shared_.env.clock.steady_ms() + kRetryAfterMs;
-  return delete_unused(shared_);
+  const Status done = delete_unused(shared_);
+  const bool refused = shared_.unused.any_free(*shared_.held);
+  delete_wait_ms_ = refused ? std::min(std::max(2 * delete_wait_ms_, kRetryAfterMs), kLongestDeleteWaitMs) : 0;
+  delete_again_ms_ = shared_.env.clock.steady_ms() + std::max(delete_wait_ms_, kRetryAfterMs);
+  return done;
+}
+
+bool Committer::can_delete_files() const {
+  if (shared_.health.read_only() || VW_PLANT("engine.no_step_for_old_files")) return false;
+  return shared_.env.clock.steady_ms() >= delete_again_ms_ && shared_.unused.any_free(*shared_.held);
 }
 
 }  // namespace vw

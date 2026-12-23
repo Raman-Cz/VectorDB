@@ -1,4 +1,5 @@
 // Measures reads. Not part of a normal run: test_engine -tc="speed*" --no-skip
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <functional>

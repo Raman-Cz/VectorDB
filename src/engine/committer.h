@@ -1,15 +1,19 @@
 // The one part that changes the database: it writes the log, applies requests and publishes files.
 // Promise: a caller gets its answer after its level is reached, and never before. After a failed
 // write of the log or a failed sync, nothing is written, published or deleted any more.
-// Design: docs/DESIGN.md sections 4, 5 (rotation, seal) and 6 (publishing).
+// Design: docs/DESIGN.md sections 4, 5 (rotation, seal), 6 (publishing), 8 (merge) and 12 (purge).
+// The part for merges and purges is in committer_jobs.cpp.
 //
 // One thread at a time uses this class. It has no threads and no locks of its own, except for the
 // pointer that the readers take.
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <deque>
+#include <functional>
 #include <future>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -27,6 +31,8 @@ namespace vw {
 inline constexpr uint64_t kSyncAfterMs = 1000;  // an `os` write is safe from a power cut after this
 inline constexpr uint64_t kSealAfterMs = 200;   // without writes
 inline constexpr uint64_t kRetryAfterMs = 1000; // after a flush that met a full disk
+inline constexpr uint64_t kLongestWaitMs = 3'600'000;  // between two tries of a merge that fails
+inline constexpr uint64_t kLongestDeleteWaitMs = 60'000;  // between two tries to delete an old file
 inline constexpr size_t kMaxSealed = 2;         // sealed memtables that wait for their flush
 
 // A call that waits for its answer.
@@ -89,7 +95,7 @@ class Committer {
   // --- For a reader that is no search. ---
   // The files that hold the database as it is now, all safe on the disk. Nobody deletes them until
   // the FileHold ends. After that, the deletes follow within kRetryAfterMs, or with the next publish.
-  Result<std::shared_ptr<const FileHold>> hold_files();
+  Result<std::shared_ptr<const FileHold>> hold_files(HoldLog log = HoldLog::kSynced);
 
   // --- Flush. ---
   // The memtable or the log is full, or the log holds an old delete.
@@ -110,6 +116,35 @@ class Committer {
   // files that it leaves are deleted.
   Status note_failed_flush(const Status& error);
 
+  // --- The merge queue: one job at a time. ---
+  // The next merge, rewrite or graph, or nothing. A purge comes first, and it starts here. Call it
+  // only while no job runs.
+  std::optional<Job> next_job();
+  // Discards the result if one of its sources is gone, and that is not an error.
+  // kResourceExhausted: nothing changed, and the result is discarded too.
+  Status publish_job(JobResult result);
+  // These segments wait before the next try, and longer after each failure. In manual mode, the
+  // test decides when to try again.
+  Status note_failed_job(const std::vector<uint64_t>& sources, const Status& error);
+  void forget_failed_jobs();
+  bool has_failed_jobs() const { return !failed_.empty(); }
+
+  // True if an old file can go now: no reader holds it, and the wait after a refused delete is over.
+  // The wait doubles from kRetryAfterMs to kLongestDeleteWaitMs. An old file can hold deleted rows,
+  // so the tries never end, also when nobody writes any more. With threads, run_timers() does them.
+  bool can_delete_files() const;
+  Status delete_files();
+
+  // Asks for a purge of everything that is deleted up to this seq. The caller also asks for a flush.
+  void ask_purge(uint64_t target) { purge_target_ = std::max(purge_target_, target); }
+  // Asked and not complete.
+  bool has_purge() const { return purge_target_ > manifest_.purge_completed; }
+  // All rewrites are done, and nobody uses an old file any more. Call it only while no job runs.
+  bool purge_can_go_on() const;
+  // Publishes "started" or "complete". kResourceExhausted: a file is still there, or the disk is
+  // full. Nothing changed, and the same step can run again.
+  Status run_purge_step();
+
   const View& view() const { return view_; }
   uint64_t epoch() const { return manifest_.epoch; }
 
@@ -120,10 +155,21 @@ class Committer {
   bool memtable_is_full() const;
   void write_group(Group& group, const std::vector<Waiting*>& members, bool sync);
   void publish_view();
-  Status delete_files();
   Status publish_manifest(store::Manifest next);
+  // The files of these segments can go. Snapshots may still use them.
+  void retire(std::vector<LiveSegment> gone);
+  bool may_try(uint64_t segment) const;
+  Rewrite rewrite_of(const Collection& collection, std::vector<LiveSegment> sources) const;
+  void begin_purge();
+  std::optional<Rewrite> next_purge_part();
+  Status publish_part(RewriteResult result);
+  Status publish_part(GraphResult result);
+  Status publish_or_discard(store::Manifest next, const std::function<void()>& discard_files);
+  Status complete_purge();
+  Status check_folder() const;
 
   Shared& shared_;
+  const uint64_t first_new_file_;  // files with a lower number are from before this open
   State state_;
   store::Manifest manifest_;  // the last one that was published
   wal::LogWriter log_;
@@ -134,6 +180,7 @@ class Committer {
   uint64_t unsynced_since_ms_ = 0;   // steady clock
   uint64_t last_write_ms_ = 0;       // steady clock
   uint64_t delete_again_ms_ = 0;     // steady clock
+  uint64_t delete_wait_ms_ = 0;      // the last wait after a refused delete; 0 if none was refused
   // Steady clock; the oldest delete, replace or drop in the current log. Somebody can set the wall
   // clock back, and then the age would never be reached.
   std::optional<uint64_t> first_removal_ms_;
@@ -141,6 +188,24 @@ class Committer {
   bool memory_is_short_ = false;     // the last group has refused a request for this reason
   bool disk_full_ = false;
   Status flush_error_;               // of the last flush
+
+  // Segments that left the database, and that a snapshot may still use. Its open file keeps the
+  // bytes on the disk, also after the delete.
+  std::vector<std::weak_ptr<const void>> retired_;
+  struct Failed {
+    uint64_t again_ms = 0;  // steady clock
+    uint64_t wait_ms = 0;
+  };
+  std::map<uint64_t, Failed> failed_;  // by segment
+  struct Purge {
+    uint64_t seq = 0;            // of the flush before it
+    std::vector<uint64_t> todo;  // segments with a marked row or a dropped field at the start
+    bool started = false;        // the manifest says so, and the old files are deleted
+    std::vector<std::weak_ptr<const void>> old_files;  // retired before that
+    uint64_t again_ms = 0;       // steady clock
+  };
+  std::optional<Purge> purge_;
+  uint64_t purge_target_ = 0;
   View view_;
 };
 

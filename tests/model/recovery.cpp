@@ -134,26 +134,30 @@ void Runner::settle(size_t floor, bool damaged, const std::string& what) {
   must_be_read_only_ = may_be_read_only_ = read_only_ = sync_failed_ = was_full_ = disturbed_ = false;
   broken_logs_.clear();
   calls_while_read_only_ = 0;
-  events_seen_ = call_start_ = fs_.event_count();
+  events_seen_ = call_start_ = session_start_ = fs_.event_count();
   ++session_;
   note(what + ": open, seq " + std::to_string(stats.seq) + ", epoch " + std::to_string(stats.epoch));
 
   require(stats.epoch > last_epoch_, "the epoch did not rise: " + std::to_string(stats.epoch));
   last_epoch_ = stats.epoch;
-  require(!stats.read_only, "a fresh database is read-only");
+  // With threads, a fault that was planned for the open can hit the first background work instead.
+  if (config_.threads && stats.read_only && fs_.failed_since(open_start_)) may_be_read_only_ = read_only_ = true;
+  require(!stats.read_only || read_only_, "a fresh database is read-only");
   require(stats.durable_seq == stats.seq, "the recovered state is not durable: durable_seq " + std::to_string(stats.durable_seq));
   require(stats.purged_seq >= purged_seq_, "purged_seq went down");
   purged_seq_ = stats.purged_seq;
   if (stats.recovery.dropped_bytes > 0) counters_.add("torn end dropped");
   if (stats.recovery.replayed_requests > 0) counters_.add("requests replayed");
   if (stats.recovery.removed_orphans > 0) counters_.add("orphan files removed");
-  if (damaged) return verify_answers(true);
-  const size_t events = fs_.event_count();
-  const Status checked = db_->check();
-  require(checked.ok(), "check() after " + what + ": " + checked.to_string());
-  require(config_.threads || !fs_.changed_since(events), "check() changed the disk");
-  verify_answers(false);
-  if (purged_seq_ > 0) check_purged(purged_seq_, "after " + what);
+  must_be_right([&] {
+    if (damaged) return verify_answers(true);
+    const size_t events = fs_.event_count();
+    const Status checked = db_->check();
+    require(checked.ok(), "check() after " + what + ": " + checked.to_string());
+    require(config_.threads || !fs_.changed_since(events), "check() changed the disk");
+    verify_answers(false);
+    if (purged_seq_ > 0) check_purged(purged_seq_, "after " + what);
+  });
 }
 
 void Runner::cut(bool power) {
@@ -201,6 +205,17 @@ void Runner::open_through_faults(bool power, Dice& dice) {
   if (config_.crash_again_at > 0 && !waits_for_crash) planned = session_ > 1 ? 0 : 1;
   std::string what = power ? "reopen after a power cut" : "reopen";
   int crashes = 0;
+  const auto crashed_while_opening = [&] {
+    const bool by_config = config_.crash_at > 0 && !crashed_;
+    const bool power_now = by_config ? config_.crash == Fault::kPowerCut : dice.chance(50);
+    crashed_ = crashed_ || by_config;
+    counters_.add("crash during an open");
+    if (++crashes == 3) counters_.add("three crashes in a row");
+    note(std::string("== crash during the open: ") + (power_now ? "power cut" : "process killed"));
+    cut(power_now);
+    power = power || power_now;
+    what = "reopen after a crash during the open";
+  };
   for (int round = 0;; ++round) {
     require(round < 10, "the database does not open");
     const size_t events = fs_.event_count();
@@ -226,19 +241,12 @@ void Runner::open_through_faults(bool power, Dice& dice) {
       if (dice.chance(30)) fs_.fill_at_change_after(dice.pick(12));
       counters_.add("several faults in one open");
     }
+    open_start_ = events;
     Result<std::shared_ptr<Database>> opened = Database::open(env_, kFolder, options_);
     judge_new_folder(events);
     if (disk_.stopped()) {
       if (opened.ok()) opened.value().reset();
-      const bool by_config = config_.crash_at > 0 && !crashed_;
-      const bool power_now = by_config ? config_.crash == Fault::kPowerCut : dice.chance(50);
-      crashed_ = crashed_ || by_config;
-      counters_.add("crash during an open");
-      if (++crashes == 3) counters_.add("three crashes in a row");
-      note(std::string("== crash during the open: ") + (power_now ? "power cut" : "process killed"));
-      cut(power_now);
-      power = power || power_now;
-      what = "reopen after a crash during the open";
+      crashed_while_opening();
       continue;
     }
     if (plan && !waits_for_crash) disk_.crash_at(0);
@@ -247,7 +255,16 @@ void Runner::open_through_faults(bool power, Dice& dice) {
       db_ = std::move(opened).value();
       fs_.disarm();
       fs_.empty_disk();
-      break;
+      const uint64_t session = session_;
+      try {
+        return settle(crash_floor(power), false, what);
+      } catch (const Mismatch&) {
+        // A thread of the engine reached the planned crash before the state could be read.
+        if (!config_.threads || !disk_.stopped() || session_ != session) throw;
+      }
+      db_.reset();
+      crashed_while_opening();
+      continue;
     }
     require(faulty, "open() refuses without damage: " + opened.status().to_string());
     const std::vector<DiskEvent> all = fs_.events_since(events);
@@ -258,7 +275,6 @@ void Runner::open_through_faults(bool power, Dice& dice) {
     fs_.disarm();
     fs_.empty_disk();
   }
-  settle(crash_floor(power), false, what);
 }
 
 void Runner::crash(Fault how, Dice& dice) {
@@ -335,10 +351,14 @@ void Runner::read_with_unreadable_file(Dice& dice) {
   const std::string file = dice.from(files);
   disk_.set_unreadable(file, true);
   note("reads with an unreadable " + file);
-  require_same(difference_in_state(now(), read_state(*db_, true)), "the state with an unreadable " + file);
-  verify_answers(true);
+  must_be_right([&] {
+    require_same(difference_in_state(now(), read_state(*db_, true)), "the state with an unreadable " + file);
+    verify_answers(true);
+  });
   disk_.set_unreadable(file, false);
-  require_same(difference_in_state(now(), read_state(*db_, false)), "the state after " + file + " was unreadable");
+  must_be_right([&] {
+    require_same(difference_in_state(now(), read_state(*db_, false)), "the state after " + file + " was unreadable");
+  });
   counters_.add("reads with an unreadable file");
 }
 
@@ -431,9 +451,20 @@ void Runner::salvage_damaged() {
   for (const auto& [name, part] : read_state(*copy.value(), false).collections) {
     for (const Row& row : part.rows) {
       ++rows;
-      const bool known = std::any_of(versions_.begin(), versions_.end(), [&](const auto& version) {
-        return difference_in_row(*version.second, version.first, {true, true, true}, row).empty();
-      });
+      const auto is_version = [&](bool parts) {
+        return std::any_of(versions_.begin(), versions_.end(), [&](const auto& version) {
+          Row stored = *version.second;
+          if (parts) {  // salvage leaves out what it cannot read, and its report says so
+            std::erase_if(stored.vectors, [&](const auto& item) { return !row.vectors.contains(item.first); });
+            std::erase_if(stored.texts, [&](const auto& item) { return !row.texts.contains(item.first); });
+            std::erase_if(stored.metadata, [&](const auto& item) { return !row.metadata.contains(item.first); });
+          }
+          return difference_in_row(stored, version.first, {true, true, true}, row).empty();
+        });
+      };
+      const bool whole = is_version(false);
+      const bool known = whole || is_version(true);
+      if (!whole && known) counters_.add("salvaged a part of a row");
       require(known, "salvage invented a row: " + describe(row));
     }
   }

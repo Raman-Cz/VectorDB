@@ -287,8 +287,11 @@ void Runner::work(const Op& op) {
       const Result<uint64_t> got = purge ? db_->purge() : db_->flush();
       if (!judge(got.status(), purge ? "purge" : "flush")) return;
       require(got.value() == now().seq, "it answered seq " + std::to_string(got.value()) + ", not " + std::to_string(now().seq));
-      require(config_.threads || disk_.stopped() || db_->stats().flushed_seq >= got.value(), "flushed_seq is too low after a flush");
-      if (!disk_.stopped()) confirm_all();
+      // A flush answers when it is done. A purge only starts: it promises nothing before purged_seq says so.
+      if (!purge) {
+        require(config_.threads || disk_.stopped() || db_->stats().flushed_seq >= got.value(), "flushed_seq is too low after a flush");
+        if (!disk_.stopped()) confirm_all();
+      }
       if (!purge || op.amount == 0 || config_.threads) return;
       after_call();
       if (session != session_ || !drain(dice)) return;
@@ -315,6 +318,7 @@ void Runner::work(const Op& op) {
 
 void Runner::execute(const Op& op) {
   Dice dice(op.salt);
+  if (watchdog_) watchdog_->next_call();
   call_start_ = fs_.event_count();
   const uint64_t session = session_;
   switch (op.kind) {
@@ -370,7 +374,9 @@ void Runner::execute(const Op& op) {
   if (ended_) return;
   const bool often = config_.shape == Shape::kPlain || dice.chance(20);
   if (often && config_.crash_at == 0) {
-    require_same(difference_in_state(now(), read_state(*db_, false)), "the state after this request is wrong");
+    must_be_right([&] {
+      require_same(difference_in_state(now(), read_state(*db_, false)), "the state after this request is wrong");
+    });
   }
   if (read_only_ && ++calls_while_read_only_ > 3) {
     counters_.add("reopen of a read-only database");
@@ -384,7 +390,8 @@ void Runner::finish() {
   fs_.disarm();
   fs_.empty_disk();
   if (config_.crash_at == 0) disk_.crash_at(0);
-  if (may_be_read_only_) reopen(dice);
+  // With threads, a step that met a fault can still run. After a close and an open, nothing is left of it.
+  if (may_be_read_only_ || (config_.threads && fs_.failed_since(session_start_))) reopen(dice);
   was_full_ = false;
   work(Op{.kind = OpKind::kFlush});  // two waiting memtables would refuse the writes
   after_call();
@@ -403,8 +410,10 @@ void Runner::finish() {
     require(excused || now().seq > before, "the database does not accept new writes: " + answers_.back());
     after_call();
   }
-  require_same(difference_in_state(now(), read_state(*db_, false)), "the state after the last write is wrong");
-  verify_answers(false);
+  must_be_right([&] {
+    require_same(difference_in_state(now(), read_state(*db_, false)), "the state after the last write is wrong");
+    verify_answers(false);
+  });
   reopen(dice);
   counters_.add("runs to the end");
 }

@@ -2,6 +2,8 @@
 // cause a refusal. Somebody who writes files may know it, and must not cause a crash or a long run.
 #include <sys/stat.h>
 
+#include <algorithm>
+
 #include "wal/scan.h"
 #include "wal_second_reader.h"
 #include "wal_test_log.h"

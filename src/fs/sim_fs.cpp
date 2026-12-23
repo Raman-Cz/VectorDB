@@ -238,7 +238,7 @@ Status SimFs::sync_folder(const std::string& folder) {
 Result<uint64_t> SimFs::free_space(const std::string& folder) {
   std::lock_guard guard(mutex_);
   VW_TRY(begin_read("free space of " + folder));
-  VW_TRY(need_folder(folder));
+  if (!need_folder(folder).ok()) return Status(Code::kIoError, "free space of " + folder + ": the folder is gone");
   return free_bytes();
 }
 

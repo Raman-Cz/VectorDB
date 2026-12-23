@@ -93,11 +93,15 @@ void Runner::check_purged(uint64_t up_to_seq, const std::string& why) {
   for (const Point& point : points_) {
     for (const std::string& mark : point.died) dead[mark] = point.state.seq;
   }
-  for (const auto& [name, collection] : now().collections) {
-    for (const auto& [id, row] : collection.rows) {
-      for (const std::string& mark : marks_of(*row, collection.spec)) dead.erase(mark);
+  const auto keep_marks_of = [&](const Model& state) {
+    for (const auto& [name, collection] : state.collections) {
+      for (const auto& [id, row] : collection.rows) {
+        for (const std::string& mark : marks_of(*row, collection.spec)) dead.erase(mark);
+      }
     }
-  }
+  };
+  keep_marks_of(now());
+  if (unknown_) keep_marks_of(*unknown_);  // its bytes may be in the log, with a value of an old row
   const std::map<std::string, Bytes> files = files_in(kFolder);
   for (const auto& [mark, seq] : dead) {
     if (seq > up_to_seq) continue;
@@ -145,13 +149,16 @@ void Runner::backup(const Op& op) {
   if (cut_off) counters_.add(copy.ok() ? "backup cut off, copy complete" : "backup cut off, copy refused");
   if (cut_off && !copy.ok()) return;
   require(copy.ok(), "the backup does not open: " + copy.status().to_string());
-  const Dump dump = read_state(*copy.value(), false);
-  require_same(difference_in_state(at_start, dump), "the backup differs from the original");
-  require(dump.stats.seq == at_start.seq || cut_off, "the backup has another seq");
-  fs_.pause(true);
-  const Status checked = copy.value()->check();
-  fs_.pause(false);
-  require(checked.ok(), "check() of the backup: " + checked.to_string());
+  must_be_right([&] {
+    const Dump dump = read_state(*copy.value(), false);
+    require_same(difference_in_state(at_start, dump), "the backup differs from the original");
+    require(dump.stats.seq == at_start.seq || cut_off, "the backup has another seq");
+    fs_.pause(true);
+    const Status checked = copy.value()->check();
+    fs_.pause(false);
+    require(checked.ok(), "check() of the backup: " + checked.to_string());
+  });
+  if (disk_.stopped()) return;
   counters_.add("backup compared");
 }
 

@@ -1,5 +1,6 @@
 # Each file tests/unit/<module>_*_test.cpp belongs to the program test_<module>. A new test file
-# needs no change here.
+# needs no change here. The exception is engine_*_memory_test.cpp: these compare numbers with the real
+# heap, so they have the program test_engine_memory, whose heap no other test has used.
 add_library(vw_test_main OBJECT test_main.cpp)
 target_link_libraries(vw_test_main PUBLIC vw_options vw_extern vw_base)
 
@@ -12,15 +13,20 @@ function(vw_test_program name)
   target_include_directories(${name} PRIVATE ${PROJECT_SOURCE_DIR}/tests)
   target_link_libraries(${name} PRIVATE vw_extern ${ARG_LINK})
   add_test(NAME ${name} COMMAND ${name})
-  set_tests_properties(${name} PROPERTIES LABELS "${ARG_LABELS}" TIMEOUT 600)
+  set_tests_properties(${name} PROPERTIES LABELS "${ARG_LABELS}" TIMEOUT ${VW_TEST_TIMEOUT})
 endfunction()
 
 foreach(module base fs wal store index filter text engine service)
   if(TARGET vw_${module})
     file(GLOB files CONFIGURE_DEPENDS unit/${module}_*_test.cpp)
+    list(FILTER files EXCLUDE REGEX "/engine_[a-z_]*_memory_test\\.cpp$")
     vw_test_program(test_${module} SOURCES ${files} LINK vw_${module} LABELS unit)
   endif()
 endforeach()
+if(TARGET vw_engine)
+  file(GLOB files CONFIGURE_DEPENDS unit/engine_*_memory_test.cpp)
+  vw_test_program(test_engine_memory SOURCES ${files} LINK vw_engine LABELS unit)
+endif()
 
 # The model test and the crash checker (docs/DESIGN.md section 16). They know the engine only through
 # src/engine/database.h. The same programs run against a toy engine, which tests the checker itself.

@@ -149,7 +149,7 @@ class Checker {
     VW_ASSIGN(const auto file, fs_.open_read(join_path(shared_.folder, wal::log_name(log.number))));
     VW_ASSIGN(const uint64_t size, file->size());
     if (size < log.bytes) {
-      return damaged("the file has " + std::to_string(size) + " bytes, but " + std::to_string(log.bytes) + " were synced");
+      return damaged("the file has " + std::to_string(size) + " bytes, but " + std::to_string(log.bytes) + " were written");
     }
     Bytes block(kBlockSize);
     VW_TRY(read_exact(*file, 0, block));

@@ -253,7 +253,11 @@ class PosixFs final : public Fs {
 
   Result<uint64_t> free_space(const std::string& folder) override {
     struct statvfs info {};
-    if (::statvfs(folder.c_str(), &info) != 0) return os_error("free space of " + folder, errno);
+    if (::statvfs(folder.c_str(), &info) != 0) {
+      // The folder was there at open. If it is gone, that is a fault of the disk and no wrong name.
+      const Status error = os_error("free space of " + folder, errno);
+      return error.code() == Code::kNotFound ? Status(Code::kIoError, error.message()) : error;
+    }
     return static_cast<uint64_t>(info.f_bavail) * info.f_frsize;
   }
 
