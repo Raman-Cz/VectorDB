@@ -1,5 +1,7 @@
 // Two readers, one answer: src/wal is compared with the second reader, which shares no code with
 // it, and with what was really sent. VW_SEED is the first seed, VW_RUNS the number of runs.
+#include <algorithm>
+
 #include "wal_second_engine.h"
 #include "wal_test_log.h"
 

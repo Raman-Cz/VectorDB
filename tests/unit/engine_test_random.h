@@ -1,6 +1,7 @@
 // Random rows, questions and histories. One seed gives one run.
 #pragma once
 
+#include <algorithm>
 #include <random>
 
 #include "engine_test_world.h"

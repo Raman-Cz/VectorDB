@@ -1,4 +1,5 @@
 // Containers on a disk that fails, fills up or loses power, and readers in many threads.
+#include <algorithm>
 #include <atomic>
 #include <map>
 #include <thread>

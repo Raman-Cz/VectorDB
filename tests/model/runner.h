@@ -162,6 +162,7 @@ class Runner {
   Fault crash_kind_ = Fault::kPowerCut;
   bool crashed_ = false;       // config_.crash_at was reached
   bool ended_ = false;
+  size_t open_start_ = 0;     // the first disk event of the last open
   size_t session_start_ = 0;  // the first disk event after the last open
   std::optional<Watchdog> watchdog_;  // with threads
 };

@@ -31,6 +31,7 @@ TEST_CASE("the real disk writes, reads, renames and lists") {
   REQUIRE_OK(fs.rename(path, join_path(folder.path(), "b")));
   CHECK(must(fs.list(folder.path())) == std::vector<std::string>{"b"});
   CHECK(must(fs.free_space(folder.path())) > 0);
+  CHECK_CODE(fs.free_space(join_path(folder.path(), "gone")).status(), Code::kIoError);  // for a client, 404 would be wrong
 }
 
 TEST_CASE("files are private, and an existing name or a link is refused") {
