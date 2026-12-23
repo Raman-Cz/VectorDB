@@ -238,6 +238,7 @@ One flush runs at a time, in order. At most 2 sealed memtables wait. If the curr
 **Memory budget.** One budget covers memtables, segments, graphs, merges and flushes. It keeps space for one merge of the largest size, and for deletes, before it accepts other writes.
 - **A new segment is written one part at a time.** The writer asks for a text, a vector field or an index when it needs it. So a build holds one vector field and one text at most, and not the whole segment.
 - **Before a merge starts, it reserves the memory for the new segment and for the work.** Without that memory it does not start. `job_error` in the stats says why, and the merge is tried again later.
+- **A rewrite that removes deleted data does not wait for memory.** That is a rewrite of a purge, or one that the purge age or a dropped field asks for. It goes above the budget if it must, and `memory_used` in the stats shows it. Only one runs at a time (D34).
 - **A flush counts its memory in the same way, but it never waits.** It is the way to get memory back.
 
 **Requests that wait.** The words of a row take up to 24 times the bytes of its text for a moment, and up to 47 times for Chinese signs. So a put or set reserves an estimate (48 times) before it cuts the words of a row, and then keeps only what the row really needs, until its answer. If the budget has no room for that, the request is not refused yet. Only one such request at a time goes on without a reservation, and the committer then asks the budget for its exact size. So all callers together hold at most the budget plus one request.
@@ -296,7 +297,7 @@ A filter asks the time limit while it runs. After a stop, only rows that were ch
 
 **Purge** is a job in the merge queue, so no merge runs at the same time.
 1. Flush.
-2. Rewrite every segment that holds a marked row or a dropped field.
+2. Rewrite every segment that holds a marked row or a dropped field. A full memory budget does not stop this (section 8). A full disk or a failed read does: `job_error` says so, and the part is tried again.
 3. Publish with `purge started` up to the seq **of the flush in step 1**.
 4. Wait until no search, backup or waiting sample uses the old files. Delete them and the old logs. Sync the folder.
 5. Check that every data file in the folder is listed in the manifest, or belongs to a flush that is running now. Otherwise wait and check again.

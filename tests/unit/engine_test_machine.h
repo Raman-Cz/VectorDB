@@ -40,6 +40,16 @@ inline Row numbered_row(const std::string& id, int n) {
   return {id, {{"v", {static_cast<float>(n), 1}}}, {{"body", "word" + std::to_string(n) + " all"}}, {{"n", value(n)}}};
 }
 
+// Rows with only an id and a vector of this dimension, for tests that fill the memory budget.
+inline std::string large_id(int n) { return "row-" + std::to_string(n) + "-end"; }
+inline std::vector<Row> large_rows(int first, int count, uint32_t dim) {
+  std::vector<Row> rows;
+  for (int n = first; n < first + count; ++n) {
+    rows.push_back({large_id(n), {{"v", std::vector<float>(dim, static_cast<float>(n + 1))}}, {}, {}});
+  }
+  return rows;
+}
+
 inline filter::Filter equals(const std::string& field, filter::Value wanted) {
   filter::Filter filter;
   filter.op = filter::Op::kEq;
