@@ -59,7 +59,7 @@ Result<std::shared_ptr<Segment>> Segment::with_graph(Fs& fs, const std::string& 
   auto graph = index::Graph::read(in.get_bytes(in.remaining()), vectors->codes);
   if (!graph.ok()) return graph.status().with_context(name);
   auto out = std::make_shared<Segment>(Token(), rows_, marks_);
-  out->graphs_ = graphs_;
+  if (!VW_PLANT("engine.second_graph_drops_the_first")) out->graphs_ = graphs_;
   out->graphs_[field] = {file_number, std::make_shared<const index::Graph>(std::move(graph).value())};
   return out;
 }

@@ -89,10 +89,11 @@ class UnusedFiles {
 };
 
 struct Shared {
-  Shared(Env& the_env, std::string the_folder, const Options& the_options)
+  // `the_budget` is null for a database of its own. The check of a copy uses the one of its source.
+  Shared(Env& the_env, std::string the_folder, const Options& the_options, std::shared_ptr<MemoryBudget> the_budget = nullptr)
       : outside(the_env), files(the_env.fs, health), env{files, the_env.clock, the_env.random},
         folder(std::move(the_folder)), options(the_options),
-        budget(std::make_shared<MemoryBudget>(the_options.memory_budget)),
+        budget(the_budget != nullptr ? std::move(the_budget) : std::make_shared<MemoryBudget>(the_options.memory_budget)),
         pool(the_options.manual ? 0 : the_options.workers) {}
 
   // A number is never used twice, also not after the file with it was deleted: a power cut can

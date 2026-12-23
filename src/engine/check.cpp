@@ -80,7 +80,7 @@ Status check_graph_answers(const Segment& segment, const store::VectorField& fie
     best += exact.hits.size();
     found += static_cast<uint64_t>(std::ranges::count_if(by_graph.hits, [&](const VectorHit& hit) { return hit.score >= exact.hits.back().score; }));
   }
-  if (2 * found >= best || VW_PLANT("engine.graph_answers_not_checked")) return {};
+  if (2 * found >= best || (found > 0 && VW_PLANT("engine.one_right_row_is_enough")) || VW_PLANT("engine.graph_answers_not_checked")) return {};
   return damaged("the graph finds only " + std::to_string(found) + " of " + std::to_string(best) + " best rows, so it does not fit the vectors");
 }
 
@@ -206,6 +206,7 @@ Status check_graph_file(const Shared& shared, std::shared_ptr<Segment>& segment,
     VW_ASSIGN(segment, segment->with_graph(fs, shared.folder, field, number));
     return check_graph_answers(*segment, *of_schema);
   }
+  if (VW_PLANT("engine.unused_graph_not_checked")) return {};
   const std::string name = store::file_name(store::FileKind::kGraph, number);
   VW_ASSIGN(auto file, fs.open_read(join_path(shared.folder, name)));
   VW_ASSIGN(const auto container, store::ContainerReader::open(std::move(file), {store::FileKind::kGraph, shared.database_id, number}));

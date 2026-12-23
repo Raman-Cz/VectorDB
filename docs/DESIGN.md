@@ -110,7 +110,7 @@ File name: `<number>.wal`. Integers are little-endian.
 - The secret bytes are in the manifest, and a copy is in the header of every log file. No client ever sees them. Without them, stored data could look like a group. A client could guess the 64 bits of one proof with a chance of 1 in 2^64.
 - The file number and the position are part of the proof but are not stored. A copy of a group in any other place is then never valid, for example inside a row that holds a copy of a log file.
 - **Seal:** after 200 ms without writes, and at close: sync the log, write one empty group with the new `durable_group`, sync again. A close also seals a log without any group. So the newest log of a closed database always ends with a seal.
-- **Close:** after its seal, a close publishes the manifest once more, and `durable_group` is then the number of this seal. If the log loses its end later, the manifest proves it (rule 5 below). If this publish fails, the close gives the error, but every write is safe. All other publishes never name a seal, only the group before it. So an open can tell a close from a pause.
+- **Close:** after its seal, a close publishes the manifest once more, and `durable_group` is then the number of this seal. If the log loses its end later, the manifest proves it (rule 5 below). If this publish fails, the close gives the error, but every write is safe. A backup does the same in its copy. All other publishes never name a seal, only the group before it. So an open can tell a close from a pause.
 
 **Rotation** (start of a new file)
 1. If the old file has groups that are not synced, sync it. The log module refuses to start a new file before that, because the header of the new file proves it.
@@ -231,7 +231,7 @@ The id table and the keyword lists have one lock. A search takes it at most once
 2. A worker writes one segment for each changed collection, with the rows visible at `L`. No graph is built here.
 3. The committer publishes with `flushed_seq = L`. It leaves out all segments of collections that did not exist at `L`, so a dropped collection leaves the folder at the next flush.
 
-One flush runs at a time, in order. At most 2 sealed memtables wait. If the current memtable is full too, puts and sets wait. Deletes go on.
+One flush runs at a time, in order. At most 2 sealed memtables wait. If the current memtable is full too, puts and sets wait. Deletes and drops go on: they pass the puts that wait, in their own order, also in front of a full queue. Requests that run at the same time have no promised order, so this breaks no promise.
 
 **Merge.** A worker joins segments without the rows that were marked at its start.
 - Level = `floor(log8(bytes / 32 MiB))`, at least 0. Eight segments of one level are merged.
@@ -239,7 +239,7 @@ One flush runs at a time, in order. At most 2 sealed memtables wait. If the curr
 - Largest segment: 1 GiB, 1,000,000 rows, or one fifth of the memory budget, whichever is smallest. Larger merges do not happen. The same limit in bytes counts for the memory that the merge needs.
 - Merges, graph builds and purges share one queue, one job at a time. Flushes have their own worker.
 
-**Memory budget.** One budget covers memtables, segments, graphs, merges and flushes. It keeps space for one merge of the largest size, and for deletes, before it accepts other writes.
+**Memory budget.** One budget covers memtables, segments, graphs, merges and flushes. It keeps space for one merge of the largest size, and for deletes, before it accepts other writes. An open refuses a budget below 64 KiB, and a size of 0 for the memtable, the log or the segment.
 - **A new segment is written one part at a time.** The writer asks for a text, a vector field or an index when it needs it. So a build holds one vector field and one text at most, and not the whole segment.
 - **Before a merge starts, it reserves the memory for the new segment and for the work.** Without that memory it does not start. `job_error` in the stats says why, and the merge is tried again later.
 - **A rewrite that removes deleted data does not wait for memory.** That is a rewrite of a purge, or one that the purge age or a dropped field asks for. It goes above the budget if it must, and `memory_used` in the stats shows it. Only one runs at a time (D34).
@@ -320,8 +320,8 @@ This means "no file in this folder holds these rows". It says nothing about back
 
 **Backup**
 1. The committer syncs the log. In the same step it holds the current manifest, its files, its live logs and the length of the newest log. Nothing on hold is deleted.
-2. Copy the files, and the logs up to that length, to a new folder. Sync them. Copy the manifest last. Sync the folder and its parent.
-3. Open the copy once and check it. This normal recovery applies the log.
+2. Copy the files, and the logs up to that length, to a new folder. Write a seal behind the newest log of the copy, never into the source: a failed write there would stop the source. Sync the files. Copy the manifest last. Sync the folder and its parent. The manifest of the copy names the seal as safe. So an open notices if the end of the log is missing.
+3. Check every byte of the copy like the check of an open database: one segment at a time, and each request of the logs. The memory comes from the budget of the source. *An open of the copy would hold all rows in memory a second time. The review measured 357 MiB with a budget of 256 MiB.* The first real open of the copy applies the log.
 
 *The logs belong to the copy. The manifest can hold a mark whose new row is only in the log. With an empty log, that row would vanish from the copy.*
 A backup needs no flush. It costs up to 256 MiB of log for each live log.
@@ -334,8 +334,10 @@ Both checks also look for an id that is visible in two places of one collection.
 *Limit: a deleted row whose mark is lost is visible once. No check can tell it from a good row.*
 
 **Salvage** reads whatever is valid, writes a new folder, and lists what it could not read. A state that a crash can leave is a note, not a problem: a newest log without a seal, or one whose header was never whole. The note names the last seq that was found.
+A segment that the manifest does not name is a note too, with its number of rows and its newest seq. A crash can leave such a file, and an old manifest that somebody put back looks the same. In the second case, the file can hold rows that are nowhere else. An open deletes it in both cases.
+The caller gives the memory budget. The new database must fit into it.
 
-**Salvage without a manifest** uses every segment, and every log in which a group has a right proof. The secret comes from the log headers (D32). The list of deleted rows is lost, so deleted rows can come back, and the report says so. The order comes from the segments themselves: each one stores the seq of its newest request. If no secret is left, the logs give no rows.
+**Salvage without a manifest** uses every segment, and every log in which a group has a right proof. The secret comes from the log headers (D32). The list of deleted rows is lost, so deleted rows can come back, and the report says so. The order comes from the segments themselves: each one stores the seq of its newest request. If no secret is left, the logs give no rows. If the folder holds files of two databases, salvage takes the one with more files, and a note says so.
 
 ## 13. One owner
 

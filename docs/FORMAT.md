@@ -489,14 +489,14 @@ The API can only drop vector fields. A reader must still accept a request that d
 6. The rows that are left are the content of the database. A list or an export sorts them by the bytes of their ids.
 
 **A close does not move the rows into a segment.** It syncs the log, writes a seal and syncs again. So the newest rows are normally in the log.
-Then it writes `MANIFEST` once more, and the durable group is the number of this seal. All other writes of `MANIFEST` name an older group than the last seal.
+Then it writes `MANIFEST` once more, and the durable group is the number of this seal. A backup ends its copy in the same way: a seal behind the last group, and a `MANIFEST` that names it. All other writes of `MANIFEST` name an older group than the last seal.
 The next open moves them into segments, writes a new `MANIFEST` with a new epoch, and starts a new log. So every open changes the folder, also the open by `vecwell check` and `vecwell export`.
 
 **What the end of the log says about the last run:**
 
 | End | Meaning |
 |---|---|
-| A seal, and its number is the durable group of `MANIFEST` | The database was closed, and no request is missing |
+| A seal, and its number is the durable group of `MANIFEST` | The database was closed, or this is a backup that nobody has opened. No request is missing |
 | Another seal | The process was killed after about 200 ms without a write, or a part of the file is missing. An early build of version 1 also left this after a close |
 | A group with requests, or a log with only its header | The process was killed, the computer stopped, or a part of the file is missing. An early build of version 1 also left a log with only its header after a close |
 | Bytes that are not a complete group | The same, in the middle of a write. Or the bytes were damaged later |

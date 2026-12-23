@@ -6,6 +6,8 @@
 // folder of the database, but names lead to whatever is at the path now. So each change of a name
 // first asks whether our LOCK file is still there. If not, the engine only reads from then on. A segment
 // opens its file again for each text, so this read asks too: the name can lead to a file of somebody else.
+// Promise 3: no write and no sync begins after the engine has stopped writing, in no thread. So a worker
+// that is in the middle of a file ends there.
 // Design: docs/DESIGN.md sections 4 and 6.
 #pragma once
 
@@ -39,11 +41,11 @@ class EngineFs : public Fs {
 
   Result<std::unique_ptr<File>> create(const std::string& path) override {
     if (!VW_PLANT("engine.create_in_another_folder")) VW_TRY(still_here());
-    return or_nothing(disk_.create(path), path);
+    return create_with([&] { return disk_.create(path); }, path);
   }
   Result<std::unique_ptr<File>> create_or_replace(const std::string& path) override {
     if (!VW_PLANT("engine.create_in_another_folder")) VW_TRY(still_here());
-    return or_nothing(disk_.create_or_replace(path), path);
+    return create_with([&] { return disk_.create_or_replace(path); }, path);
   }
   Status rename(const std::string& from, const std::string& to) override {
     if (!VW_PLANT("engine.rename_in_another_folder")) VW_TRY(still_here());
@@ -80,6 +82,36 @@ class EngineFs : public Fs {
   }
 
  private:
+  // A new file.
+  class NewFile : public File {
+   public:
+    explicit NewFile(const Health& health) : health_(health) {}
+    void set(std::unique_ptr<File> file) { file_ = std::move(file); }
+    Result<size_t> read_at(uint64_t offset, std::span<uint8_t> out) override { return file_->read_at(offset, out); }
+    Status write_at(uint64_t offset, ByteSpan bytes) override {
+      VW_TRY(may_write());
+      return file_->write_at(offset, bytes);
+    }
+    Status sync(SyncKind kind) override {
+      VW_TRY(may_write());
+      return file_->sync(kind);
+    }
+    Result<uint64_t> size() override { return file_->size(); }
+
+   private:
+    Status may_write() const { return health_.read_only() && !VW_PLANT("engine.worker_writes_after_the_end") ? health_.error() : Status(); }
+    const Health& health_;
+    std::unique_ptr<File> file_;
+  };
+
+  template <typename Create>
+  Result<std::unique_ptr<File>> create_with(const Create& create, const std::string& path) {
+    auto out = std::make_unique<NewFile>(health_);  // it can fail, so it comes before the name exists
+    VW_ASSIGN(auto file, or_nothing(create(), path));
+    out->set(std::move(file));
+    return std::unique_ptr<File>(std::move(out));
+  }
+
   // Between this answer and the change after it, a small gap stays (docs/DESIGN.md section 15).
   Status still_here() {
     const Status answer = folder_status();

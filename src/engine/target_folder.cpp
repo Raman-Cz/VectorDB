@@ -34,6 +34,7 @@ std::string without_last_slashes(std::string folder) {
 Result<TargetFolder> TargetFolder::claim(Fs& fs, const std::string& source, const std::string& target) {
   if (target.empty()) return invalid("the new folder needs a name");
   VW_ASSIGN(std::string full_target, fs.full_path(without_last_slashes(target)));
+  if (VW_PLANT("engine.target_taken_with_links")) full_target = without_last_slashes(target);
   TargetFolder folder(fs, std::move(full_target));
   const std::string& path = folder.path_;
   if ((path + "/").starts_with(without_last_slashes(source) + "/")) return invalid(path + " lies inside of the database folder");
@@ -49,10 +50,10 @@ Result<TargetFolder> TargetFolder::claim(Fs& fs, const std::string& source, cons
   // Such a user could replace the files of the copy.
   if (folder.is_new_ || !VW_PLANT("engine.target_owner_not_checked")) VW_TRY(fs.create_folder(path));
   auto lock = fs.lock(path, kLockNote);
-  if (!lock.ok() && folder.is_new_) static_cast<void>(fs.remove_folder(path));  // it does nothing if somebody has files there
+  if (!lock.ok() && folder.is_new_ && !VW_PLANT("engine.locked_target_stays")) static_cast<void>(fs.remove_folder(path));  // it does nothing if somebody has files there
   VW_ASSIGN(folder.lock_, std::move(lock));
-  VW_TRY(check_empty());  // now nobody else can fill it
-  const Status synced = fs.sync_folder(parent_folder(path));
+  if (!VW_PLANT("engine.target_looked_at_once")) VW_TRY(check_empty());  // now nobody else can fill it
+  const Status synced = VW_PLANT("engine.target_name_not_synced") ? Status() : fs.sync_folder(parent_folder(path));
   if (!synced.ok()) return folder.give_up(synced);
   return folder;
 }
@@ -61,19 +62,19 @@ Status TargetFolder::remove_all() {
   if (lock_ == nullptr) {
     // Somebody can have opened the new database in the meantime. Then the files are not ours any more.
     auto lock = fs_->lock(path_, kLockNote);
-    if (lock.status().code() == Code::kLocked) return lock.status();
+    if (lock.status().code() == Code::kLocked && !VW_PLANT("engine.new_owner_ignored")) return lock.status();
     if (lock.ok()) lock_ = std::move(lock).value();
   }
   VW_ASSIGN(const std::vector<std::string> names, fs_->list(path_));
   if (std::ranges::find(names, "MANIFEST") != names.end()) {
     // First, and safe: without it, no open accepts the other files.
     VW_TRY(fs_->remove(join_path(path_, "MANIFEST")));
-    VW_TRY(fs_->sync_folder(path_));
+    if (!VW_PLANT("engine.manifest_can_come_back")) VW_TRY(fs_->sync_folder(path_));
   }
   for (const std::string& name : names) {
-    if (name != "MANIFEST" && is_ours(name)) VW_TRY(fs_->remove(join_path(path_, name)));
+    if (name != "MANIFEST" && (is_ours(name) || VW_PLANT("engine.other_files_deleted"))) VW_TRY(fs_->remove(join_path(path_, name)));
   }
-  return is_new_ ? fs_->remove_folder(path_) : Status();
+  return is_new_ || VW_PLANT("engine.folder_of_user_deleted") ? fs_->remove_folder(path_) : Status();
 }
 
 Status TargetFolder::give_up(const Status& error) {

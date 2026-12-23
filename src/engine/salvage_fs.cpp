@@ -22,7 +22,7 @@ class SalvageFile final : public ReadOnlyFile {
     if (read_piece(offset, out) || VW_PLANT("engine.bad_block_costs_the_piece")) return out.size();
     for (uint64_t done = 0; done < out.size();) {
       const uint64_t at = offset + done;
-      const std::span<uint8_t> block = out.subspan(done, std::min(out.size() - done, kBlockSize - at % kBlockSize));
+      const std::span<uint8_t> block = out.subspan(done, std::min(out.size() - done, kBlockSize - (VW_PLANT("engine.bad_block_not_aligned") ? 0 : at % kBlockSize)));
       if (bad_blocks_ < kMaxBadBlocks && !read_piece(at, block)) ++bad_blocks_;
       done += block.size();
     }

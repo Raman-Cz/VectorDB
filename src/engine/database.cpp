@@ -3,9 +3,11 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <map>
 #include <mutex>
+#include <thread>
 #include <utility>
 
 #include "engine/backup.h"
@@ -45,7 +47,18 @@ class OpenFolders {
     entries_[key] = {{}, ::getpid()};
     return nullptr;
   }
-  // A null pointer: nobody gets this database any more, but the folder is still in use.
+  // Both happen in one step, so an open never gives a database that is closed. The folder is still in
+  // use then, and an open waits for remove(). False: somebody else has closed it before.
+  bool close(const Key& key, std::atomic<bool>& closed) {
+    if (VW_PLANT("engine.close_in_two_steps") && !closed.exchange(true)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      closed = false;
+    }
+    std::lock_guard lock(mutex_);
+    if (closed.exchange(true)) return false;
+    if (const auto it = entries_.find(key); it != entries_.end()) it->second.database.reset();
+    return true;
+  }
   void set(const Key& key, const std::shared_ptr<Database>& database) {
     {
       std::lock_guard lock(mutex_);
@@ -130,13 +143,14 @@ class Database::Impl {
 
 void Database::Impl::fill(Stats& out) const {
   const View& numbers = jobs->view();
+  // These three never pass the seq. So they are read before it, because all of them can rise meanwhile.
+  out.durable_seq = numbers.durable_seq;
+  out.flushed_seq = numbers.flushed_seq;
+  out.purged_seq = numbers.purged_seq;
   const auto view = numbers.get();
   out.read_only = shared.health.read_only();
   out.read_only_reason = shared.health.reason();
   out.seq = view->snapshot.seq;
-  out.durable_seq = numbers.durable_seq;
-  out.flushed_seq = numbers.flushed_seq;
-  out.purged_seq = numbers.purged_seq;
   out.waiting_memtables = numbers.waiting_memtables;
   out.epoch = jobs->epoch();
   out.job_error = jobs->job_error();
@@ -173,6 +187,22 @@ Database::~Database() {
   static_cast<void>(close());
 }
 
+namespace {
+
+// Values with which no put could ever work.
+Status check_options(const Options& options) {
+  if (VW_PLANT("engine.any_options")) return {};
+  if (options.flush_bytes == 0) return invalid("the option flush_bytes is 0, so every memtable would be full from the start");
+  if (options.log_flush_bytes == 0) return invalid("the option log_flush_bytes is 0, so every log would be full from the start");
+  if (options.max_segment_rows == 0) return invalid("the option max_segment_rows is 0, so no segment could hold a row");
+  if (options.memory_budget < kSmallestBudget) {
+    return invalid("the memory budget of " + std::to_string(options.memory_budget) + " bytes is too small. The smallest one is " + std::to_string(kSmallestBudget));
+  }
+  return {};
+}
+
+}  // namespace
+
 Result<std::shared_ptr<Database>> Database::open(Env& env, const std::string& folder, const Options& options) {
   // The constructor is private, and a class inside this function may use it.
   struct Opened : Database {
@@ -180,6 +210,7 @@ Result<std::shared_ptr<Database>> Database::open(Env& env, const std::string& fo
   };
   return no_throw([&]() -> Result<std::shared_ptr<Database>> {
     if (folder.empty()) return invalid("the database needs a folder");
+    VW_TRY(check_options(options));
     VW_ASSIGN(const std::string path, env.fs.full_path(without_last_slashes(folder)));
     const OpenFolders::Key key{&env.fs, path};
     if (auto open_already = OpenFolders::instance().get_or_claim(key)) return open_already;
@@ -199,8 +230,7 @@ Result<std::shared_ptr<Database>> Database::open(Env& env, const std::string& fo
 
 Status Database::close() {
   if (impl_->forked()) return impl_->usable();
-  if (impl_->closed.exchange(true)) return {};
-  OpenFolders::instance().set(impl_->key, nullptr);
+  if (!OpenFolders::instance().close(impl_->key, impl_->closed)) return {};
   const Status status = no_throw([&] { return impl_->jobs->stop(); });
   impl_->shared.files.watch(nullptr);
   impl_->lock.reset();

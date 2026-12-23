@@ -332,7 +332,7 @@ Status Database::run_step(Step step) {
   return {};
 }
 
-Result<SalvageReport> salvage(Env& env, const std::string& source, const std::string& target) {
+Result<SalvageReport> salvage(Env& env, const std::string& source, const std::string& target, uint64_t /*memory_budget*/) {
   SalvageReport report;
   State best;
   for (const char* name : {"state", "state.os"}) {
