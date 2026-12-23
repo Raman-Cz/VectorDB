@@ -275,9 +275,18 @@ def it_fits_and_can_be_read(world):
             assert not weak, f"{width} {theme}: {weak}"
 
 
+def only_ready_is_called_ready(world):
+    page = open_page(world, "hostile")
+    ready(page)
+    for state in ["read_only", "folder_gone", "a state of a later version"]:
+        page.js(f"stats.state = '{state}', stats.reason = 'because of the test', showState(), showUpkeep()")
+        assert not page.js("document.getElementById('verdict-text').textContent").startswith("Ready"), state
+        assert "because of the test" in page.js("document.getElementById('notices').textContent"), state
+
+
 TESTS = [data_never_becomes_html, the_sum_of_the_account_is_correct, an_answer_that_is_not_exact_says_so, found_words_are_marked, large_numbers_keep_their_digits,
          the_curl_command_gives_the_same_answer, the_key_stays_in_memory, the_first_commands_work, a_purge_is_done_only_when_the_server_says_so,
-         the_slash_goes_to_the_search, it_fits_and_can_be_read]
+         the_slash_goes_to_the_search, only_ready_is_called_ready, it_fits_and_can_be_read]
 
 # What we break, the text in the page, the wrong text, and the test that must notice it.
 PLANTED = [
@@ -297,6 +306,7 @@ PLANTED = [
     ("a purge is done too early", "stats.purged_seq < purgeTarget", "false", a_purge_is_done_only_when_the_server_says_so),
     ("the numbers of a collection are old", "stats.seq + JSON.stringify(collections.get(name))", "String(stats.seq)", a_purge_is_done_only_when_the_server_says_so),
     ("a slash in a field is lost", 'event.target.closest("input, textarea, select")', "false", the_slash_goes_to_the_search),
+    ("an unknown state looks healthy", 'if (stats.state !== "ready") return', 'if (stats.state === "read_only") return', only_ready_is_called_ready),
     ("grey text is too weak", "--muted: #55605c", "--muted: #87918d", it_fits_and_can_be_read),
     ("long words make the page wide", "unicode-bidi: isolate; overflow-wrap: anywhere;", "unicode-bidi: isolate; white-space: nowrap;", it_fits_and_can_be_read),
 ]

@@ -464,7 +464,7 @@ function showState(error) {
     [kind, verdict] = ["bad", "The server answers with an error."];
     tell("bad", "The last question failed.", error.message);
   }
-  if (stats?.state === "read_only") tell("bad", "The database takes no new data.", `Reason: ${stats.reason}. Searches and reads still work. Check that the disk works and has free space. Then stop the server and start it again.`);
+  if (stats && stats.state !== "ready") tell("bad", "The database takes no new data.", `Reason: ${stats.reason}. Searches and reads still work. Check that the disk works and has free space. Then stop the server and start it again.`);
   if (stats?.job_error) tell("warn", "Background work failed.", stats.job_error + ". The database tries it again by itself.");
   $("dot").className = kind;
   fill("verdict-text", verdict);
@@ -474,7 +474,7 @@ function showState(error) {
 }
 
 function verdictOf() {
-  if (stats.state === "read_only") return ["bad", "Read only. Searches work, writes do not."];
+  if (stats.state !== "ready") return ["bad", "Read only. Searches work, writes do not."];
   const inside = collections.size ? `${many(total("rows"), "row")} in ${many(collections.size, "collection")}.` : "The database is empty.";
   return stats.job_error ? ["warn", "Ready, but background work fails. " + inside] : ["ready", "Ready. " + inside];
 }
@@ -1089,11 +1089,11 @@ function showUpkeep() {
   fill("flush-help", waiting ? `${many(waiting, "request")} ${waiting === 1 ? "is" : "are"} only in the log.` : "None is waiting.");
   fill("purge-help", deleted ? `, ${count(deleted)} now` : "");
   if (purgeTarget !== null) showPurge();
-  for (const name of ["check", "flush", "purge"]) $(name).disabled = running.has(name) || (name !== "check" && stats.state === "read_only");
+  for (const name of ["check", "flush", "purge"]) $(name).disabled = running.has(name) || (name !== "check" && stats.state !== "ready");
 }
 
 function showPurge() {
-  const lost = stats.state === "read_only" || stats.epoch !== purgeEpoch;
+  const lost = stats.state !== "ready" || stats.epoch !== purgeEpoch;
   if (stats.purged_seq < purgeTarget && !lost) {
     const why = stats.job_error ? " The last step failed and runs again: " + stats.job_error : "";
     return fill("purge-answer", data(`Purge runs: purged_seq is ${count(stats.purged_seq)} of ${count(purgeTarget)}.${why}`));
