@@ -24,11 +24,11 @@ If the code and this file disagree, one of them has a bug.
 |---|---:|---|
 | `invalid_argument` | 400 | The request breaks a rule. Nothing changed |
 | `unauthorized` | 401 | A key is set and the request has none, or a wrong one |
-| `forbidden` | 403 | Wrong `Host` or foreign `Origin` |
+| `forbidden` | 403 | Wrong `Host` or foreign `Origin`. A missing or a second `Host` is `invalid_argument` |
 | `not_found` | 404 | No such collection or field |
 | `already_exists` | 409 | The name is taken |
 | `too_large` | 413 | A limit in section 8 was passed |
-| `unsupported_media_type` | 415 | The body is not `application/json` |
+| `unsupported_media_type` | 415 | The body is not `application/json`, or it has a `Content-Encoding` |
 | `resource_exhausted` | 429 | Memory or disk budget is full, or the server is busy. Nothing changed. Try later |
 | `outcome_unknown` | 500 | The write may or may not exist after a reopen |
 | `io_error` | 500 | The operating system reported an error. Nothing changed |
@@ -300,6 +300,8 @@ The server also has limits for time and for the number of clients.
 | Silence inside a request, and between two requests on one connection | 5 s |
 | Time to take one answer | 30 s |
 | Requests in work at once | 128. The next one gets `resource_exhausted`. `health` and `stats` always answer |
+| Headers of a request | 100, each with at most 8,192 bytes. More is `invalid_argument` |
+| Address of a request | 8,192 bytes |
 | Bodies in memory at once | 256 MiB. The next one gets `resource_exhausted` |
 | Answers in memory at once | 512 MiB. An answer that needs more gets `resource_exhausted` |
 
@@ -321,7 +323,7 @@ Python's `put_many` splits a large list into several requests. It is not one ato
 4. With `--dashboard`, the page of the server itself passes too. Such a request has `Sec-Fetch-Site: same-origin`, and its `Origin` is `http://` and the exact text of `Host`. A read may leave out `Origin`, because browsers do.
 5. A `POST` needs the content type `application/json`. A `DELETE` or `POST` can therefore not come from a plain web form.
 6. No CORS header is ever sent.
-7. If `VECWELL_API_KEY` is set, every call except `health` needs `Authorization: Bearer <key>`.
+7. If `VECWELL_API_KEY` is set, every call except `health` needs `Authorization: Bearer <key>`. The key has 16 to 4,096 printable ASCII letters and no space. With another key, the server does not start.
 
 **Dashboard:** `vecwell serve <folder> --dashboard` shows one page at `GET /`. Without the option, this address is `not_found`.
 - The page needs no key, because it holds no data. It asks the API, and there each call needs the key.

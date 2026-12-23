@@ -173,6 +173,17 @@ TEST_CASE("a chunked body is refused, because it escapes the time limit") {
   CHECK(world.server->database().stats().seq == 0);
 }
 
+TEST_CASE("a body with an encoding is refused with its reason") {
+  const ServerWorld world;
+  for (const std::string method : {"POST /v1/collections", "DELETE /v1/collections/docs"}) {
+    const Reply reply = world.raw(method + " HTTP/1.1\r\nHost: " + world.host + "\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: 2\r\n\r\n{}");
+    CHECK(reply.status == 415);
+    CHECK_MESSAGE(reply.body.find("content encoding") != std::string::npos, reply.body);
+  }
+  // Without a length, nobody can check the type of the body, so this is refused too.
+  CHECK(world.raw("DELETE /v1/collections/docs HTTP/1.1\r\nHost: " + world.host + "\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n").status == 400);
+}
+
 TEST_CASE("a body shorter than its length changes nothing") {
   const ServerWorld world;
   RawClient client(world.port);

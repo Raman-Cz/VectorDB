@@ -69,10 +69,14 @@ TEST_CASE("a mistake in the name of a folder never creates a database") {
     CHECK_FALSE(result.err.empty());
     CHECK_FALSE(exists(folder));
   }
-  const Finished empty = run({"check", temp.path()});
-  CHECK(empty.code == 1);
-  CHECK(empty.err.find("there is no database") != std::string::npos);
-  CHECK_FALSE(exists(temp.path() + "/MANIFEST"));
+  for (const std::vector<std::string>& words : std::vector<std::vector<std::string>>{
+           {"check", temp.path()}, {"export", temp.path(), "docs"}, {"import", temp.path(), "docs"}}) {
+    const Finished empty = run(words);
+    CAPTURE(words[0]);
+    CHECK(empty.code == 1);
+    CHECK_MESSAGE(empty.err.find("there is no database") != std::string::npos, empty.err);
+    CHECK_FALSE(exists(temp.path() + "/MANIFEST"));
+  }
 }
 
 TEST_CASE("wrong settings of serve") {

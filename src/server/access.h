@@ -55,7 +55,10 @@ class AccessRules {
 // letter, so an attacker could find the key letter by letter with a clock.
 bool same_secret(std::string_view given, std::string_view secret);
 
-// A key goes into a header, so it must have 1 or more printable ASCII letters and no space.
+// A key goes into a header, so it must have printable ASCII letters and no space. Another program on
+// this machine can try many short keys. A longer key than this does not fit into a header.
+inline constexpr size_t kShortestKey = 16;
+inline constexpr size_t kLongestKey = 4096;
 bool is_usable_key(std::string_view key);
 
 // True for application/json, with or without parameters like "; charset=utf-8".

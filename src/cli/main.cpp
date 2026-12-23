@@ -27,6 +27,7 @@ const std::vector<Command>& commands() {
        "  --backup-dir <folder>  allows backups, and only below this folder\n"
        "  --dashboard            shows a page about the database at the address of the server\n\n"
        "If the environment variable VECWELL_API_KEY is set, every request except health needs this key.\n"
+       "It has 16 to 4096 letters, digits or signs, and no space.\n"
        "Without it, every program on this machine can use the database.\n"},
       {"check", {{"<folder>"}, {}}, check,
        "vecwell check <folder>\n\n"

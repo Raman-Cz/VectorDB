@@ -190,9 +190,9 @@ TEST_CASE("a vector with more than 8,192 numbers is refused while it is read") {
 }
 
 TEST_CASE("one string or one number of endless length is refused before the parser sees it") {
-  CHECK(accepted('"' + std::string(kMaxStringText - 2, 'a') + '"'));
-  CHECK_CODE(fault_of('"' + std::string(kMaxStringText, 'a') + '"'), Code::kTooLarge);
-  CHECK_CODE(fault_of('"' + std::string(kMaxStringText, 'a')), Code::kTooLarge);  // it never ends
+  CHECK(accepted('"' + std::string(kMaxStringText, 'a') + '"'));
+  CHECK_CODE(fault_of('"' + std::string(kMaxStringText + 1, 'a') + '"'), Code::kTooLarge);
+  CHECK_CODE(fault_of('"' + std::string(kMaxStringText + 1, 'a')), Code::kTooLarge);  // it never ends
   CHECK_CODE(fault_of(std::string(kMaxNumberText + 1, '1')), Code::kTooLarge);
   CHECK_CODE(fault_of(std::string(60'000'000, '1')), Code::kTooLarge);
   // A quote after a backslash does not end the string.

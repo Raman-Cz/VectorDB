@@ -89,12 +89,12 @@ TEST_CASE("a second owner learns who has the folder") {
 
 TEST_CASE("the key comes from the environment") {
   const TempFolder temp;
-  Program program({"serve", temp.path() + "/db", "--port=0"}, "", {{"VECWELL_API_KEY", "k1"}});
+  Program program({"serve", temp.path() + "/db", "--port=0"}, "", {{"VECWELL_API_KEY", "a-key-with-enough-letters"}});
   const int port = program.wait_for_port();
   REQUIRE(port > 0);
   CHECK(ask(port, "/v1/collections", R"({"name": "docs"})").status == 401);
-  CHECK(ask(port, "/v1/collections", R"({"name": "docs"})", "Authorization: Bearer k1\r\n").status == 200);
-  CHECK(program.out().find("k1") == std::string::npos);
+  CHECK(ask(port, "/v1/collections", R"({"name": "docs"})", "Authorization: Bearer a-key-with-enough-letters\r\n").status == 200);
+  CHECK(program.out().find("a-key") == std::string::npos);
 }
 
 TEST_CASE("the hashes in the policy of the dashboard are those of its script and its style") {
