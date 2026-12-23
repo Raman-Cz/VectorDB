@@ -37,7 +37,8 @@ const std::vector<Command>& commands() {
       {"salvage", {{"<damaged folder>", "<new folder>"}, {}}, salvage,
        "vecwell salvage <damaged folder> <new folder>\n\n"
        "Reads what is still valid and writes it to a new database. The damaged folder does not change.\n"
-       "It prints one line for each part that it could not read. Then the exit code is 1.\n"},
+       "It prints one line for each part that it could not read. Then the exit code is 1. A line with\n"
+       "\"Note:\" is no fault: a killed program leaves such a state too.\n"},
       {"export", {{"<folder>", "<collection>"}, {}}, export_rows,
        "vecwell export <folder> <collection> > rows.jsonl\n\n"
        "Writes a collection as JSON Lines. The first line has the schema. Each other line is one row,\n"
