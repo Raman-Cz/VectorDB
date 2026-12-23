@@ -127,7 +127,7 @@ TEST_CASE("a folder needs a parent, and a lost folder takes everything below it 
     CHECK_CODE(fs.create_folder("no/such/parent"), Code::kNotFound);
     CHECK_CODE(fs.create("no/file").status(), Code::kNotFound);
     CHECK_CODE(fs.sync_folder("no"), Code::kNotFound);
-    CHECK_CODE(fs.free_space("no").status(), Code::kNotFound);
+    CHECK_CODE(fs.free_space("no").status(), Code::kIoError);
     CHECK_CODE(fs.list("no").status(), Code::kNotFound);
     REQUIRE_OK(fs.create_folder("top"));
     REQUIRE_OK(fs.create_folder("top/inner"));

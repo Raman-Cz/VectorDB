@@ -140,7 +140,9 @@ void Runner::settle(size_t floor, bool damaged, const std::string& what) {
 
   require(stats.epoch > last_epoch_, "the epoch did not rise: " + std::to_string(stats.epoch));
   last_epoch_ = stats.epoch;
-  require(!stats.read_only, "a fresh database is read-only");
+  // With threads, a fault that was planned for the open can hit the first background work instead.
+  if (config_.threads && stats.read_only && fs_.failed_since(open_start_)) may_be_read_only_ = read_only_ = true;
+  require(!stats.read_only || read_only_, "a fresh database is read-only");
   require(stats.durable_seq == stats.seq, "the recovered state is not durable: durable_seq " + std::to_string(stats.durable_seq));
   require(stats.purged_seq >= purged_seq_, "purged_seq went down");
   purged_seq_ = stats.purged_seq;
@@ -239,6 +241,7 @@ void Runner::open_through_faults(bool power, Dice& dice) {
       if (dice.chance(30)) fs_.fill_at_change_after(dice.pick(12));
       counters_.add("several faults in one open");
     }
+    open_start_ = events;
     Result<std::shared_ptr<Database>> opened = Database::open(env_, kFolder, options_);
     judge_new_folder(events);
     if (disk_.stopped()) {

@@ -1,4 +1,6 @@
 // Vector search in one segment: the graph if it is cheaper, else the scan.
+#include <algorithm>
+
 #include "base/plant.h"
 #include "engine/graph_plan.h"
 #include "engine/segment_rows.h"

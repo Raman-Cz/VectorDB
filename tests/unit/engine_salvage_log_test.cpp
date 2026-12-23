@@ -1,5 +1,6 @@
 // salvage() with damaged logs: the groups behind the damage come back, and the report says what is
 // missing.
+#include <algorithm>
 #include <cstring>
 
 #include "base/plant.h"

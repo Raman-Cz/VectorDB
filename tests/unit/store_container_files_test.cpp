@@ -1,4 +1,5 @@
 // What the container writes is what it gives back, and names have one spelling.
+#include <algorithm>
 #include <limits>
 
 #include "store_test_files.h"

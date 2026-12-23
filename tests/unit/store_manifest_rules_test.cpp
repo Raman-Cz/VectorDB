@@ -1,4 +1,5 @@
 // The manifest comes back as it was, and a manifest that breaks a rule or is damaged is refused.
+#include <algorithm>
 #include <functional>
 #include <limits>
 
