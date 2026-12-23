@@ -8,6 +8,7 @@
 #include "engine_test_full.h"
 #include "engine_test_history.h"
 #include "engine_test_world.h"
+#include "store/container.h"
 
 namespace vw::test {
 namespace {
@@ -207,14 +208,21 @@ TEST_CASE("the check finds a graph that fits the segment by number, but belongs 
   REQUIRE_OK(fs.create_folder("db"));
   const store::SegmentEntry other = write_content(fs, entry.number, entry.collection, must(build_content(manifest.schemas[0], {pick}, kKey, pool)));
   const auto segment = must(Segment::open(fs, "db", kDatabase, other, manifest.schemas[0], kKey));
-  const Bytes graph = must(segment->build_graph(field, pool, nullptr));
+  Bytes graph = must(segment->build_graph(field, pool, nullptr));
 
+  // An open compares the checksum of the codes. So this graph gets the right one, from the old file.
+  // It stands behind 13 bytes of the segment and 10 bytes of the graph (src/index/graph_file.cpp).
   const std::string name = store::file_name(store::FileKind::kGraph, number);
+  const auto old_file = must(store::ContainerReader::open(must(m.fs.open_read("db/" + name)), {store::FileKind::kGraph, manifest.database_id, number}));
+  const Bytes old_graph = must(old_file.read("graph"));
+  REQUIRE_FALSE(std::equal(graph.begin() + 23, graph.begin() + 27, old_graph.begin() + 23));
+  std::copy_n(old_graph.begin() + 23, 4, graph.begin() + 23);
   REQUIRE_OK(m.fs.remove("db/" + name));
   must(write_graph_file(m.fs, "db", manifest.database_id, number, graph));
   const Status status = m.db->check();
   CHECK_CODE(status, Code::kDamaged);
   CHECK_MESSAGE(names(status, name), status.to_string());
+  CHECK_MESSAGE(names(status, "it does not fit the vectors"), status.to_string());
 }
 
 TEST_CASE("the check works while four threads write and flushes run" * doctest::timeout(120)) {
