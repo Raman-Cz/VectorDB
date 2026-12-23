@@ -41,7 +41,8 @@ Status Jobs::stop() {
   if (worker_thread_.joinable()) worker_thread_.join();
   std::lock_guard turn(turn_);
   // Files that were built and not published are orphans. The next open deletes them.
-  if (shared_.health.read_only()) return {};
+  // An `os` write has got its answer already. This is the last chance to say that it may be lost.
+  if (shared_.health.read_only()) return VW_PLANT("engine.close_hides_the_error") ? Status() : shared_.health.error();
   return committer_->seal_log();
 }
 

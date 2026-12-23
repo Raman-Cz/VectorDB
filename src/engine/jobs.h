@@ -46,7 +46,8 @@ class Jobs {
   // Starts a purge and returns its target.
   Result<uint64_t> purge();
   std::string job_error() const;
-  // Ends the threads and seals the log. The second call does nothing.
+  // Ends the threads and seals the log. If the engine only reads since an error, this is the answer.
+  // The second call does nothing.
   Status stop();
 
   const View& view() const { return committer_->view(); }
