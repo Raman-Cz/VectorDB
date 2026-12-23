@@ -156,6 +156,33 @@ TEST_CASE("a name is unknown only if no visible row has it; null counts, a delet
   CHECK(search(world, request).unknown_fields == std::vector<std::string>{"Year", "gone", "zz"});
 }
 
+TEST_CASE("after a stop in one source, no other source hides that rows are missing") {
+  World world(test_schema());
+  for (const char* id : {"a", "b", "c"}) {
+    world.put({{id, {}, {}, {{"year", value(5)}}}});
+    world.flush();
+  }
+  const filter::Filter in_all{filter::Op::kEq, "year", {value(5)}, {}};
+  const auto matches = [&](int stop_at) {
+    int questions = 0;
+    const Matching found = must(match_rows(world.view(), world.seq(), in_all, [&] { return ++questions == stop_at; }));
+    REQUIRE(found.sources.size() >= 3);
+    CHECK(found.stopped == (questions >= stop_at));
+    CHECK(questions <= stop_at);  // nobody asks again after a yes
+    uint32_t count = 0;
+    for (const SourceRows& source : found.sources) {
+      count += source.matching.count();
+      CHECK(source.matching.size() == source.rows);
+      CHECK(source.visible.size() == source.rows);
+    }
+    CHECK((count == 3) == !found.stopped);
+    return found.stopped;
+  };
+  int stop_at = 1;
+  while (matches(stop_at)) ++stop_at;
+  CHECK(stop_at > 3);  // each source asks at least once
+}
+
 TEST_CASE("1,000 unknown names cost one look at each row, and a stop names nobody") {
   World world(test_schema());
   std::vector<TestRow> rows;
