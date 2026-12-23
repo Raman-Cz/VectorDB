@@ -323,7 +323,11 @@ def test_check_folder_of_nothing(tmp_path):
 def test_a_lost_folder_is_seen(db, docs, folder):
     folder.rename(folder.with_name("moved"))
     assert db.health() == "folder_gone"
-    assert "deleted, moved or replaced" in db.stats()["reason"]
+    assert "moved" in db.stats()["reason"]
+    with pytest.raises(vecwell.ReadOnly):  # nobody could find this row later
+        docs.put({"id": "late"})
+    with pytest.raises(vecwell.ReadOnly):
+        db.close()
 
 
 def test_merge_makes_fewer_segments_and_loses_no_row(db, docs):

@@ -111,7 +111,12 @@ execute_process(COMMAND ${VW_PYTHON} -c "import pytest" RESULT_VARIABLE vw_no_py
 if(vw_no_pytest)
   message(STATUS "${VW_PYTHON} has no pytest, so the tests of the Python package do not run")
 elseif(NOT VW_SANITIZE)
-  add_test(NAME python COMMAND ${VW_PYTHON} -m pytest -q -p no:cacheprovider ${PROJECT_SOURCE_DIR}/python/tests)
-  set_tests_properties(python PROPERTIES LABELS unit TIMEOUT 600 ENVIRONMENT
-    "VECWELL_LIBRARY=$<TARGET_FILE:vecwell_c>;PYTHONPATH=${PROJECT_SOURCE_DIR}/python;PYTHONDONTWRITEBYTECODE=1")
+  # One test for each file, so that they run side by side.
+  file(GLOB vw_python_files CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/python/tests/test_*.py)
+  foreach(file ${vw_python_files})
+    get_filename_component(name ${file} NAME_WE)
+    add_test(NAME python_${name} COMMAND ${VW_PYTHON} -m pytest -q -p no:cacheprovider ${file})
+    set_tests_properties(python_${name} PROPERTIES LABELS unit TIMEOUT 600 ENVIRONMENT
+      "VECWELL_LIBRARY=$<TARGET_FILE:vecwell_c>;PYTHONPATH=${PROJECT_SOURCE_DIR}/python;PYTHONDONTWRITEBYTECODE=1")
+  endforeach()
 endif()
