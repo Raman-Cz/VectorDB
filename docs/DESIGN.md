@@ -312,7 +312,10 @@ A backup needs no flush. It costs up to 256 MiB of log for each live log.
 - An open database checks the files that are live now, and gives the first fault.
 - `check_folder()` checks a folder that nobody has open. An open would write, so it runs only steps 1 to 4 of section 7, with a lock that changes nothing. Then it reads every live file and lists every fault. Its notes say what an open would do: requests that go from the log into segments, a torn end, files that it deletes, and a newest log without a seal.
 
-**Salvage** reads whatever is valid, writes a new folder, and lists what it could not read.
+Both checks also look for an id that is visible in two places of one collection. A lost mark of a replaced row looks like this, and every checksum can be right. The search sorts one 8-byte keyed hash for each visible row, and it compares the ids themselves only where two hashes are equal. The memory budget grants these bytes first. If it has no room, `check_folder()` gives a note, and the check of an open database gives `resource_exhausted`, not "ok".
+*Limit: a deleted row whose mark is lost is visible once. No check can tell it from a good row.*
+
+**Salvage** reads whatever is valid, writes a new folder, and lists what it could not read. A state that a crash can leave is a note, not a problem: a newest log without a seal, or one whose header was never whole. The note names the last seq that was found.
 
 **Salvage without a manifest** uses every segment, and every log in which a group has a right proof. The secret comes from the log headers (D32). The list of deleted rows is lost, so deleted rows can come back, and the report says so. The order comes from the segments themselves: each one stores the seq of its newest request. If no secret is left, the logs give no rows.
 
