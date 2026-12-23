@@ -17,7 +17,7 @@ Committer::Committer(Shared& shared, State state, store::Manifest manifest, wal:
   view_.durable_seq = view_.flushed_seq = manifest_.flushed_seq;
   view_.purged_seq = manifest_.purge_completed;
   // A purge that a crash has ended goes on. Its caller may still wait for it.
-  if (manifest_.purge_started > manifest_.purge_completed) purge_target_ = manifest_.purge_started;
+  if (manifest_.purge_started > manifest_.purge_completed) view_.purge_target = purge_target_ = manifest_.purge_started;
 }
 
 Status Committer::stop_on(const Status& error) {

@@ -65,6 +65,7 @@ class View {
   std::atomic<uint64_t> durable_seq{0};
   std::atomic<uint64_t> flushed_seq{0};
   std::atomic<uint64_t> purged_seq{0};
+  std::atomic<uint64_t> purge_target{0};
   std::atomic<uint64_t> waiting_memtables{0};
 
  private:
@@ -136,7 +137,9 @@ class Committer {
   Status delete_files();
 
   // Asks for a purge of everything that is deleted up to this seq. The caller also asks for a flush.
-  void ask_purge(uint64_t target) { purge_target_ = std::max(purge_target_, target); }
+  void ask_purge(uint64_t target) { view_.purge_target = purge_target_ = std::max(purge_target_, target); }
+  // True if a purge must rewrite one of these segments.
+  bool is_purge_part(const std::vector<uint64_t>& sources) const;
   // Asked and not complete.
   bool has_purge() const { return purge_target_ > manifest_.purge_completed; }
   // All rewrites are done, and nobody uses an old file any more. Call it only while no job runs.

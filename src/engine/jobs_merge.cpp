@@ -60,6 +60,15 @@ Status Jobs::note_job(const Status& status) {
   return status;
 }
 
+void Jobs::fill_purge(Stats& out) const {
+  std::lock_guard lock(mutex_);
+  out.purge_target = std::max(purge_target_, view().purge_target.load());
+  if (out.purged_seq >= out.purge_target) return;
+  // The purge begins after its flush.
+  const Status& status = out.flushed_seq < out.purge_target ? flush_status_ : purge_status_;
+  if (!status.ok()) out.purge_error = status.to_string();
+}
+
 // --- The committer ---
 
 std::optional<Job> Jobs::next_job() const {
@@ -103,7 +112,7 @@ void Jobs::look_for_job() {
       break;
     }
     if (!committer_->purge_can_go_on()) break;
-    if (!note_job(committer_->run_purge_step()).ok()) break;
+    if (!run_purge_step().ok()) break;
   }
   looked_at_ms_ = shared_.env.clock.steady_ms();
   looked_seq_ = view().get()->snapshot.seq;
@@ -133,11 +142,23 @@ Status Jobs::publish_job() {
     built = std::exchange(job_built_, std::nullopt);
     sources = job_sources_;
   }
+  const bool of_purge = committer_->is_purge_part(sources);
   const Status status = built->ok() ? committer_->publish_job(std::move(*built).value()) : built->status();
   if (!status.ok() && !shared_.health.read_only()) static_cast<void>(committer_->note_failed_job(sources, status));
   {
     std::lock_guard lock(mutex_);
     job_stage_ = Stage::kNone;
+    if (of_purge && !status.ok()) purge_status_ = status;
+  }
+  return note_job(status);
+}
+
+// Every part has worked before the first step, so the result replaces the error of a part.
+Status Jobs::run_purge_step() {
+  const Status status = committer_->run_purge_step();
+  {
+    std::lock_guard lock(mutex_);
+    purge_status_ = status;
   }
   return note_job(status);
 }
@@ -198,7 +219,7 @@ Status Jobs::run_merge_publish() {
     stage = job_stage_;
   }
   if (stage == Stage::kBuilt) return publish_job();
-  if (stage == Stage::kNone && committer_->purge_can_go_on()) return note_job(committer_->run_purge_step());
+  if (stage == Stage::kNone && committer_->purge_can_go_on()) return run_purge_step();
   return committer_->delete_files();
 }
 

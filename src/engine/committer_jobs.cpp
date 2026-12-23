@@ -156,6 +156,11 @@ std::optional<Rewrite> Committer::next_purge_part() {
   return std::nullopt;
 }
 
+bool Committer::is_purge_part(const std::vector<uint64_t>& sources) const {
+  if (!purge_.has_value()) return false;
+  return std::ranges::any_of(sources, [&](uint64_t source) { return std::ranges::find(purge_->todo, source) != purge_->todo.end(); });
+}
+
 bool Committer::purge_can_go_on() const {
   if (shared_.health.read_only() || !purge_.has_value() || !purge_->todo.empty()) return false;
   if (!shared_.options.manual && shared_.env.clock.steady_ms() < purge_->again_ms) return false;

@@ -239,6 +239,7 @@ Status Jobs::seal_memtable() {
   {
     std::lock_guard lock(mutex_);
     if (!sealed.ok()) {
+      flush_status_ = sealed;
       retry_at_ms_ = shared_.env.clock.steady_ms() + kRetryAfterMs;
       last_failure_ = sealed;
       ++flush_failures_;
@@ -306,6 +307,7 @@ Status Jobs::publish_built() {
     } else {
       stage_ = Stage::kReady;
     }
+    flush_status_ = status;
     if (!status.ok()) {
       retry_at_ms_ = shared_.env.clock.steady_ms() + kRetryAfterMs;
       last_failure_ = status;

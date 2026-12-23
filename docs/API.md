@@ -226,6 +226,7 @@ Answer
               "removed_orphans": 0, "damaged_graphs": 0},
  "memory": {"used": 52428800, "budget": 4294967296, "waiting_memtables": 0},
  "job_error": null, "old_files": 0,
+ "purge": {"target_seq": 914, "done": false, "error": null, "tries_again": false},
  "collections": {"docs": {"rows": 1200, "deleted_rows": 30, "segments": 2, "graphs": 1, "untrusted_graphs": 0,
                           "rows_with_vector": {"v1": 1200}}}}
 ```
@@ -233,6 +234,10 @@ Answer
 - `folder_gone` means that somebody deleted, moved or replaced the folder of the running database. Its files stay open, so all calls still answer, but new writes are lost when the program ends. Read the rows that you need, write them to another database, and stop the program.
 - `dropped_file` and `dropped_at` are only there if `dropped_bytes` is not 0.
 - `job_error` says why the last merge, graph build or step of a purge failed. It is null if it worked. The database tries again by itself.
+- `purge` is the newest purge. It is null if nobody has asked for one since the open.
+  - `done` is true when `purged_seq` has reached `target_seq`.
+  - `error` says what holds the purge up. It stays until that step works, also if other work succeeds.
+  - `tries_again` is true if there is an error and the database tries the step again by itself. The first wait is 1 s, and each next one is longer, up to 1 hour. A new purge call tries at once. In a `read_only` database it is false.
 - `old_files` is the number of old files that wait for their removal, because a backup reads them or the disk refused it. They can hold deleted rows.
 
 **Quality** measures the recall of the graph against an exact scan.

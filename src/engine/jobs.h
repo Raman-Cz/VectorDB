@@ -50,6 +50,7 @@ class Jobs {
   // Starts a purge and returns its target.
   Result<uint64_t> purge();
   std::string job_error() const;
+  void fill_purge(Stats& out) const;
   // Ends the threads and seals the log. If the engine only reads since an error, this is the answer.
   // The second call does nothing.
   Status stop();
@@ -104,6 +105,7 @@ class Jobs {
   Status build_job();
   // Keeps the result for job_error(), and gives it back.
   Status note_job(const Status& status);
+  Status run_purge_step();
 
   Shared& shared_;
   const std::unique_ptr<Committer> committer_;
@@ -139,6 +141,8 @@ class Jobs {
   mutable bool look_now_ = true;     // something changed that can start a job
   mutable bool try_failed_jobs_ = false;
   uint64_t purge_target_ = 0;
+  Status purge_status_;              // the last error of a part of the purge, or the result of its last step
+  Status flush_status_;              // of the last one that ended
 
   // Only the committer's thread uses these two.
   uint64_t looked_at_ms_ = 0;        // steady clock
