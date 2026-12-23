@@ -161,7 +161,7 @@ class Committer {
   // The files of these segments can go. Snapshots may still use them.
   void retire(std::vector<LiveSegment> gone);
   bool may_try(uint64_t segment) const;
-  Rewrite rewrite_of(const Collection& collection, std::vector<LiveSegment> sources) const;
+  Rewrite rewrite_of(const Collection& collection, std::vector<LiveSegment> sources, bool must_go) const;
   void begin_purge();
   std::optional<Rewrite> next_purge_part();
   Status publish_part(RewriteResult result);
