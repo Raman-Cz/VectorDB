@@ -38,7 +38,7 @@ curl http://127.0.0.1:7431/v1/collections -H 'Content-Type: application/json' -d
 | `resource_exhausted` | 429 | Memory or disk budget is full, or the server is busy. Nothing changed. Try later |
 | `outcome_unknown` | 500 | The write may or may not exist after a reopen. After a `flush` or a `purge`, it means that this work may be incomplete. No confirmed row is in doubt |
 | `io_error` | 500 | The operating system reported an error. Nothing changed |
-| `read_only` | 503 | A write or sync of the disk failed earlier. Reads still work. Reopen the database |
+| `read_only` | 503 | A write or sync of the disk failed earlier, or the folder of the database is not at its place any more. Reads still work, and `stats` gives the reason. Reopen the database if the folder is there |
 | `damaged` | 500 | Stored data failed a check. Close the database and check the folder: `vecwell check <folder>`, or `vecwell_check_folder()` in C |
 | `locked` | none | Another process owns the folder. Close the database there, or let all programs use one server. Library only |
 | `internal` | 500 | A bug in vecwell |
@@ -404,7 +404,7 @@ HTTP 200
 - `purge` is the newest purge. It is null if nobody has asked for one since the open.
   - `done` is true when `purged_seq` has reached `target_seq`.
   - `error` says what holds the purge up. It stays until that step works, also if other work succeeds.
-  - `tries_again` is true if there is an error and the database tries the step again by itself. The first wait is 1 s, and each next one is longer, up to 1 hour. A new purge call tries at once. In a `read_only` database it is false.
+  - `tries_again` is true if there is an error and the database tries the step again by itself. The first wait is 1 s, and each next one is longer, up to 1 hour. A new purge call tries at once, and `error` is null again until this try fails. In a `read_only` database `tries_again` is false.
 - `old_files` is the number of old files that wait for their removal, because a backup reads them or the disk refused it. They can hold deleted rows.
 
 **Quality** measures the recall of the graph against an exact scan.
