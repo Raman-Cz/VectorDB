@@ -79,7 +79,10 @@ class Reading {
         if (torn_) report_.dropped_bytes += log.header_bytes;
         continue;
       }
-      report_.last_epoch = std::max(report_.last_epoch, log.epoch());
+      if (log.epoch() >= report_.last_epoch) {
+        report_.last_epoch = log.epoch();
+        report_.last_epoch_file = log.name;
+      }
       VW_TRY(oldest ? read_oldest(log) : read_next(log));
       if (!torn_) last_ = std::move(log);
     }

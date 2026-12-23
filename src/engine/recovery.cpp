@@ -26,6 +26,15 @@ struct Files {
   uint64_t highest = 0;
 };
 
+// Nobody reaches this by normal use: an epoch rises by at most 2^20 with each open. Above it, the
+// next numbers could be too high for the manifest (its limit is 2^62), or start again at 0.
+constexpr uint64_t kHighestNumber = uint64_t{1} << 61;
+
+Status check_number(const std::string& file, const std::string& what, uint64_t number) {
+  if (number <= kHighestNumber || VW_PLANT("engine.any_number_is_possible")) return {};
+  return damaged(file + ": " + what + " " + std::to_string(number) + " is not possible. Nothing was changed");
+}
+
 Result<Files> list_files(Shared& shared) {
   VW_ASSIGN(const std::vector<std::string> names, shared.env.fs.list(shared.folder));
   Files out;
@@ -36,6 +45,7 @@ Result<Files> list_files(Shared& shared) {
     const uint64_t data = store::parse_name(name).number;
     if (log != 0) out.logs.push_back(log);
     if (data != 0) out.data.emplace_back(name, data);
+    VW_TRY(check_number(name, "the file number", std::max(log, data)));
     out.highest = std::max({out.highest, log, data});
   }
   return out;
@@ -137,6 +147,8 @@ class Opening {
   Status read_log() {
     next_group_ = manifest_.first_group;
     epoch_ = manifest_.epoch;
+    VW_TRY(check_number("MANIFEST", "the epoch", manifest_.epoch));
+    VW_TRY(check_number("MANIFEST", "the file number", manifest_.next_file_number));
     if (manifest_.oldest_log == 0) return check_no_requests();
     const auto apply = [&](const wal::GroupHeader& header, ByteSpan payload) { return apply_group(header, payload); };
     const auto report = wal::read_logs(fs_, shared_.folder, {manifest_.database_id, manifest_.secret}, manifest_.oldest_log,
@@ -144,6 +156,7 @@ class Opening {
     if (!report.ok() && VW_PLANT("engine.log_error_is_the_end")) return {};
     if (!report.ok()) return report.status().with_context("read the log");
     next_group_ = report->next_group;
+    VW_TRY(check_number(report->last_epoch_file, "the epoch", report->last_epoch));
     epoch_ = std::max(epoch_, report->last_epoch);
     files_.highest = std::max(files_.highest, report->last_number);
     opened_.report.dropped_file = report->dropped_file;
@@ -201,9 +214,7 @@ class Opening {
   // it must be safe. It stays what it was: its marks and schemas belong to its flushed_seq.
   Status write_manifest_again() {
     shared_.next_file = std::max(manifest_.next_file_number, VW_PLANT("engine.file_number_from_manifest") ? 1 : files_.highest + 1);
-    const uint64_t step = epoch_step();
-    if (epoch_ > UINT64_MAX - step) return damaged("the epoch " + std::to_string(epoch_) + " is not possible");
-    manifest_.epoch = epoch_ + (VW_PLANT("engine.epoch_not_raised") ? 0 : step);
+    manifest_.epoch = epoch_ + (VW_PLANT("engine.epoch_not_raised") ? 0 : epoch_step());
     if (VW_PLANT("engine.new_marks_in_old_manifest")) manifest_.segments = state_.entries(manifest_.flushed_seq);
     ++manifest_.generation;
     manifest_.next_file_number = shared_.next_file.load();

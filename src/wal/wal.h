@@ -106,6 +106,7 @@ struct LogReport {
   uint64_t groups = 0;         // valid groups, seals included
   uint64_t next_group = 0;     // one above the last valid group
   uint64_t last_epoch = 0;     // highest epoch in a valid file header, dropped files included
+  std::string last_epoch_file;  // the file with that header
   uint64_t last_number = 0;    // highest number of a log file in the folder, valid or not
   // A torn end that was dropped. Empty name: nothing was dropped.
   std::string dropped_file;
