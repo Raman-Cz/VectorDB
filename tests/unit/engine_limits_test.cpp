@@ -88,3 +88,42 @@ TEST_CASE("a set that is too large stops as soon as it passes the limit") {
   CHECK(m.number_of("r0") == 7);
   must(m.db->set("docs", {changes[1]}, Durability::kOs));  // the next one works
 }
+
+TEST_CASE("after a full disk, a flush is tried once per second, and puts work again when there is space") {
+  GateMachine m(small_budget(manual_options()), wide_spec());
+  int tries = 0;
+  m.fs.set([&](const std::string& what, const std::string& path) {
+    const Status status = refuse_new_logs(what, path);
+    tries += status.ok() ? 0 : 1;
+    return status;
+  });
+  CHECK_CODE(fill(*m.db, false), Code::kResourceExhausted);
+  CHECK(tries == 1);
+  const auto put = [&] { return m.db->put("docs", wide_rows(0), Durability::kOs).status(); };
+  for (int i = 0; i < 5; ++i) CHECK_CODE(put(), Code::kResourceExhausted);
+  CHECK(tries == 1);
+  for (int second = 2; second < 5; ++second) {
+    m.clock.advance(kRetryAfterMs);
+    CHECK_CODE(put(), Code::kResourceExhausted);
+    CHECK(tries == second);
+  }
+  m.fs.open_all();
+  m.clock.advance(kRetryAfterMs);
+  CHECK_CODE(put(), Code::kResourceExhausted);  // it starts the flush
+  REQUIRE(possible(*m.db, Step::kFlushBuild));
+  REQUIRE_OK(m.db->run_step(Step::kFlushBuild));
+  REQUIRE_OK(m.db->run_step(Step::kFlushPublish));
+  REQUIRE_OK(put());
+}
+
+TEST_CASE("with threads, puts work again by themselves after a full disk") {
+  Options options = small_budget(threaded(64 << 20));
+  GateMachine m(options, wide_spec());
+  m.fs.set(refuse_new_logs);
+  CHECK_CODE(fill(*m.db, false), Code::kResourceExhausted);
+  static_cast<void>(m.db->put("docs", wide_rows(0), Durability::kOs));
+  m.fs.open_all();
+  // The first refused put comes from the caller. After that, nobody asks for a flush.
+  CHECK(becomes_true([&] { return m.db->stats().flushed_seq > 0 && m.db->stats().waiting_memtables == 0 && m.db->stats().collections.at("docs").segments > 0; }));
+  REQUIRE_OK(m.db->put("docs", wide_rows(0), Durability::kOs).status());
+}
