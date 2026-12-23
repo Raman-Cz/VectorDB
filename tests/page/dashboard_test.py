@@ -219,7 +219,9 @@ def a_purge_is_done_only_when_the_server_says_so(world):
     page = open_page(world, "notes")
     ready(page)
     world["server"].post("collections/notes/rows/put", {"rows": [{"id": "z", "text": "x"}]})
+    world["server"].post("admin/flush", {})  # only a row in a file counts as deleted
     world["server"].post("collections/notes/rows/delete", {"ids": ["z"]})
+    page.wait("$('about-list').textContent.includes('1 deleted')")
     page.js("""{ window.held = true; const real = window.fetch; window.fetch = async (path, options) => {
         const reply = await real(path, options);
         return path === "/v1/stats" && window.held ? new Response(JSON.stringify({...await reply.json(), purged_seq: 0})) : reply; }; }""")
@@ -229,6 +231,7 @@ def a_purge_is_done_only_when_the_server_says_so(world):
     page.js("void (window.held = false)")
     page.wait("$('purge-answer').textContent.startsWith('Done at')")
     page.wait("!$('purge').disabled")
+    page.wait("!$('about-list').textContent.includes('deleted')", 5)  # a purge changes a collection without a new seq
 
 
 def the_slash_goes_to_the_search(world):
@@ -292,6 +295,7 @@ PLANTED = [
     ("the key goes to the storage", "key = typed;", "key = typed; localStorage.setItem('key', key);", the_key_stays_in_memory),
     ("a lost server is not named", 'gone = error.code === "gone"', "gone = false; return", the_first_commands_work),
     ("a purge is done too early", "stats.purged_seq < purgeTarget", "false", a_purge_is_done_only_when_the_server_says_so),
+    ("the numbers of a collection are old", "stats.seq + JSON.stringify(collections.get(name))", "String(stats.seq)", a_purge_is_done_only_when_the_server_says_so),
     ("a slash in a field is lost", 'event.target.closest("input, textarea, select")', "false", the_slash_goes_to_the_search),
     ("grey text is too weak", "--muted: #55605c", "--muted: #87918d", it_fits_and_can_be_read),
     ("long words make the page wide", "unicode-bidi: isolate; overflow-wrap: anywhere;", "unicode-bidi: isolate; white-space: nowrap;", it_fits_and_can_be_read),

@@ -34,7 +34,8 @@ ol, ul { list-style: none; }
 h1 { display: flex; align-items: center; gap: 8px; font-size: 18px; line-height: 24px; font-weight: 650; }
 h2 { font-size: 15px; font-weight: 650; }
 h3 { font-size: 14px; font-weight: 600; }
-pre { overflow: auto; max-height: 280px; padding: 10px 12px; border-radius: 6px; background: var(--ground); white-space: pre-wrap; line-height: 19px; }
+pre { overflow: auto; max-height: 280px; padding: 10px 12px; border-radius: 6px; background: var(--ground); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 19px; }
+#first-steps li { margin-top: 16px; }
 summary { cursor: pointer; line-height: 24px; }
 mark { background: var(--mark); color: inherit; border-radius: 2px; }
 .quiet, dt, label { color: var(--muted); }
@@ -68,7 +69,7 @@ input:disabled, select:disabled, textarea:disabled { border-style: dashed; backg
 label { display: block; margin-bottom: 4px; }
 :focus-visible { outline: 2px solid var(--water); outline-offset: 2px; }
 main:focus-visible { outline: none; }
-.skip { position: absolute; top: -48px; padding: 8px 12px; background: var(--text); color: var(--surface); }
+.skip { position: absolute; left: 16px; top: -48px; padding: 8px 12px; background: var(--text); color: var(--surface); }
 .skip:focus { top: 0; z-index: 1; }
 
 /* 1. State */
@@ -234,7 +235,7 @@ main:focus-visible { outline: none; }
   <section id="collections" aria-label="Collections">
     <div class="head"><h2>Collections</h2><span id="names-count" class="small quiet"></span></div>
     <input id="find" type="search" placeholder="Part of a name" aria-label="Find a collection" hidden>
-    <ul id="names"></ul>
+    <ul id="names"><li class="wait"></li></ul>
     <details id="about" open hidden><summary id="about-name" class="data"></summary><dl id="about-list"></dl></details>
   </section>
 
@@ -388,7 +389,6 @@ function decimals(value, digits) {
   return number && (size < 0.001 || size >= 1e7) ? number.toExponential(2) : number.toFixed(digits);
 }
 
-// `body` is text, because the filter of the user goes into it as it was typed.
 async function call(method, path, body, signal) {
   const options = {method, body, signal, headers: {}};
   if (key) options.headers.Authorization = "Bearer " + key;
@@ -414,7 +414,7 @@ let stats = null;             // the last answer of /v1/stats
 let collections = new Map();  // name -> numbers. A Map, because "constructor" is a correct name
 let chosen = null;            // the name of the collection
 let schema = null;            // of the chosen collection
-let schemaSeq = -1;           // the seq of the stats when we asked for the schema
+let schemaState = "";         // the state of the collection when we asked for the schema
 let locked = false;           // the server wants a key
 let gone = false;             // the server does not answer
 
@@ -429,7 +429,7 @@ const defaultVector = () => schema.default_vector ?? vectorNames()[0];
 let timer = 0;
 let asking = false;
 
-// Asks for the numbers again and again. A hidden page does not ask.
+// Asks for the numbers again and again, but not in a hidden page.
 async function watch() {
   clearTimeout(timer);
   if (asking || document.hidden) return;
@@ -540,6 +540,9 @@ on("key-form", "submit", (event) => {
 
 let namesLimit = 50;
 
+// A purge or a new graph changes the numbers, but not the seq.
+const stateOf = (name) => stats.seq + JSON.stringify(collections.get(name));
+
 async function showCollections() {
   const empty = collections.size === 0;
   $("first").hidden = !empty;
@@ -552,7 +555,7 @@ async function showCollections() {
     const wanted = new URLSearchParams(location.hash.slice(1)).get("collection");
     const largest = [...collections].reduce((best, one) => one[1].rows > best[1].rows ? one : best);
     await choose(collections.has(wanted) ? wanted : largest[0]);
-  } else if (schemaSeq !== stats.seq) {
+  } else if (schemaState !== stateOf(chosen)) {
     await loadSchema();
     if (list.total === 0) await openList();
   }
@@ -587,7 +590,7 @@ on("find", "input", showNames);
 async function choose(name) {
   chosen = name;
   history.replaceState(null, "", "#collection=" + name);
-  [schema, schemaSeq, list.total] = [null, -1, 0];
+  [schema, schemaState, list.total] = [null, "", 0];
   ++searchNumber;  // an answer that is still on its way belongs to the old collection
   $("answer").hidden = true;
   $("go").textContent = "Search";
@@ -598,11 +601,11 @@ async function choose(name) {
 }
 
 async function loadSchema() {
-  const [name, seq] = [chosen, stats.seq];
+  const [name, state] = [chosen, stateOf(chosen)];
   const answer = await call("GET", pathOf(name));
   if (name !== chosen) return;
   const changed = JSON.stringify(answer) !== JSON.stringify(schema);
-  [schema, schemaSeq] = [answer, seq];
+  [schema, schemaState] = [answer, state];
   showAbout();
   if (changed) showForm();
   showQualityHelp();
@@ -660,7 +663,7 @@ function showForm() {
   const [vectors, texts] = [vectorNames(), textNames()];
   fill("search-title", "Search ", data(chosen));
   let problem = "";
-  if (!texts.length) problem = vectors.length ? "This collection has no text field. Search with a vector." : "This collection has no text field and no vector field, so there is nothing to search. The list of its rows works.";
+  if (!texts.length) problem = vectors.length ? "This collection has no text field. Search with a vector." : "This collection has no text field and no vector field, so only the list of its rows works.";
   else if (!vectors.length) problem = "This collection has no vector field. Search with words.";
   $("search-problem").hidden = !problem;
   fill("search-problem", problem);
@@ -733,8 +736,7 @@ async function queryVector(field) {
   return undefined;
 }
 
-// The filter goes into the request as it was typed. Reading and writing it again would change whole
-// numbers above 2^53.
+// The filter goes into the request as it was typed, so whole numbers above 2^53 do not change.
 async function askedQuestion() {
   const [words, filter, field, k] = [$("words").value.trim(), $("filter").value.trim(), $("vector-field").value, Number($("k").value)];
   if (!Number.isInteger(k) || k < 1 || k > 1000) throw wrong("The number of rows must be from 1 to 1,000.");
@@ -828,8 +830,8 @@ function scoreRule(question) {
   }[schema.vectors[question.field].metric];
 }
 
-// The account: all rows, minus those that this search could not find. The search does not answer
-// with these numbers, so we ask for two totals. They can belong to a later seq.
+// The account: all rows, minus those that this search could not find. We ask for two totals, and
+// they can belong to a later seq.
 async function showAccount(question, answer, number) {
   fill("account");
   const totalOf = (filter) => call("POST", pathOf(question.collection) + "/rows/list", `{${filter}"limit":1,"include":[]}`);
@@ -888,8 +890,7 @@ function resultLine(row, rank, best, question, found) {
 const CJK = /[\u1100-\u11ff\u3005-\u3007\u3031-\u3035\u303b\u303c\u3040-\u318f\u31a0-\u31bf\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\ua960-\ua97f\uac00-\ud7ff\uf900-\ufaff\uff66-\uffdc\u{1aff0}-\u{1b16f}\u{20000}-\u{323af}]/u;
 const lower = (character) => [...character.toLowerCase()][0];
 
-// The words of a text and their places, by the rules of src/text/words.cpp. The search does not say
-// which words it found.
+// The words of a text and their places, by the rules of src/text/words.cpp.
 function wordsIn(text) {
   const words = [];
   for (const run of text.matchAll(/[\p{L}\p{Nd}\u3007][\p{L}\p{M}\p{Nd}\u3007\u200c\u200d]*/gu)) {
@@ -984,7 +985,7 @@ function rowParts(row, found) {
 
 // --- 4. Rows ---
 
-const PAGE = 7;
+const PAGE = 6;
 let list = {before: [], after: null, next: null, total: 0};  // `before` holds the `after` of each earlier page
 let listNumber = 0;
 
@@ -1099,12 +1100,12 @@ function showPurge() {
   }
   const old = stats.old_files ? ` But ${many(stats.old_files, "old file")} could not be removed yet and can hold deleted rows.` : "";
   if (stats.purged_seq < purgeTarget) fill("purge-answer", make("span.bad", "The purge did not finish. Deleted rows can still be in the files. Start it again."));
-  else fill("purge-answer", `Done at ${time()}. Rows deleted up to request ${count(purgeTarget)} are gone from the files.${old}`);
+  else fill("purge-answer", `Done at ${time()}, up to request ${count(purgeTarget)}.${old}`);
   purgeTarget = null;
   running.delete("purge");
 }
 
-// Runs one job when its button is pressed. `run` gives the text for its end.
+// One job and its button. `run` gives the text for its end.
 function job(name, text, run) {
   on(name, "click", async () => {
     running.add(name);
