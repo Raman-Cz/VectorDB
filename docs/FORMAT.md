@@ -552,14 +552,15 @@ An example with the database of section 11, which has the groups 3, 4 and 5 (a s
 ## 10. What makes a file refused
 
 The engine opens a database completely or not at all. Before all checks have passed, it writes only to `LOCK`.
+The first rows of the table are about `MANIFEST` and the segments that it names. For a log, see section 9.
 
 | Case | What happens |
 |---|---|
-| A checksum or a magic is wrong in `MANIFEST` or in a segment that it names | refused |
+| A checksum or a magic is wrong | refused |
 | Any check in the tables of sections 3 to 6 fails, although the checksum is right | refused. A right checksum does not mean that the values are safe to use |
 | The format version is higher than the program knows, or an unknown reader flag is set | refused, with the advice to use a newer program |
 | The key id is not 0 | refused |
-| A `MANIFEST`, segment or graph has the id of another database, another file number than its name, or another kind | refused. For a log, see section 9 |
+| A file has the id of another database, another file number than its name, or another kind | refused |
 | A segment is missing, or it has another size than `MANIFEST` says | refused |
 | The oldest live log is missing | refused |
 | The header of a log is wrong | see the table in section 9 |
@@ -567,7 +568,7 @@ The engine opens a database completely or not at all. Before all checks have pas
 | A group is lost, and there is no proof | the engine drops it and everything behind it. `vecwell serve` reports the position. **`vecwell check` and `vecwell export` do not say it** |
 | A request in a good group breaks a rule | refused |
 | One id has a row without a mark in two segments | an open accepts it, and an export then has the row twice. `vecwell check` finds it |
-| A graph is damaged or missing | the graph is ignored and built again |
+| A graph is missing, or it has any fault, also another version or another database id | the engine ignores the graph and builds it again. `tools/read_format.py` refuses it, because it checks every file |
 
 **Known limit: a log that was cut off.** An incomplete copy of a folder can lose the end of the last log. The engine cannot tell this from a crash:
 
