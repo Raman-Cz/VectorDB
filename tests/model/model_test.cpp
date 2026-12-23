@@ -217,8 +217,9 @@ TEST_CASE("the random runs reach every interesting situation") {
   if (one_run_failed) return;
   std::string holes;
   for (const std::string& name : expected_situations()) {
-    // The toy engine has no graph, and its backup is one file that is complete or not there.
-    if (kToy && (name == "graph search" || name == "backup cut off, copy refused")) continue;
+    // The toy engine has no graph, its backup is one file that is complete or not there, and it reads
+    // a row completely or not at all.
+    if (kToy && (name == "graph search" || name == "backup cut off, copy refused" || name == "salvaged a part of a row")) continue;
     if (all_counters.of(name) == 0) holes += name + "; ";
   }
   if (kToy) {

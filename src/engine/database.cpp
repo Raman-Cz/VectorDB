@@ -179,7 +179,7 @@ Result<std::shared_ptr<Database>> Database::open(Env& env, const std::string& fo
   };
   return no_throw([&]() -> Result<std::shared_ptr<Database>> {
     if (folder.empty()) return invalid("the database needs a folder");
-    const std::string path = without_last_slashes(folder);
+    VW_ASSIGN(const std::string path, env.fs.full_path(without_last_slashes(folder)));
     const OpenFolders::Key key{&env.fs, path};
     if (auto open_already = OpenFolders::instance().get_or_claim(key)) return open_already;
     Claim claim(key);  // before `impl`, so the lock of the folder is free before the claim ends
@@ -282,33 +282,47 @@ Result<uint64_t> Database::count_where(const std::string& collection, const filt
 }
 
 Result<GetResult> Database::get(const std::string& collection, const std::vector<std::string>& ids, Include include) const {
+  return get(collection, ids, include, TakeRow());
+}
+Result<ListResult> Database::list(const std::string& collection, const ListRequest& request) const {
+  return list(collection, request, TakeRow());
+}
+Result<SearchResponse> Database::search(const std::string& collection, const SearchRequest& request) const {
+  return search(collection, request, TakeHit());
+}
+
+Result<GetResult> Database::get(const std::string& collection, const std::vector<std::string>& ids, Include include,
+                                const TakeRow& take) const {
   return no_throw([&]() -> Result<GetResult> {
     VW_TRY(impl_->usable());
     const auto view = impl_->view();
-    return get_rows(view->snapshot, collection, ids, include);
+    return get_rows(view->snapshot, collection, ids, include, take);
   });
 }
 
-Result<ListResult> Database::list(const std::string& collection, const ListRequest& request) const {
+Result<ListResult> Database::list(const std::string& collection, const ListRequest& request, const TakeRow& take) const {
   return no_throw([&]() -> Result<ListResult> {
     VW_TRY(impl_->usable());
     const auto view = impl_->view();
-    return list_rows(view->snapshot, collection, request);
+    return list_rows(view->snapshot, collection, request, take);
   });
 }
 
-Result<SearchResponse> Database::search(const std::string& collection, const SearchRequest& request) const {
+Result<SearchResponse> Database::search(const std::string& collection, const SearchRequest& request, const TakeHit& take) const {
   return no_throw([&]() -> Result<SearchResponse> {
     VW_TRY(impl_->usable());
     const auto view = impl_->view();
-    return search_rows(view->snapshot, collection, request, impl_->shared.env.clock);
+    return search_rows(view->snapshot, collection, request, impl_->shared.env.clock, take);
   });
 }
+
+const std::string& Database::folder() const { return impl_->shared.folder; }
 
 Stats Database::stats() const {
   Stats out;
   const Status told = no_throw([&]() -> Status {
     if (const Status usable = impl_->usable(); !usable.ok()) {
+      out.error = usable;
       out.read_only = true;
       out.read_only_reason = usable.message();
     } else {
@@ -319,7 +333,7 @@ Stats Database::stats() const {
   if (told.ok()) return out;
   Stats empty;
   empty.read_only = impl_->shared.health.read_only();
-  empty.job_error = told.message();
+  empty.error = told;
   return empty;
 }
 

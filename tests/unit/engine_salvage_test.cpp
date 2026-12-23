@@ -5,17 +5,15 @@
 #include <filesystem>
 
 #include "base/plant.h"
+#include "build_kind.h"
 #include "engine_test_full.h"
 #include "engine_test_salvage.h"
+#include "fs/look_lock.h"
 
 namespace vw::test {
 namespace {
 
-#if defined(NDEBUG)
-constexpr uint32_t kLargeRows = 5'000;  // 160 MB
-#else
-constexpr uint32_t kLargeRows = 100;
-#endif
+constexpr uint32_t kLargeRows = kFastBuild ? 5'000 : 100;  // 160 MB, or 3 MB
 
 // Checks that a salvage of the folder "db" gives this content and no problem line.
 void check_good(Machine& m, const std::string& expected, uint64_t rows) {
@@ -107,7 +105,7 @@ TEST_CASE("nobody can open the source during a salvage") {
   must(db->create_collection(docs_spec()));
   REQUIRE_OK(db->close());
   db.reset();
-  const auto lock = must(real_env().fs.lock(source, ""));  // what salvage does first
+  const auto lock = must(look_lock(real_env().fs, source));  // what salvage does first
   CHECK_CODE(Database::open(real_env(), source, manual_options()).status(), Code::kLocked);
   CHECK_CODE(salvage(real_env(), source, join_path(folder.path(), "new")).status(), Code::kLocked);
 }

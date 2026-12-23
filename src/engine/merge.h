@@ -29,8 +29,8 @@ uint64_t live_bytes(const Rewrite& work);
 
 // The segments that this rule joins or rewrites next, or none. `may_use` is false for a segment that
 // has to wait after an error.
-std::vector<LiveSegment> choose_sources(const Collection& collection, MergeRule rule, const Shared& shared, uint64_t now_ms,
-                                        const std::function<bool(const LiveSegment&)>& may_use);
+std::vector<LiveSegment> choose_sources(const Collection& collection, MergeRule rule, const Shared& shared,
+                                        uint64_t now_ms, const std::function<bool(const LiveSegment&)>& may_use);
 
 // kResourceExhausted: the disk or the memory budget is full. The errors, and what happens to the
 // file, are those of write_new_segment().

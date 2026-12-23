@@ -364,5 +364,5 @@ Two careful engineers would build these in different ways. Rows 1 to 4 can also 
 - **Search, index and filter sections (9, 10, 12, 13).** They are outside this review.
 
 The model is in the session's scratch folder and may be deleted:
-`/private/tmp/claude-501/-Users-mehak-Desktop-Personal/07e53cea-6a35-46aa-98b3-add0fafbfaf9/scratchpad/review-storage/`
+`<scratch>/review-storage/`
 (`engine_model.py`, `engine_model2.py` with failed syncs, `rot_model.py`, `scripted.py`, `bytes_model.py`, `full_disk.py`, `lock_test.py`, `lock2.py`).

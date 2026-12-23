@@ -155,8 +155,11 @@ Status Committer::sync_log() {
 }
 
 Status Committer::seal_log() {
+  return can_seal_log() ? end_log() : check_health();
+}
+
+Status Committer::end_log() {
   VW_TRY(check_health());
-  if (!can_seal_log()) return {};
   const Status sealed = in_change([&] { return log_.seal(state_.seq() + 1, shared_.env.clock.wall_ms()); });
   if (sealed.code() == Code::kResourceExhausted) return sealed;  // no memory, and the log goes on
   VW_TRY(stop_on(sealed));
@@ -311,11 +314,9 @@ Status Committer::note_failed_flush(const Status& error) {
 }
 
 void Committer::retire(std::vector<LiveSegment> gone) {
-  std::erase_if(retired_, [](const auto& file) { return file.expired(); });
   for (const LiveSegment& segment : gone) {
-    shared_.unused.add(store::file_name(store::FileKind::kSegment, segment.entry.number));
+    shared_.unused.add(store::file_name(store::FileKind::kSegment, segment.entry.number), segment.file->in_use());
     for (const auto& [field, number] : segment.entry.graphs) shared_.unused.add(store::file_name(store::FileKind::kGraph, number));
-    retired_.push_back(segment.file->in_use());
   }
 }
 

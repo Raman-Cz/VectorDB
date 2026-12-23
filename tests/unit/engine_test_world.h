@@ -3,9 +3,11 @@
 // not a part of these tests.
 #pragma once
 
+#include <algorithm>
 #include <memory>
 
 #include "engine/segment.h"
+#include "engine_test_content.h"
 #include "engine_test_reference.h"
 #include "fs/sim_fs.h"
 

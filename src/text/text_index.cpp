@@ -32,6 +32,16 @@ class ListReader {
   ByteReader in_;
 };
 
+// For a list that check_lists has accepted.
+void visit_list(ByteSpan list, const std::function<void(const Posting&)>& visit) {
+  ListReader entries(list);
+  uint32_t row = 0;
+  while (entries.next()) {
+    row += static_cast<uint32_t>(entries.gap);
+    visit({row, static_cast<uint32_t>(entries.count)});
+  }
+}
+
 struct ListBuilder {
   ByteWriter bytes;
   uint32_t last_row = 0;
@@ -49,7 +59,11 @@ void GrowingText::add_row(const Counted& text) {
   for (const WordCount& item : text.words) {
     const auto [entry, is_new] = lists_.try_emplace(item.word);
     std::vector<Posting>& list = entry->second;
-    if (is_new) bytes_ += sizeof(*entry) + kNodeOverhead + heap_bytes(entry->first);
+    if (is_new) {
+      bytes_ += sizeof(*entry) + kNodeOverhead + heap_bytes(entry->first);
+      word_bytes_ += item.word.size();
+    }
+    ++postings_;
     const size_t before = list.capacity();
     list.push_back({row, item.count});
     bytes_ += (list.capacity() - before) * sizeof(Posting);
@@ -69,6 +83,33 @@ uint32_t GrowingText::row_count() const { return static_cast<uint32_t>(lengths_.
 uint64_t GrowingText::memory_bytes() const {
   return bytes_ + lengths_.capacity() * sizeof(uint32_t) + lists_.bucket_count() * sizeof(void*);
 }
+
+uint64_t GrowingText::sealed_bytes() const {
+  constexpr uint64_t kStarts = sizeof(uint32_t) + sizeof(uint64_t);  // of a word and of its list
+  constexpr uint64_t kBytesPerPosting = 4;  // two small numbers; a gap above 2,097,151 needs more
+  return lists_.size() * kStarts + word_bytes_ + postings_ * kBytesPerPosting + lengths_.size() * sizeof(uint32_t);
+}
+
+class GrowingText::Cursor final : public WordCursor {
+ public:
+  explicit Cursor(const Lists& lists) {
+    sorted_.reserve(lists.size());
+    for (const auto& entry : lists) sorted_.push_back(&entry);
+    std::ranges::sort(sorted_, {}, [](const Lists::value_type* entry) -> const std::string& { return entry->first; });
+  }
+  bool at_end() const override { return at_ == sorted_.size(); }
+  std::string_view word() const override { return sorted_[at_]->first; }
+  void visit(const std::function<void(const Posting&)>& visit) const override {
+    for (const Posting& posting : sorted_[at_]->second) visit(posting);
+  }
+  void next() override { ++at_; }
+
+ private:
+  std::vector<const Lists::value_type*> sorted_;
+  size_t at_ = 0;
+};
+
+std::unique_ptr<WordCursor> GrowingText::words() const { return std::make_unique<Cursor>(lists_); }
 
 SealedText SealedText::build(const std::vector<Counted>& rows, const HashKey& key) {
   // The views point into `rows`. Lists grow in stored form, so a build needs little extra memory.
@@ -137,6 +178,16 @@ Result<SealedText> SealedText::read(ByteSpan bytes, uint32_t row_count) {
 
 Status SealedText::read_words(ByteReader& in) {
   const uint64_t count = in.get_count(3);  // each word takes 3 bytes or more
+  // The exact memory, before the first word. A string or a list that grows takes up to twice as much.
+  uint64_t words_size = 0;
+  ByteReader sizes = in;
+  for (uint64_t i = 0; i < count && sizes.ok(); ++i) {
+    words_size += sizes.get_bytes(sizes.get_varint()).size();
+    static_cast<void>(sizes.get_varint());  // the length of its list
+  }
+  words_.reserve(words_size);
+  word_starts_.reserve(count + 1);
+  list_starts_.reserve(count + 1);
   uint64_t lists_size = 0;
   for (uint64_t i = 0; i < count; ++i) {
     const uint64_t size = in.get_varint();
@@ -200,13 +251,23 @@ void SealedText::visit(std::string_view wanted, const std::function<void(const P
     }
   }
   if (low == word_count() || word(low) != wanted) return;
-  ListReader entries(list(low));
-  uint32_t row = 0;
-  while (entries.next()) {
-    row += static_cast<uint32_t>(entries.gap);
-    visit({row, static_cast<uint32_t>(entries.count)});
-  }
+  visit_list(list(low), visit);
 }
+
+class SealedText::Cursor final : public WordCursor {
+ public:
+  explicit Cursor(const SealedText& text) : text_(text) {}
+  bool at_end() const override { return at_ == text_.word_count(); }
+  std::string_view word() const override { return text_.word(at_); }
+  void visit(const std::function<void(const Posting&)>& visit) const override { visit_list(text_.list(at_), visit); }
+  void next() override { ++at_; }
+
+ private:
+  const SealedText& text_;
+  uint32_t at_ = 0;
+};
+
+std::unique_ptr<WordCursor> SealedText::words() const { return std::make_unique<Cursor>(*this); }
 
 uint32_t SealedText::length_of(uint32_t row) const { return row < lengths_.size() ? lengths_[row] : 0; }
 

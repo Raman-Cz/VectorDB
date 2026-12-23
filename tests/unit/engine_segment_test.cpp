@@ -1,3 +1,5 @@
+#include <algorithm>
+
 #include "engine_test_random.h"
 
 using namespace vw;

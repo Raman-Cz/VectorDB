@@ -2,3 +2,5 @@
 third_party/
 build*/
 data/
+__pycache__/
+*.egg-info/

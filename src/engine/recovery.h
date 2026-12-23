@@ -23,4 +23,8 @@ struct Opened {
 // nothing was written or deleted.
 Result<Opened> open_folder(Shared& shared);
 
+// The steps of open_folder() that only read. An error is the one that open_folder() would give for
+// these files. Writes nothing, also not in an empty folder.
+Status try_open(Shared& shared);
+
 }  // namespace vw

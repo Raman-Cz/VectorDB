@@ -1,17 +1,15 @@
 // salvage() of folders with random damage: nothing is invented, and nothing is lost in silence.
 // SalvageMachine::salvage_all() checks every row against the history.
+#include <algorithm>
 #include <chrono>
 
+#include "build_kind.h"
 #include "engine_test_salvage.h"
 
 namespace vw::test {
 namespace {
 
-#if defined(NDEBUG)
-constexpr uint64_t kSeeds = 400;
-#else
-constexpr uint64_t kSeeds = 40;
-#endif
+constexpr uint64_t kSeeds = kFastBuild ? 400 : 40;
 
 // Without a problem line, every row must be there with all its parts, and a normal open must work.
 void check_nothing_silent(SalvageMachine& m, const SalvageReport& report) {

@@ -1,4 +1,4 @@
-// A lock with an empty note: it keeps owners away and changes nothing on the disk. Salvage takes it
+// The lock that only looks: it keeps owners away and changes nothing on the disk. Salvage takes it
 // on a folder that must not change.
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 
+#include "fs/look_lock.h"
 #include "fs/sim_fs.h"
 #include "test_util.h"
 
@@ -14,6 +15,8 @@ using namespace vw;
 using namespace vw::test;
 
 namespace {
+
+const std::string kLook(kLookNote);
 
 // 0: the child got the lock. 1: another owner has it. 2: another error. -1: it had no answer in time.
 int child_takes_lock(Fs& fs, const std::string& folder, const std::string& note) {
@@ -30,16 +33,23 @@ int child_takes_lock(Fs& fs, const std::string& folder, const std::string& note)
 }
 
 void check_rules(Fs& fs, const std::string& folder) {
-  CHECK_CODE(fs.lock(folder, "").status(), Code::kNotFound);
+  CHECK_CODE(look_lock(fs, folder).status(), Code::kNotFound);
   CHECK(must(fs.list(folder)).empty());
   auto owner = must(fs.lock(folder, "an owner"));
-  CHECK_CODE(fs.lock(folder, "").status(), Code::kLocked);
+  CHECK_CODE(look_lock(fs, folder).status(), Code::kLocked);
   owner.reset();
-  auto look = must(fs.lock(folder, ""));
-  CHECK_CODE(fs.lock(folder, "").status(), Code::kLocked);
+  auto look = must(look_lock(fs, folder));
+  CHECK_CODE(look_lock(fs, folder).status(), Code::kLocked);
   CHECK_CODE(fs.lock(folder, "an owner").status(), Code::kLocked);
   look.reset();
   owner = must(fs.lock(folder, "an owner"));
+}
+
+// Somebody who opens a folder without a note is still an owner.
+void check_empty_note(Fs& fs, const std::string& folder) {
+  const auto owner = must(fs.lock(folder, ""));
+  CHECK(must(fs.list(folder)) == std::vector<std::string>{"LOCK"});
+  CHECK_CODE(look_lock(fs, folder).status(), Code::kLocked);
 }
 
 }  // namespace
@@ -49,9 +59,17 @@ TEST_CASE("a lock that only looks, on the simulated disk") {
   REQUIRE_OK(fs.create_folder("db"));
   check_rules(fs, "db");
   const uint64_t operations = fs.operations();
-  must(fs.lock("db", "")).reset();
+  must(look_lock(fs, "db")).reset();
   CHECK(fs.operations() == operations);
   CHECK(fs.content("db/LOCK") == bytes_of("an owner"));
+}
+
+TEST_CASE("an empty note is the note of an owner") {
+  SimFs fs(1);
+  REQUIRE_OK(fs.create_folder("db"));
+  check_empty_note(fs, "db");
+  const TempFolder folder;
+  check_empty_note(real_env().fs, folder.path());
 }
 
 TEST_CASE("a lock that only looks, on the real disk and between processes") {
@@ -62,8 +80,8 @@ TEST_CASE("a lock that only looks, on the real disk and between processes") {
   const auto changed = std::filesystem::last_write_time(path);
   REQUIRE(::chmod(path.c_str(), 0400) == 0);  // also a file that nobody can write
   {
-    const auto look = must(fs.lock(folder.path(), ""));
-    CHECK(child_takes_lock(fs, folder.path(), "") == 0);  // two that look do not disturb each other
+    const auto look = must(look_lock(fs, folder.path()));
+    CHECK(child_takes_lock(fs, folder.path(), kLook) == 0);  // two that look do not disturb each other
     REQUIRE(::chmod(path.c_str(), 0600) == 0);
     CHECK(child_takes_lock(fs, folder.path(), "an owner") == 1);
   }
@@ -73,7 +91,7 @@ TEST_CASE("a lock that only looks, on the real disk and between processes") {
   std::getline(file, note);
   CHECK(note == "an owner");
   const auto owner = must(fs.lock(folder.path(), "the parent"));
-  CHECK(child_takes_lock(fs, folder.path(), "") == 1);
+  CHECK(child_takes_lock(fs, folder.path(), kLook) == 1);
 }
 
 TEST_CASE("a LOCK that is no normal file is refused, and the call never waits for one") {
@@ -81,16 +99,16 @@ TEST_CASE("a LOCK that is no normal file is refused, and the call never waits fo
   Fs& fs = real_env().fs;
   const std::string path = join_path(folder.path(), "LOCK");
   REQUIRE(::mkfifo(path.c_str(), 0600) == 0);
-  CHECK(child_takes_lock(fs, folder.path(), "") == 2);
+  CHECK(child_takes_lock(fs, folder.path(), kLook) == 2);
   CHECK(child_takes_lock(fs, folder.path(), "an owner") == 2);
   REQUIRE_OK(fs.remove(path));
   REQUIRE(::mkdir(path.c_str(), 0700) == 0);
-  CHECK(child_takes_lock(fs, folder.path(), "") == 2);
+  CHECK(child_takes_lock(fs, folder.path(), kLook) == 2);
   REQUIRE(::rmdir(path.c_str()) == 0);
   // Not even if the target of the link is a normal file.
   std::ofstream(join_path(folder.path(), "other")) << "content";
   REQUIRE(::symlink("other", path.c_str()) == 0);
-  CHECK(child_takes_lock(fs, folder.path(), "") == 2);
+  CHECK(child_takes_lock(fs, folder.path(), kLook) == 2);
   CHECK(child_takes_lock(fs, folder.path(), "an owner") == 2);
   std::ifstream other(join_path(folder.path(), "other"));
   std::string content;

@@ -1,5 +1,7 @@
 // Files with right checksums and wrong content, as somebody could write them on purpose. A segment
 // with a broken rule does not open. A segment that opens never makes a read leave its memory.
+#include <algorithm>
+
 #include "engine_test_random.h"
 #include "store_test_files.h"
 
@@ -122,7 +124,11 @@ TEST_CASE("a segment opens only if every value in it is allowed and fits schema 
       {"codes of another field", "codes", [](Case& c) { c.content.extra["codes.2"] = c.content.extra["codes.1"]; }},
       {"no words", "words.3", [](Case& c) { c.content.extra.erase("words.3"); }},
       {"short words", "rows with a text", [](Case& c) { c.content.extra["words.3"].resize(3); }},
-      {"words for a row without a text", "without a text", [](Case& c) { c.content.extra["words.3"][0] = 0; }},
+      {"a text that the list does not name", "does not fit the texts", [](Case& c) { c.content.extra["words.3"][0] = 0; }},
+      {"words for a row without a text", "without a text", [](Case& c) {
+         c.content.extra["words.3"][0] = 0;  // the first eight rows
+         std::fill_n(c.content.texts[3].begin(), 8, std::nullopt);
+       }},
       {"a text index of another type", "field index", [](Case& c) { c.schema.fields[0].type = 2; c.schema.fields[0].name = "other"; }},
       {"no field index", "index.5", [](Case& c) { c.content.extra.erase("index.5"); }},
       {"no field list", "fields", [](Case& c) { c.content.extra.erase("fields"); }},

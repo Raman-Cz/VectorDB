@@ -73,7 +73,9 @@ class RowsReader {
     VW_ASSIGN(out.present, sections::read_bits(in, file_.row_count()));
     VW_ASSIGN(out.words, text::SealedText::read(in.get_bytes(in.remaining()), file_.row_count()));
     for (uint32_t row = 0; row < file_.row_count(); ++row) {
-      if (out.words.length_of(row) > 0 && !out.present.test(row)) return damaged("a row without a text has words");
+      const bool has_text = file_.text_size(field, row).has_value();
+      if (has_text != out.present.test(row)) return damaged("the list of rows with a text does not fit the texts");
+      if (out.words.length_of(row) > 0 && !has_text) return damaged("a row without a text has words");
     }
     return {};
   }
@@ -88,7 +90,9 @@ class RowsReader {
 // in the manifest. It can also be newer: a merge can run after a change that no flush has stored yet.
 Status check_origin(const sections::Origin& origin, const sections::FieldList& fields, const store::Schema& schema) {
   const store::Schema& own = origin.schema;
-  if (own.collection != schema.collection || own.name != schema.name) return damaged("the origin names another collection");
+  if (own.collection != schema.collection || own.name != schema.name) {
+    return damaged("the origin names another collection");
+  }
   if (sections::FieldList::of(own) != fields) return damaged("the origin and the field list name different fields");
   const auto same = [](const auto& a, const auto& b) {
     return std::ranges::all_of(a, [&](const auto& field) {
@@ -101,7 +105,8 @@ Status check_origin(const sections::Origin& origin, const sections::FieldList& f
 }
 
 uint64_t memory_of(const store::SegmentReader& file, const std::map<uint32_t, SegmentVectors>& vectors,
-                   const std::map<uint32_t, SegmentWords>& texts, const std::map<uint32_t, filter::FieldIndex>& indexes) {
+                   const std::map<uint32_t, SegmentWords>& texts,
+                   const std::map<uint32_t, filter::FieldIndex>& indexes) {
   const auto bits = [](const Bitmap& rows) { return uint64_t{rows.words().capacity()} * sizeof(uint64_t); };
   uint64_t total = file.memory_bytes();
   for (const auto& [field, of_field] : vectors) total += of_field.codes.memory_bytes() + bits(of_field.rows);
@@ -129,7 +134,8 @@ Result<std::shared_ptr<const Segment::Rows>> Segment::read_rows(Fs& fs, const st
   VW_ASSIGN(rows->fields, sections::FieldList::read(field_list));
   for (const store::VectorField& field : schema.vectors) {
     if (file.vectors(field.id) == nullptr) continue;  // no row has a vector in this field
-    VW_TRY(reader.read_vectors(field, rows->fields, rows->vectors[field.id]).with_context("vector field " + field.name));
+    const Status read = reader.read_vectors(field, rows->fields, rows->vectors[field.id]);
+    VW_TRY(read.with_context("vector field " + field.name));
   }
   const std::vector<uint32_t> texts = file.text_fields();
   for (const store::TextField& field : schema.texts) {
@@ -147,6 +153,7 @@ Result<std::shared_ptr<const Segment::Rows>> Segment::read_rows(Fs& fs, const st
   VW_ASSIGN(const sections::Origin origin, sections::Origin::read(origin_bytes));
   if (!VW_PLANT("engine.origin_not_checked")) VW_TRY(check_origin(origin, rows->fields, schema));
   rows->newest_seq = origin.newest_seq;
+  if (!VW_PLANT("engine.segment_file_stays_open")) rows->file->close_file();
   rows->memory = memory_of(file, rows->vectors, rows->texts, rows->indexes);
   return std::shared_ptr<const Rows>(std::move(rows));
 }

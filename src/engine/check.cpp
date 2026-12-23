@@ -123,24 +123,10 @@ class Checker {
     if (!VW_PLANT("engine.check_only_opens")) VW_TRY(name_file(name, segment->check_all(schema)));
     for (const auto& [field, number] : entry.graphs) {
       const std::string graph = store::file_name(store::FileKind::kGraph, number);
-      const auto of_schema = std::ranges::find(schema.vectors, field, &store::VectorField::id);
-      const Status status = of_schema == schema.vectors.end() ? check_unused_graph(number) : check_graph(segment, *of_schema, number);
+      const Status status = check_graph_file(shared_, segment, schema, field, number);
       if (!VW_PLANT("engine.graph_fault_ignored")) VW_TRY(name_file(graph, status));
     }
     return {};
-  }
-
-  Status check_graph(std::shared_ptr<Segment>& segment, const store::VectorField& field, uint64_t number) {
-    VW_ASSIGN(segment, segment->with_graph(fs_, shared_.folder, field.id, number));
-    return check_graph_answers(*segment, field);
-  }
-
-  // The field was dropped, so there are no vectors to compare with. The bytes must still be right.
-  Status check_unused_graph(uint64_t number) const {
-    const std::string name = store::file_name(store::FileKind::kGraph, number);
-    VW_ASSIGN(auto file, fs_.open_read(join_path(shared_.folder, name)));
-    VW_ASSIGN(const auto container, store::ContainerReader::open(std::move(file), {store::FileKind::kGraph, shared_.database_id, number}));
-    return container.check_all();
   }
 
   // An open forgives a wrong header in the newest log if no group follows: a crash can leave that. In
@@ -196,5 +182,18 @@ class Checker {
 }  // namespace
 
 Status check_files(Shared& shared, const FileHold& hold) { return Checker(shared, hold).run(); }
+
+Status check_graph_file(const Shared& shared, std::shared_ptr<Segment>& segment, const store::Schema& schema, uint32_t field, uint64_t number) {
+  Fs& fs = shared.env.fs;
+  const auto of_schema = std::ranges::find(schema.vectors, field, &store::VectorField::id);
+  if (segment != nullptr && of_schema != schema.vectors.end()) {
+    VW_ASSIGN(segment, segment->with_graph(fs, shared.folder, field, number));
+    return check_graph_answers(*segment, *of_schema);
+  }
+  const std::string name = store::file_name(store::FileKind::kGraph, number);
+  VW_ASSIGN(auto file, fs.open_read(join_path(shared.folder, name)));
+  VW_ASSIGN(const auto container, store::ContainerReader::open(std::move(file), {store::FileKind::kGraph, shared.database_id, number}));
+  return container.check_all();
+}
 
 }  // namespace vw

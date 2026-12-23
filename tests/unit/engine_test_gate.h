@@ -2,6 +2,7 @@
 // refuse the call, wait in it, or stop with an exception.
 #pragma once
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <mutex>

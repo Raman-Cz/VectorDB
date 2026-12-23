@@ -1,4 +1,5 @@
 // The manifest comes back as it was, and a manifest that breaks a rule or is damaged is refused.
+#include <algorithm>
 #include <functional>
 #include <limits>
 
@@ -11,6 +12,7 @@ using namespace vw::test;
 namespace {
 
 constexpr uint64_t kMax = std::numeric_limits<uint64_t>::max();
+constexpr uint64_t kHighest = uint64_t{1} << 62;  // the highest number of a manifest
 
 void round_trip(const Manifest& manifest) { CHECK(must(read_bytes(manifest_bytes(manifest))) == manifest); }
 
@@ -53,8 +55,8 @@ TEST_CASE("a manifest comes back as it was written") {
   round_trip({});
   round_trip(sample_manifest());
   Manifest m = sample_manifest();
-  m.generation = m.epoch = m.flushed_seq = m.durable_group = m.first_group = m.next_file_number = m.next_collection = kMax;
-  m.purge_started = m.purge_completed = kMax;
+  m.generation = m.epoch = m.flushed_seq = m.durable_group = m.first_group = m.next_file_number = m.next_collection = kHighest;
+  m.purge_started = m.purge_completed = kHighest;
   round_trip(m);
 }
 
@@ -180,6 +182,28 @@ TEST_CASE("the largest allowed numbers are not refused") {
   round_trip(m);
 }
 
+// The fuzz target "requests" found this. With a next file number of 2^64 - 3, a database opened once,
+// and its own manifest was refused at the next open: the number after the last one is 0.
+TEST_CASE("a number that leaves no room for the next ones is refused") {
+  const std::vector<std::pair<std::string, uint64_t Manifest::*>> numbers = {
+      {"generation", &Manifest::generation},       {"epoch", &Manifest::epoch},
+      {"next file", &Manifest::next_file_number},  {"next collection", &Manifest::next_collection},
+      {"flushed seq", &Manifest::flushed_seq},     {"durable group", &Manifest::durable_group}};
+  for (const auto& [name, number] : numbers) {
+    CAPTURE(name);
+    Manifest m = sample_manifest();
+    m.*number = kHighest;
+    REQUIRE_OK(check_manifest(m));
+    round_trip(m);
+    for (const uint64_t too_high : {kHighest + 1, kMax - 1, kMax}) {
+      m.*number = too_high;
+      const Status status = check_manifest(m);
+      CHECK_CODE(status, Code::kInvalidArgument);
+      CHECK_MESSAGE(status.message().find("no database reaches") != std::string::npos, status.message());
+    }
+  }
+}
+
 TEST_CASE("a missing manifest is not found, and an empty or cut one is damaged") {
   SimFs fs(1);
   CHECK_CODE(read_manifest(fs, "db").status(), Code::kNotFound);
@@ -233,6 +257,7 @@ TEST_CASE("hostile numbers in a manifest with right checksums are refused") {
   refused("state", "a next number is 0", put(16 + 2 * 8, uint64_t{0}));
   refused("state", "highest synced group", put(16 + 6 * 8, kMax));
   refused("state", "purge numbers", put(16 + 9 * 8, kMax));
+  for (const uint64_t place : {0U, 1U, 2U, 3U, 4U, 7U}) refused("state", "no database reaches", put(16 + place * 8, kMax));
   refused("state", "wrong length", [](Bytes& b) { b.pop_back(); });
   refused("state", "wrong length", [](Bytes& b) { b.push_back(0); });
   refused("state", "wrong length", [](Bytes& b) { b.clear(); });

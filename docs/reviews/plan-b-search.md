@@ -327,4 +327,4 @@ Graphs: `M = 16`, `ef_construction = 200`, by hnswlib or my own 60-line builder 
 - I did not check purge, the log format, recovery or the HTTP interface, except where they touch S1 and S2.
 - `M`, `ef_construction` and 0.99 in S4 are my choices. I did not tune them.
 
-The experiment scripts are in `/private/tmp/claude-501/-Users-mehak-Desktop-Personal/07e53cea-6a35-46aa-98b3-add0fafbfaf9/scratchpad/review-search/`. A reboot can delete that folder.
+The experiment scripts are in `<scratch>/review-search/`. A reboot can delete that folder.

@@ -39,12 +39,22 @@ bool is_possible(FieldType type, int64_t key) {
 }
 
 template <class Table>
-void write_table(ByteWriter& out, const Table& table) {
+Status write_table(ByteWriter& out, const Table& table, const std::function<Status(ByteWriter&)>& drain) {
   out.put(uint64_t{table.keys.size()});
-  for (const auto& key : table.keys) write_key(out, key);
-  for (size_t i = 1; i < table.starts.size(); ++i) out.put(table.starts[i]);
+  for (const auto& key : table.keys) {
+    write_key(out, key);
+    VW_TRY(drain(out));
+  }
+  for (size_t i = 1; i < table.starts.size(); ++i) {
+    out.put(table.starts[i]);
+    VW_TRY(drain(out));
+  }
   out.put(uint64_t{table.rows.size()});
-  for (uint32_t row : table.rows) out.put(row);
+  for (uint32_t row : table.rows) {
+    out.put(row);
+    VW_TRY(drain(out));
+  }
+  return {};
 }
 
 uint64_t heap_bytes(const std::vector<std::string>& keys) {
@@ -67,6 +77,10 @@ uint64_t table_bytes(const Table& table) {
 template <class Key, class Entry>
 void FieldIndex::fill(Table<Key>& table, std::vector<Entry>& entries) {
   std::sort(entries.begin(), entries.end());
+  uint64_t keys = 0;
+  for (size_t i = 0; i < entries.size(); ++i) keys += i == 0 || entries[i - 1].first != entries[i].first ? 1 : 0;
+  table.keys.reserve(keys);  // a list that grows takes up to twice the memory
+  table.starts.reserve(keys + 1);
   table.rows.reserve(entries.size());
   for (const auto& [key, row] : entries) {
     if (table.keys.empty() || table.keys.back() != key) {
@@ -79,9 +93,16 @@ void FieldIndex::fill(Table<Key>& table, std::vector<Entry>& entries) {
 }
 
 Result<FieldIndex> FieldIndex::build(FieldType type, const std::vector<std::optional<Value>>& values) {
+  return build(type, static_cast<uint32_t>(values.size()), [&](uint32_t row) {
+    return values[row] ? std::optional(view_of(*values[row])) : std::nullopt;
+  });
+}
+
+Result<FieldIndex> FieldIndex::build(FieldType type, uint32_t row_count,
+                                     const std::function<std::optional<StoredValue>(uint32_t)>& value_of) {
   FieldIndex index;
   index.type_ = type;
-  index.row_count_ = static_cast<uint32_t>(values.size());
+  index.row_count_ = row_count;
   index.present_ = Bitmap(index.row_count_);
   index.null_ = Bitmap(index.row_count_);
   std::vector<std::pair<std::string_view, uint32_t>> strings;
@@ -89,16 +110,18 @@ Result<FieldIndex> FieldIndex::build(FieldType type, const std::vector<std::opti
   std::vector<std::pair<double, uint32_t>> floats;
   const bool ignore_null = VW_PLANT("filter.index_ignores_null");
   for (uint32_t row = 0; row < index.row_count_; ++row) {
-    if (!values[row]) continue;
-    if (!accepts(type, *values[row])) {
-      return damaged("field index: row " + std::to_string(row) + " has a value that is not of type " + field_type_name(type));
+    const std::optional<StoredValue> value = value_of(row);
+    if (!value) continue;
+    if (!accepts(type, *value)) {
+      return damaged("field index: row " + std::to_string(row) + " has a value that is not of type " +
+                     field_type_name(type));
     }
-    const auto& data = values[row]->data;
+    const auto& data = value->data;
     if (std::holds_alternative<std::nullptr_t>(data)) {
       if (!ignore_null) index.null_.set(row);
       continue;
     }
-    if (const auto* text = std::get_if<std::string>(&data)) {
+    if (const auto* text = std::get_if<std::string_view>(&data)) {
       strings.emplace_back(*text, row);
     } else if (const auto* flag = std::get_if<bool>(&data)) {
       ints.emplace_back(*flag ? 1 : 0, row);
@@ -122,14 +145,18 @@ Result<FieldIndex> FieldIndex::build(FieldType type, const std::vector<std::opti
 
 // Layout: type, row count, null rows (count, rows), then the three tables. A table is its key
 // count, the keys, the end of each key's rows, the row count and the rows.
-void FieldIndex::write(ByteWriter& out) const {
+Status FieldIndex::write(ByteWriter& out, const std::function<Status(ByteWriter&)>& drain) const {
   out.put(static_cast<uint8_t>(type_));
   out.put(row_count_);
   out.put(uint64_t{null_.count()});
   null_.for_each([&](uint32_t row) { out.put(row); });
-  write_table(out, strings_);
-  write_table(out, ints_);
-  write_table(out, floats_);
+  VW_TRY(write_table(out, strings_, drain));
+  VW_TRY(write_table(out, ints_, drain));
+  return write_table(out, floats_, drain);
+}
+
+void FieldIndex::write(ByteWriter& out) const {
+  static_cast<void>(write(out, [](ByteWriter&) { return Status(); }));  // no other error is possible
 }
 
 // Marks a row that a table lists. Each row has one value at most.

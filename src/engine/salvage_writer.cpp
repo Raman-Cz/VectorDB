@@ -148,7 +148,7 @@ Result<uint64_t> SalvageWriter::finish() {
   VW_TRY(database_->flush().status());
   VW_TRY(database_->check());
   const Stats stats = database_->stats();
-  if (stats.epoch == 0) return no_memory();  // every open database has an epoch, so this answer is empty
+  VW_TRY(stats.error);
   uint64_t rows = 0;
   for (const auto& [name, collection] : stats.collections) rows += collection.rows;
   VW_TRY(database_->close());

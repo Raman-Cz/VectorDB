@@ -62,7 +62,9 @@ Status Committer::publish_job(JobResult result) {
     const Status published = no_throw([&] { return publish_part(part); });
     // Without the disk space of the new file, a flush has a better chance.
     if (!published.ok() && !shared_.health.read_only()) discard(shared_, part);
-    return published.ok() ? delete_files() : published;
+    if (!published.ok()) return published;
+    part = {};  // it can be the last user of the sources, and then their files can go now
+    return delete_files();
   }, result);
 }
 
@@ -174,8 +176,7 @@ bool Committer::purge_can_go_on() const {
   if (shared_.health.read_only() || !purge_.has_value() || !purge_->todo.empty()) return false;
   if (!shared_.options.manual && shared_.env.clock.steady_ms() < purge_->again_ms) return false;
   if (!purge_->started) return true;
-  const bool used = std::ranges::any_of(purge_->old_files, [](const auto& file) { return !file.expired(); });
-  return (!used || VW_PLANT("engine.purge_ignores_searches")) && !shared_.unused.any_in(*shared_.held);
+  return !shared_.unused.any_in_use(*shared_.held) || VW_PLANT("engine.purge_ignores_searches");
 }
 
 Status Committer::run_purge_step() {
@@ -187,12 +188,10 @@ Status Committer::run_purge_step() {
 }
 
 Status Committer::start_purge() {
-  std::vector<std::weak_ptr<const void>> old_files = retired_;
   store::Manifest next = manifest_;
   next.purge_started = purge_->seq;
   VW_TRY(publish_manifest(std::move(next)));
   purge_->started = true;
-  purge_->old_files = std::move(old_files);
   return {};
 }
 
@@ -224,9 +223,7 @@ Status Committer::check_folder() {
     if (!is_data || listed.contains(name) || shared_.in_flush.contains(name)) continue;
     VW_PROBE("engine.purge_found_a_file");
     // Its name was lost if there was no memory for it. Then the next try deletes it.
-    const std::vector<std::string> unused = shared_.unused.names();
-    const bool lost = std::ranges::find(unused, name) == unused.end();
-    if (lost && !VW_PLANT("engine_memory.lost_name_stays")) shared_.unused.add(name);
+    if (!shared_.unused.contains(name) && !VW_PLANT("engine_memory.lost_name_stays")) shared_.unused.add(name);
     return {Code::kResourceExhausted, "the purge waits, because the file " + name + " is still in the folder"};
   }
   return {};

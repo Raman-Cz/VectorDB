@@ -1,0 +1,4 @@
+{
+  global: vecwell_*;
+  local: *;
+};

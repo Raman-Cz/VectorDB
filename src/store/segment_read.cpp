@@ -42,13 +42,16 @@ Result<std::unique_ptr<SegmentReader>> SegmentReader::open(Fs& fs, const std::st
                                                            uint64_t number, const HashKey& key,
                                                            std::optional<uint64_t> expected_bytes) {
   const std::string name = file_name(FileKind::kSegment, number);
-  VW_ASSIGN(auto file, fs.open_read(join_path(folder, name)));
+  const std::string path = join_path(folder, name);
+  VW_ASSIGN(auto file, fs.open_read(path));
   VW_ASSIGN(const uint64_t size, file->size());
   if (expected_bytes.has_value() && size != *expected_bytes && !VW_PLANT("store.expected_size_not_compared")) {
-    return damaged(name + " has " + std::to_string(size) + " bytes, and the manifest says " + std::to_string(*expected_bytes));
+    return damaged(name + " has " + std::to_string(size) + " bytes, and the manifest says " +
+                   std::to_string(*expected_bytes));
   }
-  VW_ASSIGN(ContainerReader container, ContainerReader::open(std::move(file), {FileKind::kSegment, database_id, number}));
-  auto reader = std::make_unique<SegmentReader>(SegmentReader(std::move(container), key));
+  const FileIdentity identity = {FileKind::kSegment, database_id, number};
+  VW_ASSIGN(ContainerReader container, ContainerReader::open(std::move(file), identity));
+  auto reader = std::make_unique<SegmentReader>(SegmentReader(fs, path, std::move(container), key));
   VW_TRY(reader->load().with_context(name));
   return reader;
 }
@@ -166,14 +169,56 @@ std::optional<uint32_t> SegmentReader::find(std::string_view wanted) const {
   return std::nullopt;
 }
 
-Result<std::optional<std::string>> SegmentReader::text(uint32_t field, uint32_t row) const {
+// The container with an open file: the one of the open, or a new one for this call.
+Result<ContainerReader> SegmentReader::open_file() const {
+  if (file_.has_file()) return file_;
+  auto file = fs_->open_read(path_);
+  if (file.status().code() == Code::kNotFound) return damaged(path_ + " is missing. Only the database may delete it");
+  if (!file.ok()) return file.status();
+  return file_.with_file(std::move(file).value());
+}
+
+Result<std::optional<SegmentReader::TextPlace>> SegmentReader::place_of_text(uint32_t field, uint32_t row) const {
   if (row >= row_count_) return invalid("row " + std::to_string(row) + " does not exist in this segment");
   const auto present = text_present_.find(field);
-  if (present == text_present_.end() || !present->second.test(row)) return std::optional<std::string>();
+  if (present == text_present_.end() || !present->second.test(row)) return std::optional<TextPlace>();
   const std::vector<uint64_t>& starts = text_starts_.at(field);
-  const uint64_t length = starts[row + 1] - starts[row];
-  VW_ASSIGN(const Bytes bytes, file_.read_part(format::text_section(field, "bytes"), starts[row], length));
+  return std::optional<TextPlace>({starts[row], starts[row + 1] - starts[row]});
+}
+
+std::optional<uint64_t> SegmentReader::text_size(uint32_t field, uint32_t row) const {
+  const auto place = place_of_text(field, row);
+  return place.ok() && place.value() ? std::optional(place.value()->length) : std::nullopt;
+}
+
+Result<std::optional<std::string>> SegmentReader::text(uint32_t field, uint32_t row) const {
+  VW_ASSIGN(const std::optional<TextPlace> place, place_of_text(field, row));
+  if (!place) return std::optional<std::string>();
+  VW_ASSIGN(const ContainerReader file, open_file());
+  VW_ASSIGN(const Bytes bytes, file.read_part(format::text_section(field, "bytes"), place->offset, place->length));
   return std::optional<std::string>(as_text(bytes));
+}
+
+Result<SegmentTexts> SegmentReader::open_texts() const {
+  VW_ASSIGN(ContainerReader file, open_file());
+  return SegmentTexts(*this, std::move(file));
+}
+
+Result<std::optional<std::string>> SegmentTexts::text(uint32_t field, uint32_t row) {
+  VW_ASSIGN(const auto place, segment_->place_of_text(field, row));
+  if (!place) return std::optional<std::string>();
+  if (place->length == 0) return std::optional<std::string>("");
+  const uint64_t end = place->offset + place->length;
+  if (field != field_ || place->offset < part_at_ || end > part_at_ + part_.size()) {
+    // Whole chunks, because a read checks whole chunks. The next texts are most likely in the last one.
+    const std::string section = format::text_section(field, "bytes");
+    VW_ASSIGN(const auto first, file_.chunk_around(section, place->offset));
+    VW_ASSIGN(const auto last, file_.chunk_around(section, end - 1));
+    VW_ASSIGN(part_, file_.read_part(section, first.offset, last.offset + last.bytes - first.offset));
+    field_ = field;
+    part_at_ = first.offset;
+  }
+  return std::optional<std::string>(as_text(ByteSpan(part_).subspan(place->offset - part_at_, place->length)));
 }
 
 std::vector<uint32_t> SegmentReader::text_fields() const {
@@ -196,7 +241,23 @@ std::optional<uint32_t> SegmentReader::slot_of(const VectorColumn& column, uint3
 
 bool SegmentReader::has_extra(const std::string& name) const { return file_.has(format::kExtra + name); }
 
-Result<Bytes> SegmentReader::extra(const std::string& name) const { return file_.read(format::kExtra + name); }
+Result<Bytes> SegmentReader::extra(const std::string& name) const {
+  VW_ASSIGN(const ContainerReader file, open_file());
+  return file.read(format::kExtra + name);
+}
+
+uint64_t SegmentReader::largest_extra() const {
+  uint64_t largest = 0;
+  for (const std::string& name : file_.names()) {
+    if (name.starts_with(format::kExtra)) largest = std::max(largest, file_.length(name).value());
+  }
+  return largest;
+}
+
+Status SegmentReader::check_all() const {
+  VW_ASSIGN(const ContainerReader file, open_file());
+  return file.check_all();
+}
 
 uint64_t SegmentReader::memory_bytes() const {
   const auto bytes = [](const auto& values) { return uint64_t{values.size() * sizeof(values[0])}; };

@@ -64,7 +64,7 @@ Runner::Runner(const RunConfig& config, const Workload& workload)
 
 // A failed run can leave the database in any state. Nothing may be written any more.
 Runner::~Runner() {
-  if (!disk_.stopped()) disk_.crash_at(disk_.operations() + 1);
+  disk_.stop();
   db_.reset();
 }
 

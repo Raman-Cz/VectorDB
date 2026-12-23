@@ -87,11 +87,29 @@ class FieldWords final : public text::Source {
     return words_.length_of(static_cast<uint32_t>(place - rows_.begin()));
   }
   uint32_t row_count() const override { return row_count_.load(std::memory_order_acquire); }
+  std::unique_ptr<text::WordCursor> words() const override { return std::make_unique<Cursor>(words_.words(), rows_); }
   uint64_t memory_bytes() const {
     return sizeof(*this) + 64 + words_.memory_bytes() + rows_.capacity() * sizeof(uint32_t);
   }
+  uint64_t sealed_bytes() const { return words_.sealed_bytes(); }
 
  private:
+  class Cursor final : public text::WordCursor {
+   public:
+    Cursor(std::unique_ptr<text::WordCursor> words, const std::vector<uint32_t>& rows)
+        : words_(std::move(words)), rows_(rows) {}
+    bool at_end() const override { return words_->at_end(); }
+    std::string_view word() const override { return words_->word(); }
+    void visit(const std::function<void(const text::Posting&)>& visit) const override {
+      words_->visit([&](const text::Posting& posting) { visit({rows_[posting.row], posting.count}); });
+    }
+    void next() override { words_->next(); }
+
+   private:
+    const std::unique_ptr<text::WordCursor> words_;
+    const std::vector<uint32_t>& rows_;
+  };
+
   text::GrowingText words_;
   std::vector<uint32_t> rows_;  // rising
   const std::atomic<uint32_t>& row_count_;
@@ -162,7 +180,7 @@ struct Memtable::Data {
 };
 
 void Memtable::Data::copy_vector(const StoredVector& vector, uint32_t row) {
-  const auto blocks = std::find_if(fields.begin(), fields.end(), [&](const auto& f) { return f->field == vector.field; });
+  const auto blocks = std::ranges::find(fields, vector.field, [](const auto& f) { return f->field; });
   VW_CHECK(blocks != fields.end() && (*blocks)->dim == vector.values.size());
   float* values = (*blocks)->values.add();
   std::copy(vector.values.begin(), vector.values.end(), values);
@@ -303,7 +321,19 @@ Result<std::optional<std::string>> Memtable::text(uint32_t field, uint32_t row) 
   return std::optional<std::string>(as_text({place->bytes, place->size}));
 }
 
-bool Memtable::has_text(uint32_t field, uint32_t row) const { return data_->text_of(field, row) != nullptr; }
+Result<std::unique_ptr<TextReader>> Memtable::open_texts() const {
+  struct Reader final : TextReader {
+    explicit Reader(const Memtable& the_table) : table(the_table) {}
+    Result<std::optional<std::string>> text(uint32_t field, uint32_t row) override { return table.text(field, row); }
+    const Memtable& table;
+  };
+  return std::unique_ptr<TextReader>(std::make_unique<Reader>(*this));
+}
+
+std::optional<uint64_t> Memtable::text_size(uint32_t field, uint32_t row) const {
+  const TextPlace* place = data_->text_of(field, row);
+  return place == nullptr ? std::nullopt : std::optional<uint64_t>(place->size);
+}
 
 uint64_t Memtable::written_seq(uint32_t row) const { return data_->lives.at(row)->seq; }
 
@@ -400,5 +430,39 @@ const text::Source* Memtable::text_source(uint32_t field) const {
 std::shared_lock<std::shared_mutex> Memtable::text_lock() const { return std::shared_lock(data_->mutex); }
 
 uint64_t Memtable::memory_bytes() const { return data_->memory.load(std::memory_order_relaxed); }
+
+constexpr uint64_t kPlaceBytes = 32;    // the starts of an id and its metadata, and the table of ids
+constexpr uint64_t kCodeRowBytes = 16;  // of a code, beside one byte for each number: its length and its error
+
+uint64_t Memtable::build_bytes(const store::Schema& schema) const {
+  const uint32_t rows = row_count();
+  uint64_t id_bytes = 0;
+  uint64_t metadata_bytes = 0;
+  for (uint32_t row = 0; row < rows; ++row) {
+    id_bytes += id(row).size();
+    metadata_bytes += metadata(row).size();
+  }
+  uint64_t total = rows * (kPlaceBytes + kBuildRowBytes) + id_bytes + metadata_bytes;
+  // While a segment opens, the stored form of one index is in memory too.
+  uint64_t largest = most_index_bytes(rows, schema.fields.size(), metadata_bytes);
+  total += largest;
+  for (const store::VectorField& field : schema.vectors) {
+    const VectorBlocks* blocks = data_->vectors_of(field.id);
+    if (blocks == nullptr) continue;
+    const uint64_t count = blocks->count.load(std::memory_order_acquire);
+    const uint64_t codes = count * (field.dim + kCodeRowBytes);
+    total += count * (field.dim * sizeof(float) + sizeof(uint32_t)) + codes;
+    largest = std::max(largest, codes);
+  }
+  const auto lock = text_lock();
+  for (const store::TextField& field : schema.texts) {
+    const auto words = data_->words.find(field.id);
+    if (words == data_->words.end()) continue;
+    const uint64_t index = words->second.sealed_bytes();
+    total += rows * (sizeof(uint64_t) + sizeof(uint32_t)) + index;
+    largest = std::max(largest, index);
+  }
+  return total + largest;
+}
 
 }  // namespace vw

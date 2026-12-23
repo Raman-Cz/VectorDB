@@ -62,22 +62,36 @@ class Opening {
     shared_.files.watch(opened_.lock.get());
     VW_ASSIGN(files_, list_files(shared_));
     VW_ASSIGN(manifest_, files_.has_manifest ? store::read_manifest(fs_, shared_.folder) : start_new_database());  // step 2
-    shared_.database_id = manifest_.database_id;
-    shared_.env.random.fill(shared_.key);
-    VW_TRY(open_segments());                                                                      // step 3
-    VW_TRY(read_log());                                                                           // step 4
+    VW_TRY(read_data());                                                                          // steps 3 and 4
     VW_TRY(write_manifest_again());                                                               // step 5
     VW_TRY(delete_orphans());
     VW_TRY(write_state());                                                                        // steps 6 to 8
     return std::move(opened_);
   }
 
+  Status only_read() {
+    VW_ASSIGN(files_, list_files(shared_));
+    if (!files_.has_manifest) return check_no_data_files();
+    VW_ASSIGN(manifest_, store::read_manifest(fs_, shared_.folder));
+    return read_data();
+  }
+
  private:
+  Status read_data() {
+    shared_.database_id = manifest_.database_id;
+    shared_.env.random.fill(shared_.key);
+    VW_TRY(open_segments());
+    return read_log();
+  }
+
   // A folder with data files is never a new database, whatever has happened to its manifest.
+  Status check_no_data_files() const {
+    if ((files_.data.empty() && files_.logs.empty()) || VW_PLANT("engine.missing_manifest_is_new")) return {};
+    return damaged("the folder " + shared_.folder + " has data files, but no MANIFEST. Nothing was changed");
+  }
+
   Result<store::Manifest> start_new_database() {
-    if ((!files_.data.empty() || !files_.logs.empty()) && !VW_PLANT("engine.missing_manifest_is_new")) {
-      return damaged("the folder " + shared_.folder + " has data files, but no MANIFEST. Nothing was changed");
-    }
+    VW_TRY(check_no_data_files());
     // The name of the folder itself is not safe yet, whoever created it.
     if (!VW_PLANT("engine.parent_folder_not_synced")) VW_TRY(make_folder_name_safe());
     store::Manifest empty;
@@ -295,5 +309,7 @@ Result<Opened> open_folder(Shared& shared) {
   if (opened.status().code() == Code::kOutcomeUnknown) return no_memory();
   return opened;
 }
+
+Status try_open(Shared& shared) { return Opening(shared).only_read(); }
 
 }  // namespace vw

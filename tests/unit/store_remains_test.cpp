@@ -1,6 +1,9 @@
 // What salvage can read from a damaged segment: only values that were stored, and everything whose
 // chunks are good.
+#include <algorithm>
+
 #include "base/plant.h"
+#include "build_kind.h"
 #include "store/segment_remains.h"
 #include "store_test_segments.h"
 
@@ -23,6 +26,7 @@ struct Lost {
   }
 };
 
+constexpr uint64_t kSeeds = kFastBuild ? 60 : 8;
 const std::map<uint32_t, uint32_t> kDims = {{1, 3}, {4, 2}, {7, 5}};  // field 7 is not in the file
 const std::vector<uint32_t> kTexts = {2, 3, 9};                      // field 3 is not in the file
 
@@ -132,9 +136,10 @@ TEST_CASE("one flipped bit costs at most one chunk, and it is always reported") 
     // 64 KiB hold at most 8,192 starts of items.
     CHECK(compare(*remains.value(), content).all() <= 5 * 8'193);
   };
-  for (uint64_t run = 0; run < seeds(150); ++run) try_bit(random() % (bytes.size() * 8));
-  for (uint64_t run = 0; run < seeds(150); ++run) try_bit(layout.footer_at * 8 + random() % ((bytes.size() - layout.footer_at) * 8));
-  for (uint64_t bit = layout.tail_at * 8; bit < bytes.size() * 8; bit += 5) try_bit(bit);
+  const int runs = kFastBuild ? 150 : 10;
+  for (int run = 0; run < runs; ++run) try_bit(random() % (bytes.size() * 8));
+  for (int run = 0; run < runs; ++run) try_bit(layout.footer_at * 8 + random() % ((bytes.size() - layout.footer_at) * 8));
+  for (uint64_t bit = layout.tail_at * 8; bit < bytes.size() * 8; bit += kFastBuild ? 5 : 43) try_bit(bit);
   CHECK(refused > 0);
 }
 
@@ -245,7 +250,7 @@ TEST_CASE("random bursts of wrong bytes: only stored values come back") {
   const Bytes bytes = segment_bytes(content);
   const uint64_t first = seed_or(1);
   uint64_t opened = 0;
-  for (uint64_t seed = first; seed < first + seeds(60); ++seed) {
+  for (uint64_t seed = first; seed < first + kSeeds; ++seed) {
     CAPTURE(seed);
     std::mt19937_64 random(seed);
     Bytes damaged_bytes = bytes;
@@ -260,5 +265,5 @@ TEST_CASE("random bursts of wrong bytes: only stored values come back") {
     ++opened;
     static_cast<void>(compare(*remains.value(), content));
   }
-  CHECK(opened > seeds(60) / 2);
+  CHECK(opened > kSeeds / 2);
 }

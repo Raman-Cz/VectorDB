@@ -44,10 +44,14 @@ RowPart<Bytes> SegmentRemains::Items::read(uint32_t row) {
   const auto from = starts.number<uint64_t>(row);
   const auto to = from ? starts.number<uint64_t>(uint64_t{row} + 1) : std::nullopt;
   // Items never share bytes. Otherwise a hostile file could make each row as long as the file.
-  if (!from || !to || *from < end || *to < *from || *to > bytes.length()) return {std::nullopt, true, starts.failed_at()};
+  if (!from || !to || *from < end || *to < *from || *to > bytes.length()) {
+    return {std::nullopt, true, starts.failed_at()};
+  }
   end = *to;
   Bytes out(*to - *from);
-  if (!out.empty() && !bytes.read(*from, out) && !VW_PLANT("store.lost_part_given_out")) return {std::nullopt, true, bytes.failed_at()};
+  if (!out.empty() && !bytes.read(*from, out) && !VW_PLANT("store.lost_part_given_out")) {
+    return {std::nullopt, true, bytes.failed_at()};
+  }
   return {std::move(out), false, 0};
 }
 
@@ -103,7 +107,8 @@ Result<std::unique_ptr<SegmentRemains>> SegmentRemains::open(Fs& fs, const std::
   const std::string name = file_name(FileKind::kSegment, number);
   VW_ASSIGN(auto file, fs.open_read(join_path(folder, name)));
   std::vector<std::string> faults;
-  VW_ASSIGN(auto reader, ContainerReader::open_damaged(std::move(file), {FileKind::kSegment, database_id, number}, faults));
+  const FileIdentity identity = {FileKind::kSegment, database_id, number};
+  VW_ASSIGN(auto reader, ContainerReader::open_damaged(std::move(file), identity, faults));
   // The list of the ids has one number more than there are rows. Its length is in the footer, so the
   // section `rows` is not needed.
   const auto starts = reader.length(format::kIdStarts);
@@ -129,7 +134,8 @@ void SegmentRemains::start(const std::map<uint32_t, uint32_t>& dims, const std::
     Texts texts{items(format::text_section(field, "starts"), format::text_section(field, "bytes")),
                 SectionWindow(file_, format::text_section(field, "present"))};
     // A name in the footer can be damaged. So a field exists if one of its sections does.
-    if (texts.items.starts.exists() || texts.items.bytes.exists() || texts.present.exists()) texts_[field] = std::move(texts);
+    const bool any_part = texts.items.starts.exists() || texts.items.bytes.exists() || texts.present.exists();
+    if (any_part) texts_[field] = std::move(texts);
   }
   for (const auto& [field, dim] : dims) {
     Vectors vectors;

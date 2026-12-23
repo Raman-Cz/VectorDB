@@ -1,5 +1,7 @@
 // Crashes without damage: a power cut or a killed process at each disk operation, failed writes
 // and failed syncs. The rule: every confirmed group comes back, and the log is never refused.
+#include <algorithm>
+
 #include "wal_test_engine.h"
 
 using namespace vw;

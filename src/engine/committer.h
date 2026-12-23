@@ -92,6 +92,9 @@ class Committer {
   bool can_seal_log() const { return groups_since_seal_ > 0; }
   Status sync_log();
   Status seal_log();
+  // For a close. It seals also a log without any group: a header alone looks the same as a log that
+  // has lost its groups.
+  Status end_log();
   // Runs the timed sync, the seal and the deletes that were refused, if their time has come.
   Status run_timers();
   std::optional<uint64_t> ms_until_timer() const;
@@ -201,9 +204,6 @@ class Committer {
   bool memory_is_short_ = false;     // the last group has refused a request for this reason
   Status flush_error_;               // of the last flush, or of the last try to begin one
 
-  // Segments that left the database, and that a snapshot may still use. Its open file keeps the
-  // bytes on the disk, also after the delete.
-  std::vector<std::weak_ptr<const void>> retired_;
   struct Failed {
     uint64_t again_ms = 0;  // steady clock
     uint64_t wait_ms = 0;
@@ -212,8 +212,7 @@ class Committer {
   struct Purge {
     uint64_t seq = 0;            // of the flush before it
     std::vector<uint64_t> todo;  // segments with a marked row or a dropped field at the start
-    bool started = false;        // the manifest says so, and the old files are deleted
-    std::vector<std::weak_ptr<const void>> old_files;  // retired before that
+    bool started = false;        // the manifest says so; it still waits for the users of old files
     uint64_t again_ms = 0;       // steady clock
   };
   std::optional<Purge> purge_;

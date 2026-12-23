@@ -3,6 +3,7 @@
 // from the format table, so that a change of the format by accident fails a test.
 #pragma once
 
+#include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
