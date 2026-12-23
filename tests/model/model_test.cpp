@@ -229,7 +229,7 @@ TEST_CASE("the random runs reach every interesting situation") {
   }
 }
 
-#if defined(VW_MODEL_TOY)
+#if defined(VW_MODEL_TOY) && defined(VW_TEST_HOOKS)  // without planted bugs, no workload fails
 TEST_CASE("a failing workload is made short, and the printed command repeats it") {
   if (one_run_failed) return;
   hooks::set_plant("model.no_sync");
