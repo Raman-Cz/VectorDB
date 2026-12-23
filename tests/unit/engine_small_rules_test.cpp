@@ -26,12 +26,12 @@ uint64_t used_bytes(SimFs& fs) {
   return used;
 }
 
-// Refuses to create files with this ending, as a full disk or too many open files do. Counts the tries.
+// Refuses to create files with this ending, as a full disk or too many open files do. Counts the
+// tries. The tries before number `first` work.
 struct Refusal {
-  Refusal(GateFs& fs, std::string ending) : fs_(fs) {
-    fs.set([this, ending = std::move(ending)](const std::string& what, const std::string& path) {
-      if (what != "create" || !path.ends_with(ending)) return Status();
-      ++tries;
+  Refusal(GateFs& fs, std::string ending, int first = 1) : fs_(fs) {
+    fs.set([this, ending = std::move(ending), first](const std::string& what, const std::string& path) {
+      if (what != "create" || !path.ends_with(ending) || ++tries < first) return Status();
       return Status(Code::kResourceExhausted, "the test has a full disk");
     });
   }
@@ -233,16 +233,19 @@ TEST_CASE("a log with requests next to a manifest that knows no log is damage") 
 }
 
 TEST_CASE("an open that meets a full disk leaves no new segment") {
-  for (const char* ending : {".seg", ".wal", "MANIFEST.tmp"}) {
+  // An open publishes the manifest before it writes the first segment, and again at its end.
+  const std::vector<std::pair<const char*, int>> refusals = {{".seg", 1}, {".seg", 2}, {".wal", 1}, {"MANIFEST.tmp", 1}, {"MANIFEST.tmp", 2}};
+  for (const auto& [ending, first] : refusals) {
     CAPTURE(ending);
+    CAPTURE(first);
     GateMachine m;
     must(m.db->create_collection(docs_spec("second")));
     for (const char* name : {"docs", "second"}) must(m.db->put(name, {numbered_row("a", 1)}));
     REQUIRE_OK(m.db->close());
     {
-      const Refusal full(m.fs, ending);
+      const Refusal full(m.fs, ending, first);
       CHECK_CODE(m.open(), Code::kResourceExhausted);
-      CHECK(full.tries == 1);
+      CHECK(full.tries == first);
     }
     CHECK(m.count(".seg") == 0);
   }
