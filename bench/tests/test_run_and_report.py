@@ -24,7 +24,7 @@ class FakeRunner(Runner):
             folder.mkdir()  # fails if an old folder is still there
         self.steps.append((entry["part"], folder.name))
         if keep:
-            self.save(entry, None, [], {"attempt": self.attempt, "had_folder": folder.exists()})
+            self.save(entry, None, 0.0, [], {"attempt": self.attempt, "had_folder": folder.exists()})
 
 
 class WithFolders(unittest.TestCase):
@@ -53,10 +53,18 @@ class Resume(WithFolders):
         self.assertEqual(self.start(2, stop_before=None), [("load", 2), ("search", 2), ("write", 2)])
 
     def test_a_failed_job_is_measured_again_and_the_failure_stays_in_the_report(self):
-        FakeRunner(self.options).save({**JOB, "part": "load"}, None, [], {"failed": "no disk"})
+        FakeRunner(self.options).save({**JOB, "part": "load"}, None, 0.0, [], {"failed": "no disk"})
         self.assertEqual(self.start(2, stop_before=None), [("load", 2), ("search", 2), ("write", 2)])
         lines = [json.loads(line) for line in (self.options.out / "raw.jsonl").read_text(encoding="utf-8").splitlines()]
         self.assertIn("no disk", failures(lines))
+
+    def test_a_disturbed_measurement_counts_as_failed(self):
+        self.options.trial = False
+        for during, counts in ((14.9, True), (15.1, False)):
+            FakeRunner(self.options).save({**JOB, "part": "load"}, 3.0, during, [], {"attempt": during})
+            lines = [json.loads(line) for line in (self.options.out / "raw.jsonl").read_text(encoding="utf-8").splitlines()]
+            self.assertEqual("failed" not in lines[-1], counts)
+        self.assertIn("other programs used 15% of the processor", failures(lines))
 
     def test_a_finished_job_is_not_measured_again(self):
         self.start(1, stop_before=None)
@@ -68,7 +76,7 @@ class Stages(WithFolders):
         self.options.stages = stages
         runner = FakeRunner(self.options)
         runner.attempt, runner.steps = 1, []
-        runner.measure_hnswlib = lambda entry: runner.save(entry, None, [], {})
+        runner.measure_hnswlib = lambda entry: runner.save(entry, None, 0.0, [], {})
         for job in plan(self.options)[:stop_after]:
             runner.run(job)
         return runner
@@ -107,7 +115,7 @@ class Stages(WithFolders):
 class PrivatePaths(WithFolders):
     def test_no_path_of_the_user_gets_into_a_result_file(self):
         runner = FakeRunner(self.options)
-        runner.save({**JOB, "part": "load"}, None, [sys.executable, str(self.options.data / "glove"), str(pathlib.Path.home() / "x")],
+        runner.save({**JOB, "part": "load"}, None, 0.0, [sys.executable, str(self.options.data / "glove"), str(pathlib.Path.home() / "x")],
                     {"failed": f"no file {self.options.work}/qdrant"})
         written = runner.raw.read_text(encoding="utf-8")
         self.assertIn("<work>/qdrant", written)

@@ -15,7 +15,8 @@ After each stage the report is complete for this stage. The full databases stay 
 Every measurement is a new process and a new line in <out>/raw.jsonl. After a stop, the same command
 goes on where it ended, and repeats what failed. The report still lists each failure.
 A result file is only written on a quiet machine: before each measurement this waits until other
-programs use less than 15% of the processor, and it stops if they do not.
+programs use less than 15% of the processor, and it stops if they do not. If other programs used more
+than that during a measurement, the measurement counts as failed. The same command then repeats it.
 """
 import argparse
 import json
@@ -184,12 +185,13 @@ class Runner:
             calls.unlink(missing_ok=True)
             environment |= {"SYNC_PROBE_OUT": str(calls), "DYLD_INSERT_LIBRARIES": str(self.options.probe.resolve())}
         use = self.wait(entry)
-        start = time.monotonic()
+        start, others = time.monotonic(), machine.OtherPrograms()
         ended = subprocess.run(command, env=environment, capture_output=True, text=True, check=False)
+        during = others.percent()
         entry = {**entry, "wall_s": round(time.monotonic() - start, 1)}  # to plan the next run, not a result
         result = json.loads(answer.read_text(encoding="utf-8")) if answer.exists() else {"failed": ended.stderr[-3000:]}
         if keep:
-            self.save(entry, use, command, result)
+            self.save(entry, use, during, command, result)
 
     def measure_hnswlib(self, entry: dict) -> None:
         """Only the graph search, without any database around it: the time that a graph search needs at least."""
@@ -200,11 +202,12 @@ class Runner:
         command = [str(self.options.hnswlib), str(paths["rows"]), str(paths["queries"]), str(paths["found"]), str(data.dim),
                    str(self.options.seconds), *map(str, HNSWLIB_EFFORTS)]
         use = self.wait(entry)
-        start = time.monotonic()
+        start, others = time.monotonic(), machine.OtherPrograms()
         ended = subprocess.run(command, capture_output=True, text=True, check=False)
+        during = others.percent()
         entry = {**entry, "wall_s": round(time.monotonic() - start, 1)}
         if ended.returncode != 0:
-            self.save(entry, use, command, {"failed": ended.stderr[-3000:]})
+            self.save(entry, use, during, command, {"failed": ended.stderr[-3000:]})
             return
         lines = [json.loads(line) for line in ended.stdout.splitlines()]
         points = [line for line in lines if "effort" in line]
@@ -213,7 +216,7 @@ class Runner:
             answers = found[HNSWLIB_EFFORTS.index(point["effort"]["ef"])]
             recalls = data.recalls({q: rows.tolist() for q, rows in enumerate(answers)}, None)
             point["recall"] = sum(recalls) / len(recalls)
-        self.save(entry, use, command, {"build": lines[0], "search": points})
+        self.save(entry, use, during, command, {"build": lines[0], "search": points})
         for path in paths.values():
             path.unlink()
 
@@ -222,10 +225,15 @@ class Runner:
         print(f"round {entry['round']}: {entry['data']} {entry['part']} {entry['product']} {entry['variant']}", flush=True)
         return None if self.options.trial else machine.wait_for_quiet()
 
-    def save(self, entry: dict, use: float | None, command: list[str], result: dict) -> None:
+    def disturbed(self, during: float) -> bool:
+        return not self.options.trial and during > machine.QUIET_PERCENT
+
+    def save(self, entry: dict, use: float | None, during: float, command: list[str], result: dict) -> None:
+        if self.disturbed(during) and "failed" not in result:
+            result = {"failed": f"disturbed: other programs used {during:.0f}% of the processor during this measurement"}
         if "failed" in result:
             print(f"  FAILED: {result['failed'].strip().splitlines()[-1:]}", flush=True)
-        line = {**result, **entry, "other_programs_percent": use, "trial": self.options.trial, "command": " ".join(command)}
+        line = {**result, **entry, "other_programs_percent": use, "other_programs_percent_during": round(during, 1), "trial": self.options.trial, "command": " ".join(command)}
         with open(self.raw, "a", encoding="utf-8") as file:
             file.write(self.public(json.dumps(line, default=str)) + "\n")
         if points := [(p["recall"], p["rate"]) for p in result.get("search", []) if p["clients"] == 1]:

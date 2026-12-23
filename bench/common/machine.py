@@ -3,6 +3,7 @@ import ctypes
 import os
 import pathlib
 import platform
+import resource
 import shutil
 import subprocess
 import sys
@@ -79,6 +80,26 @@ def wait_for_quiet(timeout: float = 900.0) -> float:
             raise RuntimeError(f"other programs use {use:.0f}% of the processor. Nothing was measured")
         time.sleep(5)
     return use
+
+
+class OtherPrograms:
+    """How much of the processor other programs used while a measurement ran, in percent of the whole machine.
+
+    It takes the time of all processes, and subtracts our own time and that of our ended child processes.
+    So it costs nothing during the measurement. It is a mean: a short burst of work can hide in it."""
+
+    def __init__(self) -> None:
+        self.start = self._now()
+
+    def percent(self) -> float:
+        wall, all_, ours = (after - before for before, after in zip(self.start, self._now()))
+        return max(0.0, 100 * (all_ - ours) / (wall * (psutil.cpu_count() or 1)))
+
+    @staticmethod
+    def _now() -> tuple[float, float, float]:
+        times = psutil.cpu_times()
+        own = [resource.getrusage(who) for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)]
+        return time.monotonic(), sum(times) - times.idle, sum(use.ru_utime + use.ru_stime for use in own)
 
 
 def clone_folder(source: pathlib.Path, target: pathlib.Path) -> None:

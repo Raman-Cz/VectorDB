@@ -28,7 +28,7 @@ from bench.compare.products.base import Batch
 
 SETS = ("scifact", "nfcorpus")
 CONSTANTS, DEPTHS = (2, 10, 20, 60), (10, 50, 100, 200)
-NOW = (60, 100)  # the constant and the depth of vecwell for 10 results
+NOW = (60, 100)  # the constant and the depth of vecwell for 10 results, before this test. Since D35 it is 10
 DEEPEST = max(DEPTHS)
 
 SHORT_LIST = set(
