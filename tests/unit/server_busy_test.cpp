@@ -24,9 +24,9 @@ double seconds_since(std::chrono::steady_clock::time_point start) {
 }
 
 // Asks until the answer has this status, because a place gets free a moment after the answer.
-bool answers_soon(const ServerWorld& world, const std::string& path, int status) {
+bool answers_soon(const ServerWorld& world, const std::string& path, const std::string& body, int status) {
   for (int i = 0; i < 200; ++i) {
-    if (world.post(path, "{}").status == status) return true;
+    if (world.post(path, body).status == status) return true;
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
   return false;
@@ -80,7 +80,7 @@ TEST_CASE("health and stats answer while slow requests take all places") {
     served += status == 200 ? 1 : 0;
   }
   CHECK(served == 4);
-  CHECK(answers_soon(world, "/v1/admin/flush", 200));  // the places are free again
+  CHECK(answers_soon(world, "/v1/admin/flush", "{}", 200));  // the places are free again
 }
 
 TEST_CASE("a request that must have no body is refused before one arrives") {
@@ -126,7 +126,35 @@ TEST_CASE("a client that does not read its answer keeps its place, but not for l
   world.clock.advance(31'000);
   CHECK_FALSE(complete(readers[1]->read()));
   CHECK_FALSE(complete(readers[2]->read()));
-  CHECK(answers_soon(world, "/v1/admin/flush", 200));
+  CHECK(answers_soon(world, "/v1/admin/flush", "{}", 200));
+}
+
+TEST_CASE("an answer counts in the common limit until it is sent") {
+  server::ServerOptions options;
+  options.all_answers = 64 << 20;
+  const ServerWorld world(options);
+  world.create_docs();
+  const std::string text(4 << 20, 'a');
+  std::vector<std::string> ids;
+  for (int i = 0; i < 6; ++i) {
+    ids.push_back(std::to_string(i));
+    REQUIRE(world.post("/v1/collections/docs/rows/put", json{{"rows", {{{"id", ids.back()}, {"text", text}}}}}.dump()).status == 200);
+  }
+  const std::string path = "/v1/collections/docs/rows/get";
+  const std::string body = json{{"ids", ids}, {"include", {"text"}}}.dump();  // 24 MiB
+  RawClient first(world.port);
+  RawClient second(world.port);
+  for (RawClient* reader : {&first, &second}) {
+    reader->send(world.post_text(path, body));
+    REQUIRE(reader->sees_a_body());
+  }
+  const Reply third = world.post(path, body);
+  CHECK(third.status == 429);
+  CHECK(third.code() == "resource_exhausted");
+  CHECK(world.get("/v1/stats").status == 200);
+  CHECK(world.post(path, R"({"ids": ["nope"]})").status == 200);
+  CHECK(first.read().body.size() > size_t{24} << 20);
+  CHECK(answers_soon(world, path, body, 200));
 }
 
 TEST_CASE("idle connections hold no thread") {
@@ -161,7 +189,7 @@ TEST_CASE("connections leave half of the files to the database") {
   CHECK(open > 50);
   CHECK(open <= 100);
   clients.clear();
-  CHECK(answers_soon(world, "/v1/admin/flush", 200));
+  CHECK(answers_soon(world, "/v1/admin/flush", "{}", 200));
 }
 
 TEST_CASE("a stop does not cut an answer that is on its way") {

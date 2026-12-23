@@ -170,8 +170,13 @@ CallResult delete_rows(Call& call) {
   return out.take();
 }
 
-Status answer_too_large(const char* fewer) {
-  return {Code::kTooLarge, std::string("the answer would have more than 64 MiB. ") + fewer + ", or leave out vectors or text with 'include'"};
+CallResult finish(JsonWriter& out, const char* fewer) {
+  switch (out.stopped_by()) {
+    case JsonWriter::Limit::kNone: return out.take();
+    case JsonWriter::Limit::kTooLarge: return Status(Code::kTooLarge, std::string("the answer would have more than 64 MiB. ") + fewer);
+    case JsonWriter::Limit::kNoMemory: break;
+  }
+  return Status(Code::kResourceExhausted, std::string("the answers that wait to be sent use all of their memory. Ask again later. ") + fewer);
 }
 
 CallResult get_rows(Call& call) {
@@ -180,21 +185,20 @@ CallResult get_rows(Call& call) {
   VW_TRY(call.fields.require("ids", ids));
   VW_TRY(read_include(call.fields, include));
   VW_TRY(call.fields.finish());
-  JsonWriter out;
+  JsonWriter out(call.memory);
   out.begin_object();
   out.key("rows");
   out.begin_list();
   const TakeRow take = [&](const Row& row) {
     write_row(out, row, include);
-    return out.size() <= kMaxAnswer || VW_PLANT("service.answer_without_limit");
+    return out.stopped_by() == JsonWriter::Limit::kNone;
   };
   VW_ASSIGN(const GetResult result, call.database.get(call.collection, ids, include, take));
-  if (out.size() > kMaxAnswer && !VW_PLANT("service.answer_without_limit")) return answer_too_large("Ask for fewer ids");
   out.end_list();
   out.member("missing", result.missing);
   out.member("seq", result.seq);
   out.end_object();
-  return out.take();
+  return finish(out, "Ask for fewer ids, or leave out vectors or text with 'include'");
 }
 
 CallResult list_rows(Call& call) {
@@ -213,12 +217,13 @@ CallResult list_rows(Call& call) {
     return Status(Code::kNotFound, "there is no vector field ''");
   }
   request.missing_vector = missing_vector.value_or("");
-  JsonWriter out;
+  JsonWriter out(call.memory);
   out.begin_object();
   out.key("rows");
   out.begin_list();
   const TakeRow take = [&](const Row& row) {
     write_row(out, row, request.include);
+    if (out.stopped_by() != JsonWriter::Limit::kNone) return false;
     return out.size() < kFullPage || VW_PLANT("service.page_without_limit");
   };
   VW_ASSIGN(const ListResult result, call.database.list(call.collection, request, take));
@@ -232,7 +237,7 @@ CallResult list_rows(Call& call) {
   out.member("total", result.total);
   out.member("seq", result.seq);
   out.end_object();
-  return out.take();
+  return finish(out, "Use a smaller 'limit', or leave out vectors or text with 'include'");
 }
 
 }  // namespace vw::service

@@ -9,6 +9,7 @@
 #include <string>
 
 #include "engine/database.h"
+#include "service/service.h"
 
 namespace vw::server {
 
@@ -23,6 +24,7 @@ struct ServerOptions {
   // 5 s can follow the last check, so a request has 30 s in total.
   uint32_t body_time_limit_ms = 20'000;
   size_t max_in_work = 128;  // the next request gets resource_exhausted, but not `health` and `stats`
+  uint64_t all_answers = service::kAllAnswers;  // the memory for the answers that exist at the same time
 };
 
 class HttpServer {

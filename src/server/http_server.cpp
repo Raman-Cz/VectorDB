@@ -129,7 +129,7 @@ class HttpServer::Impl {
 
     options_.database.lock_note = address_;
     VW_ASSIGN(database_, Database::open(env_, folder, options_.database));
-    service_.emplace(database_, options_.backup_folder);
+    service_.emplace(database_, options_.backup_folder, options_.all_answers);
     add_handlers();
     thread_ = std::thread([this] { http_.listen_after_bind(); });
     http_.wait_until_ready();
@@ -211,21 +211,26 @@ class HttpServer::Impl {
     }
     std::optional<std::string> collection;
     if (const auto name = request.path_params.find("name"); name != request.path_params.end()) collection = name->second;
-    service::Answer result = service_->call(route.call, body.text(), collection);
-    response.status = result.http_status;
-    send(response, std::move(result.json), std::move(place));
+    struct Finished {
+      service::Answer answer;
+      std::shared_ptr<Place> place;
+    };
+    const auto finished = std::make_shared<Finished>(service_->call(route.call, body.text(), collection), std::move(place));
+    response.status = finished->answer.http_status;
+    if (VW_PLANT("server.long_answer_without_place")) finished->place.reset();
+    if (VW_PLANT("server.sent_answer_not_counted")) finished->answer.memory.clear();
+    send(response, kJsonType, finished->answer.json, finished);
   }
 
   // The library sends the answer after our handler. A client that reads slowly would then hold a
-  // thread without a place, so a long answer keeps its place, and it has a time limit.
-  void send(httplib::Response& response, std::string json, std::shared_ptr<Place> place) {
-    if (json.size() <= kPiece) return response.set_content(std::move(json), kJsonType);
-    if (VW_PLANT("server.long_answer_without_place")) place.reset();
-    const auto text = std::make_shared<const std::string>(std::move(json));
-    response.set_content_provider(text->size(), kJsonType, [this, text, place](size_t, size_t, httplib::DataSink& sink) {
+  // thread and memory that nobody counts. So `owner`, which holds the text, its place and its part of
+  // the memory, lives until the end, and that has a time limit.
+  void send(httplib::Response& response, const char* type, std::string_view text, std::shared_ptr<const void> owner) {
+    if (text.size() <= kPiece) return response.set_content(text.data(), text.size(), type);
+    response.set_content_provider(text.size(), type, [this, text, owner = std::move(owner)](size_t, size_t, httplib::DataSink& sink) {
       const uint64_t end_ms = env_.clock.steady_ms() + kAnswerLimitMs;
       // All in one call: between two calls, the library would end the answer when the server stops.
-      for (std::string_view rest = *text; !rest.empty(); rest.remove_prefix(std::min(kPiece, rest.size()))) {
+      for (std::string_view rest = text; !rest.empty(); rest.remove_prefix(std::min(kPiece, rest.size()))) {
         if (env_.clock.steady_ms() >= end_ms && !VW_PLANT("server.slow_reader_keeps_its_place")) return false;
         if (!sink.write(rest.data(), std::min(kPiece, rest.size()))) return false;
       }
@@ -266,7 +271,7 @@ class HttpServer::Impl {
   ServerOptions options_;
   std::string address_;
   std::optional<AccessRules> access_;
-  BodyMemory all_bodies_;
+  const std::shared_ptr<service::MemoryLimit> all_bodies_ = std::make_shared<service::MemoryLimit>(kAllBodies);
   std::atomic<bool> stopping_ = false;
   std::atomic<size_t> in_work_ = 0;  // only a Place changes it
   std::shared_ptr<Database> database_;

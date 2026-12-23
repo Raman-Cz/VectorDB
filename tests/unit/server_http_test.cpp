@@ -31,10 +31,10 @@ TEST_CASE("every path of the contract reaches its call") {
   CHECK(json::parse(world.get("/v1/stats").body).at("seq") == 5);
   CHECK(world.get("/v1/health").body == R"({"state":"ready"})");
   CHECK(world.raw("DELETE " + docs + " HTTP/1.1\r\nHost: " + world.host + "\r\n\r\n").status == 200);
-  for (const char* call : {"merge", "purge", "check", "backup"}) {
-    const Reply reply = world.post(std::string("/v1/admin/") + call, call == std::string("backup") ? R"({"name": "x"})" : "{}");
-    CHECK_MESSAGE((reply.status == 200 || reply.status == 400), call, reply.body);
-  }
+  CHECK(post("/v1/admin/merge", "{}") == json::object());
+  CHECK(post("/v1/admin/purge", "{}").at("target_seq") == 6);
+  CHECK(post("/v1/admin/check", "{}").at("ok") == true);
+  CHECK(world.post("/v1/admin/backup", R"({"name": "x"})").status == 400);  // no folder was named
 }
 
 TEST_CASE("errors of the service keep their code, their number and their row") {
@@ -184,7 +184,7 @@ TEST_CASE("a client that says nothing loses its place after 5 seconds") {
 }
 
 TEST_CASE("all bodies together have a limit") {
-  server::BodyMemory memory;
+  const auto memory = std::make_shared<service::MemoryLimit>(server::kAllBodies);
   SimClock clock;
   const std::atomic<bool> stopping = false;
   const std::string block(1 << 20, ' ');

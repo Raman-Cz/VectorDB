@@ -68,7 +68,7 @@ CallResult search(Call& call) {
   }
   VW_TRY(call.fields.finish());
 
-  JsonWriter out;
+  JsonWriter out(call.memory);
   out.begin_object();
   out.key("results");
   out.begin_list();
@@ -76,10 +76,9 @@ CallResult search(Call& call) {
   const TakeHit take = [&](const SearchHit& hit) {
     write_hit(out, hit, request.include);
     ++returned;
-    return out.size() <= kMaxAnswer;
+    return out.stopped_by() == JsonWriter::Limit::kNone;
   };
   VW_ASSIGN(const SearchResponse response, call.database.search(call.collection, request, take));
-  if (out.size() > kMaxAnswer) return answer_too_large("Use a smaller 'k'");
   out.end_list();
   out.member("returned", returned);
   out.member("expected", response.expected);
@@ -90,7 +89,7 @@ CallResult search(Call& call) {
   out.member("unknown_fields", response.unknown_fields);
   out.member("seq", response.seq);
   out.end_object();
-  return out.take();
+  return finish(out, "Use a smaller 'k', or leave out vectors or text with 'include'");
 }
 
 }  // namespace vw::service

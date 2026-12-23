@@ -105,10 +105,6 @@ TEST_CASE("a backup goes below --backup-dir") {
   REQUIRE(port > 0);
   REQUIRE(ask(port, "/v1/collections", R"({"name": "docs"})").status == 200);
   const Reply reply = ask(port, "/v1/admin/backup", R"({"name": "one"})");
-  if (reply.body.find("is not in this version yet") != std::string::npos) {
-    MESSAGE("WAITS FOR THE ENGINE: backup");
-    return;
-  }
   CHECK_MESSAGE(reply.status == 200, reply.body);
   CHECK(run({"export", temp.path() + "/backups/one", "docs"}).code == 0);
 }

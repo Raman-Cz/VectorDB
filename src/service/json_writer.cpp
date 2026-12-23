@@ -15,27 +15,27 @@ constexpr std::string_view kReplacement = "\xEF\xBF\xBD";  // U+FFFD, for bytes 
 }  // namespace
 
 void JsonWriter::next() {
-  if (needs_comma_) out_ += ',';
+  if (needs_comma_) put(',');
   needs_comma_ = true;
 }
 void JsonWriter::open(char bracket) {
   next();
-  out_ += bracket;
+  put(bracket);
   needs_comma_ = false;
 }
 void JsonWriter::close(char bracket) {
-  out_ += bracket;
+  put(bracket);
   needs_comma_ = true;
 }
 void JsonWriter::word(std::string_view text) {
   next();
-  out_ += text;
+  put(text);
 }
 
 void JsonWriter::key(std::string_view name) {
   next();
   string_text(name);
-  out_ += ':';
+  put(':');
   needs_comma_ = false;
 }
 
@@ -70,35 +70,57 @@ void JsonWriter::float_text(Number number) {
   const std::to_chars_result end = std::to_chars(buffer.data(), buffer.data() + buffer.size(), number);
   VW_CHECK(end.ec == std::errc());
   const std::string_view text(buffer.data(), static_cast<size_t>(end.ptr - buffer.data()));
-  out_ += text;
+  put(text);
   // "1" would come back as an integer, and "-0" would lose its sign.
-  if (text.find_first_of(".e") == std::string_view::npos && !VW_PLANT("service.float_becomes_integer")) out_ += ".0";
+  if (text.find_first_of(".e") == std::string_view::npos && !VW_PLANT("service.float_becomes_integer")) put(".0");
 }
 
 void JsonWriter::string_text(std::string_view text) {
   constexpr char kHex[] = "0123456789abcdef";
-  out_ += '"';
-  for (size_t at = 0; at < text.size();) {
+  put('"');
+  size_t start = 0;  // of the part that needs no change and is not written yet
+  size_t at = 0;
+  const auto replace = [&](std::string_view other) {
+    put(text.substr(start, at - start));
+    put(other);
+    start = ++at;
+  };
+  while (at < text.size()) {
     const char c = text[at];
     if (c == '"' || c == '\\') {
-      out_ += '\\';
-      out_ += c;
-      ++at;
+      replace(c == '"' ? "\\\"" : "\\\\");
     } else if (c >= 0 && c < 0x20) {
-      out_ += "\\u00";
-      out_ += kHex[c >> 4];
-      out_ += kHex[c & 15];
-      ++at;
+      const char code[] = {'\\', 'u', '0', '0', kHex[c >> 4], kHex[c & 15]};
+      replace({code, sizeof code});
     } else if (c >= 0) {
-      out_ += c;
       ++at;
+    } else if (const uint32_t bytes = utf8_character_at(text, at).bytes; bytes == 0) {
+      replace(kReplacement);
     } else {
-      const uint32_t bytes = utf8_character_at(text, at).bytes;
-      out_ += bytes == 0 ? kReplacement : text.substr(at, bytes);
-      at += bytes == 0 ? 1 : bytes;
+      at += bytes;
     }
   }
-  out_ += '"';
+  put(text.substr(start));
+  put('"');
+}
+
+bool JsonWriter::get_memory(size_t needed) {
+  constexpr size_t kStep = 65536;
+  if (stopped_by_ != Limit::kNone) return false;
+  if (needed > kMaxAnswer && !VW_PLANT("service.answer_without_limit")) {
+    stopped_by_ = Limit::kTooLarge;
+  } else if (!memory_->grow_to((needed + kStep - 1) / kStep * kStep) && !VW_PLANT("service.answers_without_common_limit")) {
+    stopped_by_ = Limit::kNoMemory;
+  }
+  if (stopped_by_ != Limit::kNone) {
+    std::string().swap(out_);
+    memory_->clear();
+    return false;
+  }
+  // The system gives real memory only to the part that we write to. So a long answer reserves its
+  // highest size once. Growing in steps would copy the text, and need up to three times its size.
+  if (out_.capacity() < needed && needed <= kMaxAnswer) out_.reserve(needed <= kStep ? kStep : kMaxAnswer);
+  return true;
 }
 
 }  // namespace vw::service
