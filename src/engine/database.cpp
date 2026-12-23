@@ -375,7 +375,8 @@ Status Database::check() const {
   return no_throw([&]() -> Status {
     VW_TRY(impl_->usable());
     VW_ASSIGN(const auto hold, impl_->jobs->hold_files(HoldLog::kAsItIs));
-    return check_files(impl_->shared, *hold);
+    VW_TRY(check_files(impl_->shared, *hold));
+    return check_ids(impl_->shared, impl_->view()->snapshot);
   });
 }
 Status Database::backup(const std::string& target_folder) {
