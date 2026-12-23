@@ -1,4 +1,5 @@
 // The page of `vecwell serve --dashboard`, and who may use the server while it is on.
+#include <algorithm>
 #include <regex>
 
 #include "server/dashboard.h"
