@@ -52,7 +52,7 @@ class Backup {
     if (VW_PLANT("engine.backup_not_checked")) return {};
     Options options = shared_.options;
     options.manual = true;  // no threads
-    Shared copy(shared_.outside, target_.path(), options, VW_PLANT("engine.copy_has_its_own_budget") ? nullptr : shared_.budget);
+    Shared copy(shared_.outside, target_.path(), options, VW_PLANT("engine_memory.copy_has_its_own_budget") ? nullptr : shared_.budget);
     copy.database_id = shared_.database_id;
     copy.key = shared_.key;
     return check_files(copy, in_copy).with_context("the check of the copy");

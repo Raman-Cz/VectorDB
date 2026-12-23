@@ -30,7 +30,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   ByteWriter again;
   graph->write(again);
   VW_CHECK(std::ranges::equal(again.span(), part("graph")));
-  VW_CHECK(graph->nodes() <= c.count && graph->unreachable() <= graph->nodes());
+  VW_CHECK(graph->nodes() <= c.count && graph->extra_starts() <= graph->nodes());
 
   const Bitmap allowed = allowed_rows(c);
   index::SearchOptions options;
@@ -43,7 +43,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       continue;
     }
     if (found->gave_up) VW_CHECK(found->hits.empty() && work_limit != UINT64_MAX);
-    if (!found->gave_up && c.k > 0) VW_CHECK(found->visited + graph->unreachable() <= work_limit);
+    if (!found->gave_up && c.k > 0) VW_CHECK(found->visited <= work_limit);
     check_hits(found.value(), vectors, options, graph->nodes() < c.count);
   }
   return 0;
