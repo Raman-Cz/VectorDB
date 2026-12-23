@@ -12,11 +12,11 @@ The main danger for a local server is the browser. A web page that you visit can
 | Attack | Protection |
 |---|---|
 | Another machine connects | The server listens on `127.0.0.1` only. No option changes this |
-| A web page sends a request | A foreign `Origin` header is refused. So is `Sec-Fetch-Site`, except `same-origin` and `none`. The server never sends a CORS header, so no page of another origin can read an answer |
+| A web page sends a request | The browser names the page in the headers `Origin` or `Sec-Fetch-Site`, and the server refuses such requests. With `--dashboard`, only the server's own page may ask. The server never sends a CORS header, so no other page can read an answer |
 | A web page uses a plain form | A `POST` must have the content type `application/json`. A form cannot send that |
 | A web page points its own name to `127.0.0.1` ("DNS rebinding") | The `Host` header must be `127.0.0.1`, `localhost` or `[::1]`, with our port |
 | Another program on the machine calls the server | Only if you set a key: `VECWELL_API_KEY=... vecwell serve <folder>`. Every request except `health` then needs `Authorization: Bearer <key>` |
-| A client sends too much | Limits for the body (64 MiB), for all bodies together (256 MiB), for requests at once (128) and for time (30 s) |
+| A client sends or asks too much | Limits for one body (64 MiB), all bodies together (256 MiB), all answers together (512 MiB), requests at once (128) and time (30 s) |
 | A request asks for a backup into any folder | Backups need `--backup-dir`, and go only below this folder |
 
 ## What the server does not protect against
@@ -26,7 +26,6 @@ The main danger for a local server is the browser. A web page that you visit can
 - There is one key, and it opens everything. There are no accounts and no read-only access.
 - **A filter is not access control.** For customers who must not see each other's rows, use one folder for each.
 - 136 clients that send requests slowly can delay everybody for up to 5 s, also `health`.
-- 128 clients that ask for the largest answers at once can make the server use 8 GiB of memory.
 
 ## The files
 
