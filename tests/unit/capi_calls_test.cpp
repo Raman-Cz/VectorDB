@@ -5,70 +5,14 @@
 #include <set>
 #include <thread>
 
-#include "json/json.hpp"
-#include "test_util.h"
-#include "vecwell.h"
+#include "unit/capi_test_handle.h"
 
 using namespace vw;
 using namespace vw::test;
-using nlohmann::json;
 
 extern "C" int run_c_example(const char* folder, char* found, size_t found_size);
 
 namespace {
-
-struct Outcome {
-  int result;
-  json answer;
-  std::string code() const { return answer.contains("error") ? answer["error"].value("code", "") : ""; }
-};
-
-// Checks the promises about `answer` in passing.
-Outcome take(int result, char* answer, size_t length) {
-  REQUIRE(answer != nullptr);
-  CHECK(std::strlen(answer) == length);
-  const Outcome outcome{result, json::parse(answer)};
-  CHECK(outcome.answer.contains("error") == (result == VECWELL_ERROR));
-  vecwell_free(answer);
-  return outcome;
-}
-
-class Handle {
- public:
-  explicit Handle(const std::string& folder, const std::string& options = "") {
-    char* answer = nullptr;
-    size_t length = 0;
-    const int result = vecwell_open(folder.c_str(), options.data(), options.size(), &db, &answer, &length);
-    opened = take(result, answer, length);
-  }
-  ~Handle() { vecwell_close(db, nullptr, nullptr); }
-  Handle(const Handle&) = delete;
-  Handle& operator=(const Handle&) = delete;
-
-  Outcome call(const char* name, const json& body) const {
-    const std::string text = body.dump();
-    char* answer = nullptr;
-    size_t length = 0;
-    const int result = vecwell_call(db, name, text.data(), text.size(), &answer, &length);
-    return take(result, answer, length);
-  }
-  Outcome put_vectors(const json& body, const char* field, const float* numbers, size_t rows, size_t dim) const {
-    const std::string text = body.dump();
-    char* answer = nullptr;
-    size_t length = 0;
-    const int result = vecwell_put_vectors(db, text.data(), text.size(), field, numbers, rows, dim, &answer, &length);
-    return take(result, answer, length);
-  }
-  Outcome close() const {
-    char* answer = nullptr;
-    size_t length = 0;
-    const int result = vecwell_close(db, &answer, &length);
-    return take(result, answer, length);
-  }
-
-  vecwell_db db = 0;
-  Outcome opened;
-};
 
 const json kDocs = {{"name", "docs"}, {"vectors", {{"v1", {{"dim", 2}, {"metric", "dot"}}}}}, {"text", {"body"}}};
 
@@ -93,7 +37,8 @@ TEST_CASE("the library exports the functions of the header and nothing else") {
     names.insert(name.substr(name.starts_with("_") ? 1 : 0, name.find('\n') - (name.starts_with("_") ? 1 : 0)));
   }
   ::pclose(list);
-  CHECK(names == std::set<std::string>{"vecwell_call", "vecwell_close", "vecwell_free", "vecwell_open", "vecwell_put_vectors", "vecwell_version"});
+  CHECK(names == std::set<std::string>{"vecwell_call", "vecwell_check_folder", "vecwell_close", "vecwell_free", "vecwell_open",
+                                       "vecwell_put_vectors", "vecwell_set_vectors", "vecwell_version"});
 }
 
 TEST_CASE("open says why it failed") {
@@ -164,11 +109,31 @@ TEST_CASE("raw vectors give the same rows as JSON") {
   CHECK(db.put_vectors(one, "v1", numbers.data(), 1, 2).result == VECWELL_OK);
   CHECK(db.put_vectors(one, nullptr, nullptr, 1, 2).code() == "invalid_argument");
   CHECK(db.put_vectors(one, nullptr, numbers.data(), 0, 2).code() == "invalid_argument");
+  CHECK(db.put_vectors({{"collection", "docs"}, {"rows", json::array()}}, nullptr, nullptr, 0, 2).answer.at("inserted") == 0);
   CHECK(db.put_vectors(one, nullptr, numbers.data(), 2, 2).code() == "invalid_argument");
   CHECK(db.put_vectors(one, nullptr, numbers.data(), 1, 3).code() == "invalid_argument");
   CHECK(db.put_vectors(one, "nope", numbers.data(), 1, 2).result == VECWELL_ERROR);
   // rows * dim is 4 after a wrap-around of 64 bits.
   CHECK(db.put_vectors(one, nullptr, numbers.data(), (size_t{1} << 62) + 1, 4).code() == "too_large");
+}
+
+TEST_CASE("raw vectors change only this vector of a row") {
+  const TempFolder temp;
+  const Handle db(temp.path() + "/db");
+  REQUIRE(db.call("collections/create", kDocs).result == VECWELL_OK);
+  REQUIRE(db.call("rows/put", {{"collection", "docs"}, {"rows", {{{"id", "a"}, {"vector", {1, 2}}, {"text", "keep me"}}}}}).result == VECWELL_OK);
+  const std::vector<float> numbers = {3, 4, 5, 6};
+  const Outcome changed = db.set_vectors({{"collection", "docs"}, {"rows", {{{"id", "a"}}, {{"id", "zz"}}}}}, nullptr, numbers.data(), 2, 2);
+  CHECK(changed.answer.at("changed") == 1);
+  CHECK(changed.answer.at("missing") == json{"zz"});
+  const json row = db.call("rows/get", {{"collection", "docs"}, {"ids", {"a"}}}).answer.at("rows")[0];
+  CHECK(row.at("vectors") == json{{"v1", {3, 4}}});
+  CHECK(row.at("text") == json{{"body", "keep me"}});
+
+  const json one = {{"collection", "docs"}, {"rows", {{{"id", "a"}}}}};
+  CHECK(db.set_vectors(one, "nope", numbers.data(), 1, 2).result == VECWELL_ERROR);
+  CHECK(db.set_vectors(one, nullptr, numbers.data(), 2, 2).code() == "invalid_argument");
+  CHECK(db.set_vectors({{"collection", "docs"}, {"rows", {{{"id", "a"}, {"vector", {1, 2}}}}}}, nullptr, numbers.data(), 1, 2).code() == "invalid_argument");
 }
 
 TEST_CASE("two handles of one folder are one database, until both are closed") {

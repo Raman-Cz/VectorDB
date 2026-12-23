@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "base/plant.h"
 #include "cli/commands.h"
 #include "server/http_server.h"
 #include "server/signals.h"
@@ -16,13 +17,13 @@ namespace {
 void allow_more_files() {
   constexpr rlim_t kWanted = 4096;
   rlimit limit{};
-  if (getrlimit(RLIMIT_NOFILE, &limit) != 0 || limit.rlim_cur >= kWanted) return;
+  if (getrlimit(RLIMIT_NOFILE, &limit) != 0 || limit.rlim_cur >= kWanted || VW_PLANT("cli.few_open_files")) return;
   limit.rlim_cur = std::min(kWanted, limit.rlim_max);
   (void)setrlimit(RLIMIT_NOFILE, &limit);  // without it, the server only takes fewer connections
 }
 
 void tell_about_recovery(const RecoveryReport& report) {
-  if (report.dropped_bytes == 0) return;
+  if (report.dropped_bytes == 0 || VW_PLANT("cli.dropped_bytes_not_told")) return;
   std::fprintf(stderr, "vecwell serve: the last run ended in the middle of a write. %llu bytes without a complete request were dropped (%s at %llu)\n",
                static_cast<unsigned long long>(report.dropped_bytes), report.dropped_file.c_str(),
                static_cast<unsigned long long>(report.dropped_at));
@@ -38,8 +39,6 @@ Status serve(const Arguments& arguments) {
   }
   Env& env = real_env();
   if (const auto folder = arguments.options.find("--backup-dir"); folder != arguments.options.end()) {
-    // Better now than at the first backup.
-    VW_TRY(env.fs.list(folder->second).status().with_context("the folder for backups"));
     options.backup_folder = folder->second;
   }
   options.dashboard = arguments.flags.contains("--dashboard");

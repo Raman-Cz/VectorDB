@@ -98,6 +98,7 @@ struct Rewrite {
   uint64_t seq = 0;
   uint64_t started_ms = 0;  // wall clock; every mark that is missing in the result is younger
   std::vector<LiveSegment> sources;
+  bool must_go = false;     // a purge or the purge age wants it, so it does not wait for memory
 };
 struct RewriteResult {
   Rewrite work;

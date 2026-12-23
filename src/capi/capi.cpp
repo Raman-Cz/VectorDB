@@ -113,6 +113,7 @@ Result<uint64_t> open(const char* folder, const char* options, size_t options_le
   std::string backup_folder;
   VW_TRY(fields.read("backup_dir", backup_folder));
   VW_TRY(fields.finish());
+  VW_ASSIGN(backup_folder, service::find_backup_folder(real_env(), backup_folder));
   const std::unique_lock<std::mutex> lock = lock_open_and_close();
   VW_ASSIGN(std::shared_ptr<Database> database, Database::open(real_env(), folder));
   return registry().add(std::make_shared<OpenDatabase>(std::move(database), std::move(backup_folder)));
@@ -125,6 +126,15 @@ service::Answer call(vecwell_db db, const char* name, const char* json, size_t l
   const Result<std::string_view> text = text_of(json, length);
   if (!text.ok()) return failed(text.status());
   return open->service.call(name, text.value(), {}, vectors);
+}
+
+// `name` is a call that takes raw numbers.
+service::Answer call_with_vectors(vecwell_db db, const char* name, const char* json, size_t length, const char* field, const float* numbers,
+                                  size_t rows, size_t dim) {
+  if (dim == 0 || (numbers == nullptr && rows > 0)) return failed(invalid("there are no numbers"));
+  // A product that wraps around would let us read behind the end.
+  if (rows > SIZE_MAX / sizeof(float) / dim && !VW_PLANT("capi.size_wraps")) return failed(Status(Code::kTooLarge, "rows * dim is too large"));
+  return call(db, name, json, length, service::RawVectors{field == nullptr ? "" : field, {numbers, rows * dim}, dim});
 }
 
 }  // namespace
@@ -147,11 +157,19 @@ int vecwell_call(vecwell_db db, const char* name, const char* json, size_t json_
 
 int vecwell_put_vectors(vecwell_db db, const char* json, size_t json_length, const char* field, const float* numbers, size_t rows, size_t dim,
                         char** answer, size_t* answer_length) {
+  return vw::capi::guarded(answer, answer_length, [&] { return vw::capi::call_with_vectors(db, "rows/put", json, json_length, field, numbers, rows, dim); });
+}
+
+int vecwell_set_vectors(vecwell_db db, const char* json, size_t json_length, const char* field, const float* numbers, size_t rows, size_t dim,
+                        char** answer, size_t* answer_length) {
+  return vw::capi::guarded(answer, answer_length, [&] { return vw::capi::call_with_vectors(db, "rows/set", json, json_length, field, numbers, rows, dim); });
+}
+
+int vecwell_check_folder(const char* folder, char** answer, size_t* answer_length) {
   return vw::capi::guarded(answer, answer_length, [&]() -> vw::service::Answer {
-    if (numbers == nullptr || rows == 0 || dim == 0) return vw::capi::failed(vw::invalid("there are no numbers"));
-    // A product that wraps around would let us read behind the end.
-    if (dim > SIZE_MAX / sizeof(float) / rows && !VW_PLANT("capi.size_wraps")) return vw::capi::failed(vw::Status(vw::Code::kTooLarge, "rows * dim is too large"));
-    return vw::capi::call(db, "rows/put", json, json_length, vw::service::RawVectors{field == nullptr ? "" : field, {numbers, rows * dim}, dim});
+    vw::Result<std::string> report = vw::service::check_database_json(vw::real_env(), folder == nullptr ? "" : folder);
+    if (!report.ok()) return vw::capi::failed(report.status());
+    return {200, std::move(report.value())};
   });
 }
 

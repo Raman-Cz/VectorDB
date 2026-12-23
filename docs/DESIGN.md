@@ -240,6 +240,7 @@ One flush runs at a time, in order. At most 2 sealed memtables wait. If the curr
 **Memory budget.** One budget covers memtables, segments, graphs, merges and flushes. It keeps space for one merge of the largest size, and for deletes, before it accepts other writes.
 - **A new segment is written one part at a time.** The writer asks for a text, a vector field or an index when it needs it. So a build holds one vector field and one text at most, and not the whole segment.
 - **Before a merge starts, it reserves the memory for the new segment and for the work.** Without that memory it does not start. `job_error` in the stats says why, and the merge is tried again later.
+- **A rewrite that removes deleted data does not wait for memory.** That is a rewrite of a purge, or one that the purge age or a dropped field asks for. It goes above the budget if it must, and `memory_used` in the stats shows it. Only one runs at a time (D34).
 - **A flush counts its memory in the same way, but it never waits.** It is the way to get memory back.
 
 **Requests that wait.** The words of a row take up to 24 times the bytes of its text for a moment, and up to 47 times for Chinese signs. So a put or set reserves an estimate (48 times) before it cuts the words of a row, and then keeps only what the row really needs, until its answer. If the budget has no room for that, the request is not refused yet. Only one such request at a time goes on without a reservation, and the committer then asks the budget for its exact size. So all callers together hold at most the budget plus one request.
@@ -304,7 +305,7 @@ A filter asks the time limit while it runs. After a stop, only rows that were ch
 
 **Purge** is a job in the merge queue, so no merge runs at the same time.
 1. Flush.
-2. Rewrite every segment that holds a marked row or a dropped field.
+2. Rewrite every segment that holds a marked row or a dropped field. A full memory budget does not stop this (section 8). A full disk or a failed read does: `job_error` says so, and the part is tried again.
 3. Publish with `purge started` up to the seq **of the flush in step 1**.
 4. Wait until no search, backup or waiting sample uses the old files. Delete them and the old logs. Sync the folder.
 5. Check that every data file in the folder is listed in the manifest, or belongs to a flush that is running now. Otherwise wait and check again.
@@ -324,7 +325,10 @@ A backup needs no flush. It costs up to 256 MiB of log for each live log.
 - An open database checks the files that are live now, and gives the first fault.
 - `check_folder()` checks a folder that nobody has open. An open would write, so it runs only steps 1 to 4 of section 7, with a lock that changes nothing. Then it reads every live file and lists every fault. Its notes say what an open would do: requests that go from the log into segments, a torn end, files that it deletes, and a newest log without a seal.
 
-**Salvage** reads whatever is valid, writes a new folder, and lists what it could not read.
+Both checks also look for an id that is visible in two places of one collection. A lost mark of a replaced row looks like this, and every checksum can be right. The search sorts one 8-byte keyed hash for each visible row, and it compares the ids themselves only where two hashes are equal. The memory budget grants these bytes first. If it has no room, `check_folder()` gives a note, and the check of an open database gives `resource_exhausted`, not "ok".
+*Limit: a deleted row whose mark is lost is visible once. No check can tell it from a good row.*
+
+**Salvage** reads whatever is valid, writes a new folder, and lists what it could not read. A state that a crash can leave is a note, not a problem: a newest log without a seal, or one whose header was never whole. The note names the last seq that was found.
 
 **Salvage without a manifest** uses every segment, and every log in which a group has a right proof. The secret comes from the log headers (D32). The list of deleted rows is lost, so deleted rows can come back, and the report says so. The order comes from the segments themselves: each one stores the seq of its newest request. If no secret is left, the logs give no rows.
 
@@ -341,9 +345,9 @@ A backup needs no flush. It costs up to 256 MiB of log for each live log.
 ## 14. Quality report
 
 - **On request:** compare graph and scan on stored rows, or better on queries that the user gives. In the review, stored rows gave recall 0.96 and queries of another kind gave 0.58 on the same graph.
-- **Live:** copy graph searches with their snapshot until there are 100 in 24 hours, then about 1%. Exact searches are counted, not sampled. The copy never blocks a search.
+- **Live samples do not exist in v0.1.** The plan was: copy graph searches with their snapshot until there are 100 in 24 hours, then about 1%, and never block a search for it. We left them out because of time. The report on request answers the same question at the moment of the request.
 - A returned row is correct if its score reaches the k-th true score. The report gives the mean, a Wilson 95% range, the value that 5% of the queries are at or below, and the sample size, for filtered and unfiltered searches apart. Below 100 samples it says "not enough data".
-- A flush, merge or purge drops waiting samples and counts them. Queries are never written to disk.
+- Queries are never written to disk.
 
 ## 15. Limits of v0.1
 

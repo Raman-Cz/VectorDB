@@ -1,6 +1,6 @@
 # Third-party code
 
-Copied unchanged from the official repositories on 2026-12-22. All three use the MIT licence.
+Copied unchanged from the official repositories on 2026-12-22. All three use the MIT licence. [NOTICES.md](NOTICES.md) has the notices for a release.
 Check the security page of each project before a release.
 
 | Library | Version | Released | Used by | SHA-256 |

@@ -14,8 +14,8 @@ namespace vw {
 
 // --- Merges and graphs ---
 
-Rewrite Committer::rewrite_of(const Collection& collection, std::vector<LiveSegment> sources) const {
-  return {collection.schema, state_.seq(), shared_.env.clock.wall_ms(), std::move(sources)};
+Rewrite Committer::rewrite_of(const Collection& collection, std::vector<LiveSegment> sources, bool must_go) const {
+  return {collection.schema, state_.seq(), shared_.env.clock.wall_ms(), std::move(sources), must_go};
 }
 
 bool Committer::may_try(uint64_t segment) const {
@@ -45,7 +45,7 @@ std::optional<Job> Committer::choose_job() {
     for (const auto& [number, collection] : state_.collections()) {
       if (collection.dropped_at != 0) continue;  // the next flush removes its files
       std::vector<LiveSegment> sources = choose_sources(collection, rule, shared_, now, may_use);
-      if (!sources.empty()) return rewrite_of(collection, std::move(sources));
+      if (!sources.empty()) return rewrite_of(collection, std::move(sources), rule == MergeRule::kMustGo);
     }
   }
   // A merge would throw a graph away, so graphs come last.
@@ -167,9 +167,14 @@ std::optional<Rewrite> Committer::next_purge_part() {
   for (const uint64_t number : purge_->todo) {
     if (!may_try(number)) continue;
     const auto [collection, at] = state_.find_segment(number);
-    return rewrite_of(*collection, {collection->segments[at]});
+    return rewrite_of(*collection, {collection->segments[at]}, true);
   }
   return std::nullopt;
+}
+
+bool Committer::is_purge_part(const std::vector<uint64_t>& sources) const {
+  if (!purge_.has_value()) return false;
+  return std::ranges::any_of(sources, [&](uint64_t source) { return std::ranges::find(purge_->todo, source) != purge_->todo.end(); });
 }
 
 bool Committer::purge_can_go_on() const {

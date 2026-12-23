@@ -4,9 +4,12 @@
 #include <algorithm>
 #include <utility>
 
+#include "base/checksum.h"
 #include "base/plant.h"
 #include "engine/check.h"
 #include "engine/database.h"
+#include "engine/double_ids.h"
+#include "engine/no_throw.h"
 #include "engine/read_only_fs.h"
 #include "engine/recovery.h"
 #include "engine/request.h"
@@ -27,7 +30,7 @@ class FolderChecker {
   Result<CheckReport> run() {
     VW_ASSIGN(names_, fs_.list(shared_.folder));
     CheckReport out;
-    const Status opened = try_open(shared_);
+    const Status opened = try_open(shared_, [&](const State& state) { check_ids_of(state); });
     if (!opened.ok()) out.open_error = opened.to_string();
     const auto manifest = store::read_manifest(fs_, shared_.folder);
     if (manifest.ok()) {
@@ -42,6 +45,7 @@ class FolderChecker {
                                     ". Without it, nobody knows which files count, so no other file was checked");
     }
     if (opened.ok()) note_old_files(manifest.ok() ? manifest.value() : store::Manifest());
+    if (manifest.ok()) note_ids_not_checked(opened.ok());
     out.problems = problems_.take();
     // The open can also refuse files that are good one by one, but do not belong together.
     if (out.problems.empty() && !opened.ok()) out.problems.push_back(opened.message());
@@ -50,6 +54,30 @@ class FolderChecker {
   }
 
  private:
+  // Runs for the segments alone, and again after the requests of the logs. The first run is needed
+  // because a delete in the log can hide one of two visible rows. The other one would stay for ever.
+  void check_ids_of(const State& state) {
+    if (double_ids_ || !ids_left_out_.empty()) return;  // the second run would say the same again
+    const auto hash = [&](std::string_view id) { return siphash(as_bytes(id), shared_.key); };
+    for (const auto& [number, collection] : state.collections()) {
+      if (collection.dropped_at != 0) continue;
+      const VisibleRows rows{collection.schema->name, State::sources(collection), state.seq()};
+      const auto lines = find_double_ids(rows, hash, *shared_.budget, 0);
+      if (!lines.ok()) {
+        ids_left_out_ = lines.status().message();
+        return;
+      }
+      for (const std::string& line : lines.value()) problems_.add("MANIFEST", line);  // it holds the marks
+      double_ids_ = double_ids_ || !lines->empty();
+    }
+  }
+
+  void note_ids_not_checked(bool opens) {
+    const std::string reason = opens ? ids_left_out_ : "an open refuses the folder";
+    if (reason.empty() || double_ids_ || VW_PLANT("engine.left_out_search_not_noted")) return;
+    notes_.push_back("The search for ids that are visible more than once is not complete: " + reason);
+  }
+
   void check_segments(const store::Manifest& manifest) {
     for (const store::SegmentEntry& entry : manifest.segments) {
       const store::Schema& schema = *std::ranges::find(manifest.schemas, entry.collection, &store::Schema::collection);
@@ -125,13 +153,11 @@ class FolderChecker {
     problems_.append(std::move(found));
   }
 
-  // A log that was cut between two groups looks the same as one after a crash. So this is no fault,
-  // but the user must know it: confirmed requests can be missing.
+  // No fault, but the user must know it: confirmed requests can be missing.
   void note_open_end(uint64_t seq) {
     uint64_t newest = 0;
     for (const std::string& name : names_) newest = std::max(newest, wal::log_number(name));
-    notes_.push_back(wal::log_name(newest) + ": the last log has no clean end. The database is open, or it was not closed, or the end of the file is missing. " +
-                     "In the last case, requests after seq " + std::to_string(seq) + " are lost");
+    notes_.push_back(wal::log_name(newest) + ": " + no_clean_end(seq));
   }
 
   // Files that a crash or a refused delete has left.
@@ -156,12 +182,12 @@ class FolderChecker {
   std::vector<std::string> names_;
   Problems problems_;
   std::vector<std::string> notes_;
+  bool double_ids_ = false;
+  std::string ids_left_out_;  // the reason
 };
 
-}  // namespace
-
-Result<CheckReport> check_folder(Env& env, const std::string& folder) {
-  const std::string path = without_last_slashes(folder);
+Result<CheckReport> check_closed_folder(Env& env, const std::string& folder, uint64_t memory_budget) {
+  VW_ASSIGN(const std::string path, env.fs.full_path(without_last_slashes(folder)));
   const auto lock = look_lock(env.fs, path);  // without a LOCK file, nobody has it open
   if (lock.status().code() == Code::kLocked && !VW_PLANT("engine.check_of_open_folder")) {
     return Status(Code::kLocked, lock.status().message() + ". A server that runs checks its own files: POST /v1/admin/check");
@@ -171,8 +197,15 @@ Result<CheckReport> check_folder(Env& env, const std::string& folder) {
   Env view{disk, env.clock, env.random};
   Options options;
   options.manual = true;  // no threads
+  options.memory_budget = memory_budget;
   Shared shared(view, path, options);
   return FolderChecker(shared).run();
+}
+
+}  // namespace
+
+Result<CheckReport> check_folder(Env& env, const std::string& folder, uint64_t memory_budget) {
+  return no_throw([&] { return check_closed_folder(env, folder, memory_budget); });
 }
 
 }  // namespace vw

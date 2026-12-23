@@ -58,11 +58,18 @@ Status check_raw_size(const Call& call, size_t rows) {
   return {};
 }
 
-// Gives the row its vector from the raw numbers of a C program.
-Status add_raw_vector(const RawVectors& vectors, size_t position, const std::string& field, Row& row) {
+// Gives the row, or its change, the vector from the raw numbers of a C program.
+template <class AnyRow>
+Status add_raw_vector(const RawVectors& vectors, size_t position, const std::string& field, AnyRow& row) {
   const std::span<const float> numbers = vectors.numbers.subspan(position * vectors.dim, vectors.dim);
-  const auto [place, is_new] = row.vectors.try_emplace(field, numbers.begin(), numbers.end());
+  const auto [place, is_new] = row.vectors.try_emplace(field, std::vector<float>(numbers.begin(), numbers.end()));
   return is_new ? Status() : invalid("the row has the vector " + in_quotes(field) + " twice, as JSON and as raw numbers");
+}
+
+// The field of the raw numbers. Without raw numbers, nobody uses it.
+Result<std::string> raw_field(const Call& call, RowReader& reader) {
+  if (!call.vectors || !call.vectors->field.empty()) return call.vectors ? call.vectors->field : std::string();
+  return reader.default_vector();
 }
 
 }  // namespace
@@ -90,19 +97,13 @@ CallResult put_rows(Call& call) {
   VW_TRY(call.fields.finish());
   VW_TRY(check_raw_size(call, list.size()));
   RowReader reader(call.database, call.collection);
-  std::string raw_field;
-  if (call.vectors) {
-    raw_field = call.vectors->field;
-    if (raw_field.empty()) {
-      VW_ASSIGN(raw_field, reader.default_vector());
-    }
-  }
+  VW_ASSIGN(const std::string field, raw_field(call, reader));
   std::vector<Row> rows;
   rows.reserve(list.size());
   for (Json& json : list) {
     call.row = rows.size();
     VW_ASSIGN(Row row, reader.read_row(std::move(json)));
-    if (call.vectors) VW_TRY(add_raw_vector(*call.vectors, rows.size(), raw_field, row));
+    if (call.vectors) VW_TRY(add_raw_vector(*call.vectors, rows.size(), field, row));
     rows.push_back(std::move(row));
   }
   call.row.reset();
@@ -115,12 +116,15 @@ CallResult set_rows(Call& call) {
   VW_TRY(call.fields.require("rows", list));
   VW_TRY(read_durability(call.fields, durability));
   VW_TRY(call.fields.finish());
+  VW_TRY(check_raw_size(call, list.size()));
   RowReader reader(call.database, call.collection);
+  VW_ASSIGN(const std::string field, raw_field(call, reader));
   std::vector<RowChange> changes;
   changes.reserve(list.size());
   for (Json& json : list) {
     call.row = changes.size();
     VW_ASSIGN(RowChange change, reader.read_change(std::move(json)));
+    if (call.vectors) VW_TRY(add_raw_vector(*call.vectors, changes.size(), field, change));
     changes.push_back(std::move(change));
   }
   call.row.reset();

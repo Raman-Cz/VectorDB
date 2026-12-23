@@ -1,6 +1,7 @@
 // A process may have only a few hundred files open, and a database can have thousands of segments.
 // So a segment opens its file for each use, and the file stays in the folder as long as somebody can
 // still use it (docs/DESIGN.md sections 6 and 9, D33).
+#include <algorithm>
 #include <atomic>
 #include <numeric>
 #include <random>

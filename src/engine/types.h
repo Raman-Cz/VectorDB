@@ -176,10 +176,14 @@ struct Stats {
   uint64_t flushed_seq = 0;
   uint64_t purged_seq = 0;
   uint64_t epoch = 0;
-  uint64_t memory_used = 0;
+  uint64_t memory_used = 0;  // can be above the budget: a flush and a purge never wait for memory
   uint64_t memory_budget = 0;
   uint64_t waiting_memtables = 0;
   std::string job_error;  // of the last merge, graph build or purge step; empty if it worked
+  // The newest purge. 0: nobody has asked for one since the open. It is done if purged_seq has reached
+  // it. purge_error is what holds it up. A success of other work does not clear it.
+  uint64_t purge_target = 0;
+  std::string purge_error;
   // Old files that wait for their removal: a search with an old snapshot or a backup still reads
   // them, or the disk refused it. They can hold deleted rows.
   uint64_t old_files = 0;

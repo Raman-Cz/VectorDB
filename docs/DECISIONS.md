@@ -82,7 +82,7 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 - **Why:** SQLite, RocksDB and PostgreSQL stop at the damage and open with writes missing.
 - **Rejected: open with what is readable.** It is friendlier, but the loss is silent.
 - **Cost:** a refusal feels like total loss, so a `salvage` command ships in the same version.
-- **Limit:** damage in the last group of a busy log cannot be told from a torn write. Each published manifest stores the highest synced group, so the limit covers only what came after it.
+- **Limit:** damage in the last group of a busy log cannot be told from a torn write. If the end of the newest log is missing, for example in an incomplete copy, every request in that end vanishes without an error, also a confirmed one. Each published manifest stores the highest synced group, so both cases cover only what came after it. A closed database ends with a seal, so `check_folder()` gives a note if the seal is missing.
 
 ### D13. No `mmap`
 - **Why:** the OS can write or fail at any time, errors arrive as signals, and a simulated disk cannot replace it.
@@ -206,6 +206,14 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 - **Rejected: open the old file just before its name is deleted, and keep it open.** This needs a second way to find a file, a race between the two ways, and a rule for the case that this open fails.
 - **Rejected: a cache of open files.** It is faster, but it needs a size, and several databases in one process share the limit.
 - **Cost:** a `get` with a text of 100 bytes takes 23 microseconds instead of 10 for each row, measured on a busy Mac. A merge opens each file once for all its texts.
+
+### D34. A rewrite that removes deleted data goes above the memory budget
+- **Choice:** a rewrite of a purge, or one that the purge age or a dropped field asks for, takes the memory that it needs, also if the budget is full. Every other merge waits for memory.
+- **Why:** "deleted means gone" is the main promise. With a budget of 64 MiB and vectors until a put was refused, one deleted row was still in its file 45 seconds after the purge began. The rewrite needed 58 MiB more than the budget had, and that never changes by itself.
+- **Limit:** one worker builds all rewrites, so only one of them does this at a time. The stats show the use above the budget. Puts and sets are refused in that time. Deletes and searches go on.
+- **Cost:** in the case above, the real heap grew from 53 to 106 MiB for 0.1 seconds. A search with an old snapshot keeps the old segments in memory, so beside it a purge can hold two copies of all rows until the search ends.
+- **Rejected: refuse puts earlier, so that a rewrite of the largest segment always has space.** A new segment can be almost as large as the budget, so half of the budget would stay empty all the time.
+- **Rejected: write the segment in small parts.** This is possible later, but then one segment becomes several, and each purge would make the folder worse.
 
 ## Process
 

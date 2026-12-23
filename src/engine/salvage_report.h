@@ -21,6 +21,12 @@ inline std::string bytes_from(uint64_t begin, uint64_t end) {
   return "bytes " + std::to_string(begin) + " to " + std::to_string(end - 1);
 }
 
+// For the newest log. A log that was cut between two groups looks the same as one after a crash.
+inline std::string no_clean_end(uint64_t last_seq) {
+  return "the last log has no clean end. The database is open, or it was not closed, or the end of the file is missing. "
+         "In the last case, requests after seq " + std::to_string(last_seq) + " are lost";
+}
+
 class Problems {
  public:
   // `file` is the name of the file, or another thing that has a problem. The line starts with it.
@@ -28,10 +34,12 @@ class Problems {
     if (++counts_[file] <= kMaxLines) lines_.push_back(file + ": " + text);
   }
   bool empty() const { return counts_.empty(); }
+  // No problem, but the user must know it.
+  void note(const std::string& file, const std::string& text) { notes_.push_back(file + ": " + text); }
   // Something is missing that can hold a newer version of a row, or its delete.
   void newer_data_can_be_missing() { newer_ = true; }
 
-  // The lines of `other`, but not its remark about newer data: that one is about a salvage.
+  // The lines of `other`, but not its notes and its remark about newer data: these are for a salvage.
   void append(Problems other) {
     other.newer_ = false;
     for (std::string& line : other.take()) lines_.push_back(std::move(line));
@@ -46,11 +54,13 @@ class Problems {
     }
     return std::move(lines_);
   }
+  std::vector<std::string> take_notes() { return std::move(notes_); }
 
  private:
   static constexpr uint64_t kMaxLines = 100;  // for each file
   std::map<std::string, uint64_t> counts_;
   std::vector<std::string> lines_;
+  std::vector<std::string> notes_;
   bool newer_ = false;
 };
 

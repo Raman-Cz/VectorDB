@@ -24,17 +24,17 @@ If the code and this file disagree, one of them has a bug.
 |---|---:|---|
 | `invalid_argument` | 400 | The request breaks a rule. Nothing changed |
 | `unauthorized` | 401 | A key is set and the request has none, or a wrong one |
-| `forbidden` | 403 | Wrong `Host` or foreign `Origin` |
+| `forbidden` | 403 | Wrong `Host` or foreign `Origin`. A missing or a second `Host` is `invalid_argument` |
 | `not_found` | 404 | No such collection or field |
 | `already_exists` | 409 | The name is taken |
 | `too_large` | 413 | A limit in section 8 was passed |
-| `unsupported_media_type` | 415 | The body is not `application/json` |
+| `unsupported_media_type` | 415 | The body is not `application/json`, or it has a `Content-Encoding` |
 | `resource_exhausted` | 429 | Memory or disk budget is full, or the server is busy. Nothing changed. Try later |
 | `outcome_unknown` | 500 | The write may or may not exist after a reopen |
 | `io_error` | 500 | The operating system reported an error. Nothing changed |
 | `read_only` | 503 | A write or sync of the disk failed earlier. Reads still work. Reopen the database |
-| `damaged` | 500 | Stored data failed a check |
-| `locked` | none | Another process owns the folder, or this process opened it with another path. Library only |
+| `damaged` | 500 | Stored data failed a check. Close the database and check the folder: `vecwell check <folder>`, or `vecwell_check_folder()` in C |
+| `locked` | none | Another process owns the folder. Close the database there, or let all programs use one server. Library only |
 | `internal` | 500 | A bug in vecwell |
 
 ## 2. Collections and fields
@@ -226,6 +226,7 @@ Answer
               "removed_orphans": 0, "damaged_graphs": 0},
  "memory": {"used": 52428800, "budget": 4294967296, "waiting_memtables": 0},
  "job_error": null, "old_files": 0,
+ "purge": {"target_seq": 914, "done": false, "error": null, "tries_again": false},
  "collections": {"docs": {"rows": 1200, "deleted_rows": 30, "segments": 2, "graphs": 1, "untrusted_graphs": 0,
                           "rows_with_vector": {"v1": 1200}}}}
 ```
@@ -233,6 +234,10 @@ Answer
 - `folder_gone` means that somebody deleted, moved or replaced the folder of the running database. New writes are refused. Reads still answer, but a text that is only in a file gives `io_error`. Stop the program, put the folder back, and start it again.
 - `dropped_file` and `dropped_at` are only there if `dropped_bytes` is not 0.
 - `job_error` says why the last merge, graph build or step of a purge failed. It is null if it worked. The database tries again by itself.
+- `purge` is the newest purge. It is null if nobody has asked for one since the open.
+  - `done` is true when `purged_seq` has reached `target_seq`.
+  - `error` says what holds the purge up. It stays until that step works, also if other work succeeds.
+  - `tries_again` is true if there is an error and the database tries the step again by itself. The first wait is 1 s, and each next one is longer, up to 1 hour. A new purge call tries at once. In a `read_only` database it is false.
 - `old_files` is the number of old files that wait for their removal, because a backup reads them or the disk refused it. They can hold deleted rows.
 
 **Quality** measures the recall of the graph against an exact scan.
@@ -258,7 +263,8 @@ Answer
 - A backup is a normal folder. Open it like any other. It still holds rows that are deleted but not purged.
 
 **Command line:** `vecwell serve | check | salvage | export | import`
-- `check` never writes. `salvage` writes to a new folder only.
+- `check` never writes, and nobody may have the folder open. It prints why the database does not open, then one line for each fault, then the notes, and after a fault the next step. The exit code is 1 if there is a fault. A line with `Note:` is no fault.
+- `salvage` writes to a new folder only.
 - `export` and `import` use JSON Lines: one JSON object on each line.
 - The first line of an export is `{"collection": "docs", "schema": {...}}`, with the schema in the shape of `create`. Each other line is one row in the shape of `put`.
 - `import <folder> <collection>` creates the collection from the first line. If the collection exists, its schema must be the same, else the import refuses. The order of the fields and the name in the line do not count.
@@ -294,6 +300,8 @@ The server also has limits for time and for the number of clients.
 | Silence inside a request, and between two requests on one connection | 5 s |
 | Time to take one answer | 30 s |
 | Requests in work at once | 128. The next one gets `resource_exhausted`. `health` and `stats` always answer |
+| Headers of a request | 100, each with at most 8,192 bytes. More is `invalid_argument` |
+| Address of a request | 8,192 bytes |
 | Bodies in memory at once | 256 MiB. The next one gets `resource_exhausted` |
 | Answers in memory at once | 512 MiB. An answer that needs more gets `resource_exhausted` |
 
@@ -315,7 +323,7 @@ Python's `put_many` splits a large list into several requests. It is not one ato
 4. With `--dashboard`, the page of the server itself passes too. Such a request has `Sec-Fetch-Site: same-origin`, and its `Origin` is `http://` and the exact text of `Host`. A read may leave out `Origin`, because browsers do.
 5. A `POST` needs the content type `application/json`. A `DELETE` or `POST` can therefore not come from a plain web form.
 6. No CORS header is ever sent.
-7. If `VECWELL_API_KEY` is set, every call except `health` needs `Authorization: Bearer <key>`.
+7. If `VECWELL_API_KEY` is set, every call except `health` needs `Authorization: Bearer <key>`. The key has 16 to 4,096 printable ASCII letters and no space. With another key, the server does not start.
 
 **Dashboard:** `vecwell serve <folder> --dashboard` shows one page at `GET /`. Without the option, this address is `not_found`.
 - The page needs no key, because it holds no data. It asks the API, and there each call needs the key.

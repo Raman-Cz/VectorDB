@@ -1,4 +1,6 @@
 // For the targets whose input is a list of sections (see pack() in fuzz_sections.h).
+#include <algorithm>
+
 #include "fuzz_mutations.h"
 
 using namespace vw;

@@ -92,6 +92,16 @@ class Stopper {
 // All answers with rows or collections that exist at the same time use at most this much memory.
 inline constexpr uint64_t kAllAnswers = uint64_t{512} << 20;
 
+// The full path of the folder for backups, for a Service that lives longer than the working folder of the
+// program. The folder must exist: an error now is better than one at the first backup. "" stays "".
+Result<std::string> find_backup_folder(Env& env, const std::string& folder);
+
+// check_folder() of the engine, for a user. A folder without any database is kNotFound: for the engine
+// that is only a note, but after a typing mistake nobody may read that there is no fault.
+Result<CheckReport> check_database(Env& env, const std::string& folder);
+// The same as JSON. A fault that was found is no error of the call.
+Result<std::string> check_database_json(Env& env, const std::string& folder);
+
 class Service {
  public:
   // Backups go into new folders below `backup_folder`. If it is empty, backups are refused.

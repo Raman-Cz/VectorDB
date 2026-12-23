@@ -6,6 +6,8 @@
 // - What read_requests() returns has the same bytes when it is written again.
 // - A database that opens gives the same content after a flush and after another open.
 // - An open that fails says "damaged", and fails again in the same way.
+#include <algorithm>
+
 #include "engine/request.h"
 #include "fuzz_database.h"
 #include "fuzz_mutations.h"

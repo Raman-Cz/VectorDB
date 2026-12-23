@@ -38,13 +38,13 @@ Status check_tokens(std::string_view text) {
   for (size_t at = 0; at < text.size(); ++at) {
     const char c = text[at];
     if (in_string) {
-      if (at - start >= kMaxStringText) return too_large("a string in the JSON text is longer than 24 MiB");
-      if (c == '\\') {
-        ++at;  // the next character cannot end the string
-      } else if (c == '"') {
+      if (c == '"') {
         in_string = false;
         start = at + 1;
+        continue;
       }
+      if (at - start > kMaxStringText) return too_large("a string in the JSON text is longer than 24 MiB");
+      if (c == '\\') ++at;  // the next character cannot end the string
     } else if (c == '"') {
       in_string = true;
       start = at;

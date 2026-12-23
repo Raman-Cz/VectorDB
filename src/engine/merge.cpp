@@ -72,6 +72,18 @@ std::vector<LiveSegment> choose_level(const std::vector<LiveSegment>& usable, co
   return {};
 }
 
+// Deleted data must leave the disk also if the budget is full. So a rewrite that must go takes the
+// memory that it needs, and the stats show a use above the limit. One worker builds all rewrites, one
+// after the other, so at most one of them does this at a time. Any other merge waits.
+Result<Reservation> reserve_memory(Shared& shared, uint64_t bytes, bool must_go) {
+  if (must_go && !VW_PLANT("engine.purge_waits_for_the_budget")) return shared.budget->force(bytes);
+  if (VW_PLANT("engine.merge_without_memory")) bytes = 0;
+  // The space that deletes need stays free.
+  auto memory = shared.budget->reserve(bytes, shared.options.memory_budget / 64);
+  if (!memory.ok()) return memory.status().with_context("a merge has not started");
+  return memory;
+}
+
 }  // namespace
 
 std::vector<LiveSegment> choose_sources(const Collection& collection, MergeRule rule, const Shared& shared,
@@ -102,11 +114,8 @@ Result<RewriteResult> build_rewrite(Shared& shared, Rewrite work) {
     needed += build_memory(*source.file, rows.size(), *work.schema);
   }
   if (!picks.empty()) {
-    // The old segments keep their memory until no snapshot uses them. The space that deletes need
-    // stays free.
-    if (VW_PLANT("engine.merge_without_memory")) needed = 0;
-    const auto memory = shared.budget->reserve(needed, shared.options.memory_budget / 64);
-    if (!memory.ok()) return memory.status().with_context("a merge has not started");
+    // The old segments keep their memory until no snapshot uses them.
+    VW_ASSIGN(const Reservation memory, reserve_memory(shared, needed, work.must_go));
     VW_ASSIGN(const uint64_t free_disk, shared.env.fs.free_space(shared.folder));
     if (free_disk < live_bytes(work) + shared.options.min_free_for_deletes) {
       return Status(Code::kResourceExhausted, "the disk has too little space for a merge");

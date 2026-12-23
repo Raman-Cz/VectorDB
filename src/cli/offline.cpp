@@ -32,18 +32,26 @@ Status write_out(std::string_view text) {
 }  // namespace
 
 Status check(const Arguments& arguments) {
-  VW_ASSIGN(const std::shared_ptr<Database> database, open_existing(arguments.values[0]));
-  VW_TRY(database->check());
-  VW_TRY(database->close());
-  return write_out("no fault found\n");
+  const std::string& folder = arguments.values[0];
+  VW_ASSIGN(const CheckReport report, service::check_database(real_env(), folder));
+  std::string text;
+  if (!report.open_error.empty()) text += "The database does not open: " + report.open_error + "\n";
+  for (const std::string& problem : report.problems) text += problem + "\n";
+  for (const std::string& note : report.notes) text += "Note: " + note + "\n";
+  if (report.ok()) return write_out(text + "no fault found\n");
+  VW_TRY(write_out(text + "Next step: vecwell salvage " + folder + " <new folder> writes all rows that are still valid to a new database\n"));
+  const size_t count = report.problems.size();
+  if (VW_PLANT("cli.fault_has_exit_code_0")) return {};
+  return {Code::kDamaged, "the database has " + std::to_string(count) + (count == 1 ? " fault" : " faults")};
 }
 
 Status salvage(const Arguments& arguments) {
   VW_ASSIGN(const SalvageReport report, vw::salvage(real_env(), arguments.values[0], arguments.values[1]));
   std::string text;
   for (const std::string& problem : report.problems) text += problem + "\n";
+  for (const std::string& note : report.notes) text += "Note: " + note + "\n";
   VW_TRY(write_out(text + std::to_string(report.rows) + " rows are in " + arguments.values[1] + "\n"));
-  if (report.problems.empty()) return {};
+  if (report.problems.empty() || VW_PLANT("cli.lost_rows_have_exit_code_0")) return {};
   return {Code::kDamaged, "a part of the database is lost. The lines above say which"};
 }
 

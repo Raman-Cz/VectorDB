@@ -140,6 +140,7 @@ void Database::Impl::fill(Stats& out) const {
   out.waiting_memtables = numbers.waiting_memtables;
   out.epoch = jobs->epoch();
   out.job_error = jobs->job_error();
+  jobs->fill_purge(out);
   out.old_files = shared.unused.size();
   out.memory_used = shared.budget->used();
   out.memory_budget = shared.budget->limit();
@@ -376,7 +377,8 @@ Status Database::check() const {
   return no_throw([&]() -> Status {
     VW_TRY(impl_->usable());
     VW_ASSIGN(const auto hold, impl_->jobs->hold_files(HoldLog::kAsItIs));
-    return check_files(impl_->shared, *hold);
+    VW_TRY(check_files(impl_->shared, *hold));
+    return check_ids(impl_->shared, impl_->view()->snapshot);
   });
 }
 Status Database::backup(const std::string& target_folder) {

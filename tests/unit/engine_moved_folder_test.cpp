@@ -1,6 +1,7 @@
 // Somebody moves the folder of an open database, and perhaps puts another database in its place.
 // Files that are open stay ours, but every name leads to the files of somebody else then.
 // Design: docs/DESIGN.md section 6.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
