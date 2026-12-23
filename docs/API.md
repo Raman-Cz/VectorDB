@@ -155,7 +155,7 @@ Answer: `{"rows": [], "next": "k", "total": 1200, "unknown_fields": [], "seq": 9
 
 Answer
 ```json
-{"results": [{"id": "a", "score": 0.0325, "vector_score": 0.91, "text_score": 7.2, "metadata": {"tenant": "t1"}}],
+{"results": [{"id": "a", "score": 0.1742, "vector_score": 0.91, "text_score": 7.2, "metadata": {"tenant": "t1"}}],
  "returned": 1, "expected": 1,
  "exact": true, "method": "scan", "stopped_early": false,
  "rows_without_vector": 0, "unknown_fields": [],
@@ -175,7 +175,7 @@ Answer
 - Equal scores are ordered by id (by bytes).
 - A query text without any word is an error.
 - **Several text fields:** each field gets its own BM25 score, from the rows that have a text in this field. The scores are added.
-- **Hybrid:** each list gives its best `max(100, 4 × k)` rows. A row scores `1 / (60 + rank)` in each list, and the two are added.
+- **Hybrid:** each list gives its best `max(100, 4 × k)` rows. A row scores `1 / (10 + rank)` in each list, and the two are added.
 - `vector_score` and `text_score` are there if the row is in the best list of that side.
 - A field that the collection does not have gives `not_found`.
 - **A filter is not access control.** For strict separation, use one collection or one folder for each tenant.

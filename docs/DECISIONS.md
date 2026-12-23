@@ -215,6 +215,13 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 - **Rejected: refuse puts earlier, so that a rewrite of the largest segment always has space.** A new segment can be almost as large as the budget, so half of the budget would stay empty all the time.
 - **Rejected: write the segment in small parts.** This is possible later, but then one segment becomes several, and each purge would make the folder worse.
 
+### D35. The constant of the rank fusion is 10
+- **Choice:** in a hybrid search, a row gets `1 / (10 + rank)` from each list. Until 23 December 2026, the constant was 60, the usual value from the first paper about this method.
+- **Why:** we measured 4,022 questions of two public sets (SciFact and NFCorpus). With 10, nDCG@10 changed by +0.019, +0.014, +0.002 and +0.006 in the four groups of questions. Three of these changes are probably not chance (95% interval). The third one can be chance. All numbers: `bench/results/2026-12-23/ranks.md`.
+- **Rejected: 2.** It is better on SciFact (+0.026 and +0.016), but not on the test questions of NFCorpus (-0.002). Qdrant uses 1 in the same formula.
+- **Not decided: stems.** To count "run" and "running" as one word gives the larger gain (+0.009 to +0.031). It needs a language for each text field, so it is not in v0.1.
+- **Limit:** both sets are English and scientific, with one small vector model. We saw all four groups before the choice, so 10 is not proven to be the best number.
+
 ## Process
 
 ### D24. Tests are checked too

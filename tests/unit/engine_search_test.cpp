@@ -223,7 +223,7 @@ TEST_CASE("rows without the vector are counted, and `expected` says how many cou
   CHECK(found.expected == 2);
   CHECK(found.rows_without_vector == 2);
   REQUIRE(found.hits.size() == 2);
-  CHECK(found.hits[0].score == static_cast<float>(1.0 / 61));
+  CHECK(found.hits[0].score == static_cast<float>(1.0 / 11));
 }
 
 TEST_CASE("after a time limit the answer holds only rows with their true scores, and says so") {

@@ -210,7 +210,7 @@ TEST_CASE("API 5: a hybrid search and its answer") {
   const json& hit = answer.at("results")[0];
   CHECK(hit.size() == 5);
   check_has(hit, {{"id", "a"}, {"metadata", {{"tenant", "t1"}}}});
-  CHECK(hit.at("score").get<double>() == doctest::Approx(2.0 / 61));
+  CHECK(hit.at("score").get<double>() == doctest::Approx(2.0 / 11));
   CHECK(hit.at("vector_score").get<double>() == doctest::Approx(1.0));
   CHECK(hit.at("text_score").get<double>() > 0);
 }

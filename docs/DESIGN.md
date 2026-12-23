@@ -293,7 +293,7 @@ If a graph finds fewer than `min(k, matches)` rows, scan that segment.
 - An invisible joiner (U+200C, U+200D) inside a word is left out. Hindi and Persian words then stay whole.
 - **Score:** BM25 with `k1 = 1.2`, `b = 0.75`, `idf = ln(1 + (N - n + 0.5) / (n + 0.5))`, and the factor `k1 + 1` in the count part. An empty text is a text of length 0. Row count, average length and word counts use **only rows visible in the snapshot**, over all segments, without the filter. A merge then never changes a score.
 - A text query without any word is an error.
-- **Hybrid:** each side gives its best `max(100, 4 × k)` rows, after all segments are joined. Ranks start at 1. A row scores `1 / (60 + rank)` on each side.
+- **Hybrid:** each side gives its best `max(100, 4 × k)` rows, after all segments are joined. Ranks start at 1. A row scores `1 / (10 + rank)` on each side.
 
 ## 11. Filters
 

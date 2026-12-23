@@ -235,7 +235,7 @@ class Collection:
 
         >>> hits = docs.search(vector=embed("disk full"), text="error E1234", k=3)
         >>> hits
-        <Hits: b 0.03252, a 0.03202 | 2 of 2 expected | exact>
+        <Hits: b 0.1742, a 0.1623 | 2 of 2 expected | exact>
         """
         body = {
             "vector": None if vector is None else to_numbers(vector).tolist(),
