@@ -3,6 +3,8 @@
 // change each part before the file is built, and all checksums are still right.
 #pragma once
 
+#include <algorithm>
+
 #include "store_test_files.h"
 
 namespace vw::test {

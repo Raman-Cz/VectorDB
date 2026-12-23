@@ -2,6 +2,7 @@
 // source, and what is left in the target is no database.
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <atomic>
 #include <filesystem>
 #include <mutex>

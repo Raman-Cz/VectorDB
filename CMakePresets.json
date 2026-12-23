@@ -3,9 +3,9 @@
   "configurePresets": [
     {"name": "base", "hidden": true, "generator": "Ninja", "binaryDir": "${sourceDir}/build/${presetName}"},
     {"name": "debug", "inherits": "base", "displayName": "Tests with the memory checker",
-     "cacheVariables": {"CMAKE_BUILD_TYPE": "Debug", "VW_SANITIZE": "address"}},
+     "cacheVariables": {"CMAKE_BUILD_TYPE": "Debug", "VW_SANITIZE": "address", "VW_TEST_TIMEOUT": "7200"}},
     {"name": "tsan", "inherits": "base", "displayName": "Tests with the race detector",
-     "cacheVariables": {"CMAKE_BUILD_TYPE": "RelWithDebInfo", "VW_SANITIZE": "thread"}},
+     "cacheVariables": {"CMAKE_BUILD_TYPE": "RelWithDebInfo", "VW_SANITIZE": "thread", "VW_TEST_TIMEOUT": "7200"}},
     {"name": "fast", "inherits": "base", "displayName": "Optimized tests, with planted bugs and probes",
      "cacheVariables": {"CMAKE_BUILD_TYPE": "RelWithDebInfo"}},
     {"name": "release", "inherits": "base", "displayName": "What users get: no planted bugs, no probes",

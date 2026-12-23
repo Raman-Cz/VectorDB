@@ -2,6 +2,7 @@
 // a test can prove that a value was not invented.
 #pragma once
 
+#include <algorithm>
 #include <set>
 
 #include "engine/salvage_report.h"

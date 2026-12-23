@@ -1,4 +1,5 @@
 // Database::check(): it finds a fault in every file, it names the file, and it never writes.
+#include <algorithm>
 #include <atomic>
 #include <thread>
 

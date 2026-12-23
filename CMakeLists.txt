@@ -12,6 +12,7 @@ endif()
 
 set(VW_SANITIZE "" CACHE STRING "address (with undefined behaviour checks), thread, or empty")
 option(VW_TEST_HOOKS "Compile planted bugs and probes. Never use this for a release." ON)
+set(VW_TEST_TIMEOUT 600 CACHE STRING "Seconds for one test program. The checked builds are 5 to 30 times slower")
 option(VW_BUILD_FUZZERS "Build the fuzz targets (needs a clang with libFuzzer)" OFF)
 
 find_package(Threads REQUIRED)

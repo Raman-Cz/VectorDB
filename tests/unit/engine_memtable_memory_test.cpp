@@ -1,4 +1,5 @@
 // The numbers that the memory budget uses: what a row needs, and what a memtable says it holds.
+#include <algorithm>
 #include <cmath>
 #include <random>
 

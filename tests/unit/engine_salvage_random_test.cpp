@@ -1,5 +1,6 @@
 // salvage() of folders with random damage: nothing is invented, and nothing is lost in silence.
 // SalvageMachine::salvage_all() checks every row against the history.
+#include <algorithm>
 #include <chrono>
 
 #include "engine_test_salvage.h"

@@ -2,6 +2,8 @@
 // and salvage.
 #pragma once
 
+#include <algorithm>
+
 #include "engine/segment.h"
 #include "engine_test_machine.h"
 #include "store/manifest.h"
