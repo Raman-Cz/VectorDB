@@ -231,7 +231,7 @@ The id table and the keyword lists have one lock. A search takes it at most once
 2. A worker writes one segment for each changed collection, with the rows visible at `L`. No graph is built here.
 3. The committer publishes with `flushed_seq = L`. It leaves out all segments of collections that did not exist at `L`, so a dropped collection leaves the folder at the next flush.
 
-One flush runs at a time, in order. At most 2 sealed memtables wait. If the current memtable is full too, puts and sets wait. Deletes go on.
+One flush runs at a time, in order. At most 2 sealed memtables wait. If the current memtable is full too, puts and sets wait. Deletes and drops go on: they pass the puts that wait, in their own order, also in front of a full queue. Requests that run at the same time have no promised order, so this breaks no promise.
 
 **Merge.** A worker joins segments without the rows that were marked at its start.
 - Level = `floor(log8(bytes / 32 MiB))`, at least 0. Eight segments of one level are merged.
@@ -239,7 +239,7 @@ One flush runs at a time, in order. At most 2 sealed memtables wait. If the curr
 - Largest segment: 1 GiB, 1,000,000 rows, or one fifth of the memory budget, whichever is smallest. Larger merges do not happen. The same limit in bytes counts for the memory that the merge needs.
 - Merges, graph builds and purges share one queue, one job at a time. Flushes have their own worker.
 
-**Memory budget.** One budget covers memtables, segments, graphs, merges and flushes. It keeps space for one merge of the largest size, and for deletes, before it accepts other writes.
+**Memory budget.** One budget covers memtables, segments, graphs, merges and flushes. It keeps space for one merge of the largest size, and for deletes, before it accepts other writes. An open refuses a budget below 64 KiB, and a size of 0 for the memtable, the log or the segment.
 - **A new segment is written one part at a time.** The writer asks for a text, a vector field or an index when it needs it. So a build holds one vector field and one text at most, and not the whole segment.
 - **Before a merge starts, it reserves the memory for the new segment and for the work.** Without that memory it does not start. `job_error` in the stats says why, and the merge is tried again later.
 - **A rewrite that removes deleted data does not wait for memory.** That is a rewrite of a purge, or one that the purge age or a dropped field asks for. It goes above the budget if it must, and `memory_used` in the stats shows it. Only one runs at a time (D34).
