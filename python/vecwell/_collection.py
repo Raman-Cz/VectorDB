@@ -166,12 +166,15 @@ class Collection:
         missing_vector  only rows that have no value in this vector field
         after           the last id of the page before: page.next
 
+        A filter with a field that no row has gives a SearchWarning, once for each name.
+
         >>> page = docs.list(filter={"eq": ["tenant", "t1"]}, limit=10)
         >>> page.total, page.next
         (37, 'row-0009')
         """
-        body = {"filter": filter, "missing_vector": missing_vector, "limit": limit, "after": after, "include": names(include)}
-        return Page(self._call("rows/list", body))
+        page = self._page(filter, missing_vector, limit, after, include)
+        self._warn_of_unknown_fields(page.unknown_fields)
+        return page
 
     def list_all(
         self, *, filter: Optional[Filter] = None, missing_vector: Optional[str] = None, include: Names = _TEXT_AND_METADATA
@@ -186,7 +189,8 @@ class Collection:
         after: Optional[str] = None
         include = names(include) or []
         while True:
-            page = self.list(filter=filter, missing_vector=missing_vector, limit=_LIST_ALL_PAGE, after=after, include=include)
+            page = self._page(filter, missing_vector, _LIST_ALL_PAGE, after, include)
+            self._warn_of_unknown_fields(page.unknown_fields)
             yield from page
             if page.next is None:
                 return
@@ -198,7 +202,9 @@ class Collection:
         >>> docs.count()
         1200
         """
-        return self.list(filter=filter, limit=1, include=()).total
+        page = self._page(filter, None, 1, None, ())
+        self._warn_of_unknown_fields(page.unknown_fields)
+        return page.total
 
     def search(
         self,
@@ -244,10 +250,9 @@ class Collection:
             "include": names(include),
         }
         hits = Hits(self._call("search", body))
-        problems = self._new_unknown_fields(hits)
+        self._warn_of_unknown_fields(hits.unknown_fields)
         if hits.stopped_early and time_limit_ms is None:
-            problems.append("the search ended after 10 seconds, so better rows may be missing. Give your own time_limit_ms")
-        for problem in problems:
+            problem = "the search ended after 10 seconds, so better rows may be missing. Give your own time_limit_ms"
             warnings.warn(problem, SearchWarning, stacklevel=2)  # 2: Python shows the line that called search()
         return hits
 
@@ -258,17 +263,23 @@ class Collection:
         queries: Optional[Iterable[Iterable[float]]] = None,
         field: Optional[str] = None,
         k: int = 10,
+        time_limit_ms: Optional[int] = None,
     ) -> Quality:
         """Compares normal searches with exact ones. The answer says how many of the best rows they find.
 
         Give your own queries if you can. Without them it takes stored rows (100, or `samples`), and
         these are easier to find. `field` is the vector field, if you do not mean the default one.
+        Without time_limit_ms, the report ends after 30 seconds, and a SearchWarning says so.
 
         >>> docs.quality(samples=200)["recall"]
         0.9935
         """
         vectors = None if queries is None else [to_numbers(query).tolist() for query in queries]
-        quality: Quality = self._call("quality", {"samples": samples, "queries": vectors, "field": field, "k": k})
+        body = {"samples": samples, "queries": vectors, "field": field, "k": k, "time_limit_ms": time_limit_ms}
+        quality: Quality = self._call("quality", body)
+        if quality["stopped_early"] and time_limit_ms is None:
+            problem = f"the report ended after 30 seconds, with {quality['sample_size']} queries. Give your own time_limit_ms"
+            warnings.warn(problem, SearchWarning, stacklevel=2)
         return quality
 
     # --- Fields ---
@@ -332,6 +343,12 @@ class Collection:
     def _call(self, name: str, body: Dict[str, Any]) -> Any:
         return self.database._call(name, {"collection": self.name, **body})
 
+    def _page(
+        self, filter: Optional[Filter], missing_vector: Optional[str], limit: int, after: Optional[str], include: Names
+    ) -> Page:
+        body = {"filter": filter, "missing_vector": missing_vector, "limit": limit, "after": after, "include": names(include)}
+        return Page(self._call("rows/list", body))
+
     def _change(self, action: Dict[str, Any]) -> WriteResult:
         return self.database._change("collections/fields", {"collection": self.name, **action})
 
@@ -342,7 +359,7 @@ class Collection:
         for position, row in enumerate([rows] if isinstance(rows, Mapping) else rows):
             if position == MAX_ROWS:  # do not read a million rows only to refuse them
                 raise TooLarge(f"a request has at most {MAX_ROWS:,} rows. {many} takes any number of rows")
-            request.add(pack_row(row, position, take_vector=call == "rows/put"))
+            request.add(pack_row(row, position))
         try:
             return request.send(self.database._use(), call, self.name, durability)
         except TooLarge as error:
@@ -355,9 +372,12 @@ class Collection:
             raise InvalidArgument("this takes a list of rows. For one row, use put() or set()")
         return ManyWriter(self.database._use, call, self.name, durability).write(rows)
 
-    def _new_unknown_fields(self, hits: Hits) -> List[str]:
-        """A sentence for each unknown field that the user has not heard of yet."""
+    def _warn_of_unknown_fields(self, fields: List[str]) -> None:
+        """One warning for each field that the user has not heard of yet. Call it directly from a public
+        method: Python then shows the line of the user, which is 3 calls away."""
         heard = self.database._warned
-        new = [field for field in hits.unknown_fields if (self.name, field) not in heard]
+        new = [field for field in fields if (self.name, field) not in heard]
         heard.update((self.name, field) for field in new)
-        return [f"no row in {self.name!r} has the field {field!r} of your filter. Is it a typing mistake?" for field in new]
+        for field in new:
+            problem = f"no row in {self.name!r} has the field {field!r} of your filter. Is it a typing mistake?"
+            warnings.warn(problem, SearchWarning, stacklevel=3)

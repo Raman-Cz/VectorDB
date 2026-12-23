@@ -9,13 +9,13 @@ from types import TracebackType
 from typing import Any, Dict, List, Mapping, Optional, Set, Tuple, Type, Union
 
 from . import _library
-from ._answers import Schema, Stats, WriteResult
+from ._answers import FolderCheck, Schema, Stats, WriteResult
 from ._collection import Collection, names
-from ._errors import AlreadyExists, Damaged, Error, InvalidArgument, Locked, ReadOnly, add_to_message, error_from
+from ._errors import AlreadyExists, Damaged, Error, InvalidArgument, Locked, NotFound, ReadOnly, add_to_message, error_from
 from ._requests import to_json
 
-# The library does not repeat a failed purge by itself, so a wait for it would never end. But the error
-# in stats() can also come from older work, until the purge has done its first step. So we give it time.
+# How long purge(wait=True) waits while the purge fails. The library tries again by itself: after 1
+# second, then after longer times. So a short fault does not end the wait, but a full disk does.
 ERROR_MUST_LAST = 10.0  # seconds
 
 Folder = Union[str, "os.PathLike[str]"]
@@ -53,7 +53,9 @@ class Database:
             raise
         except Damaged as error:
             add_to_message(
-                error, f"Nothing was changed. This reads what is left into a new folder: vecwell salvage {self.folder} NEW_FOLDER"
+                error,
+                f"Nothing was changed. To see every fault: vecwell.check_folder({self.folder!r}). To read what is left "
+                f"into a new folder: vecwell salvage {self.folder} NEW_FOLDER",
             )
             raise
         _open_databases.add(self)
@@ -142,7 +144,11 @@ class Database:
         return stats
 
     def health(self) -> str:
-        """ "ready", or "read_only" after a disk error. stats()["reason"] then says why.
+        """ "ready", or another word if new writes are not safe. stats()["reason"] then says why.
+
+        read_only    a write to the disk failed. Reads still work. Open the database again
+        folder_gone  somebody deleted, moved or replaced the folder. Copy the rows that you need to
+                     another database: everything that you write here is lost when the program ends
 
         >>> db.health()
         'ready'
@@ -173,15 +179,13 @@ class Database:
 
         A deleted row never appears again, but its bytes stay on the disk until a purge. Returns the
         target: the purge is done when stats()["purged_seq"] reaches it. With wait=True, it returns
-        after that. Backups and snapshots of the operating system are not changed.
+        after that, or raises an error if the purge fails for 10 seconds. Backups and snapshots of the
+        operating system are not changed.
 
         >>> docs.delete(filter={"eq": ["tenant", "t1"]})
         >>> db.purge(wait=True)
         914
         """
-        if wait:
-            # Each purge begins with a flush. If the disk is too full for it, only flush() says so.
-            self.flush()
         target: int = self._call("admin/purge", {})["target_seq"]
         if wait:
             self._wait_for_purge(target)
@@ -195,12 +199,13 @@ class Database:
             if stats["purged_seq"] >= target:
                 return
             if stats["state"] != "ready":
-                raise ReadOnly(f"the purge cannot finish: {stats.get('reason', '')}")
-            job_error = stats.get("job_error")
-            if job_error is None:
+                kind = ReadOnly if stats["state"] == "read_only" else NotFound  # the folder is gone
+                raise kind(f"the purge cannot finish: {stats['reason']}")
+            purge = stats["purge"]
+            if purge is None or purge["error"] is None:
                 no_error_at = time.monotonic()
             elif time.monotonic() - no_error_at > ERROR_MUST_LAST:
-                raise _purge_failed(job_error)
+                raise _purge_failed(purge["error"])
             time.sleep(0.02)
 
     def check(self) -> None:
@@ -228,6 +233,9 @@ class Database:
     def close(self) -> None:
         """Closes the database. A second close does nothing. Calls in other threads end with an error.
 
+        After a disk error, it raises that error: writes with durability="os" can be lost then. The
+        database is closed all the same.
+
         >>> db.close()
         """
         # After a fork, the database belongs to the parent. The child must not even wait for a lock: a
@@ -253,7 +261,12 @@ class Database:
     def __exit__(
         self, kind: Optional[Type[BaseException]], error: Optional[BaseException], trace: Optional[TracebackType]
     ) -> None:
-        self.close()
+        try:
+            self.close()
+        except Error:
+            if error is None:
+                raise
+            # The block already ends with an error. The program must see that one: it is the cause.
 
     def __repr__(self) -> str:
         return f"<vecwell.Database {self.folder!r}{' (closed)' if self.closed else ''}>"
@@ -286,11 +299,29 @@ class Database:
         return WriteResult(seq=answer["seq"], epoch=answer["epoch"])
 
 
-def _purge_failed(job_error: str) -> Error:
-    code, _, message = job_error.partition(": ")
+def _purge_failed(reason: str) -> Error:
+    code, _, message = reason.partition(": ")
     error = error_from({"code": code, "message": message})
-    add_to_message(error, "The bytes of deleted rows can still be in the folder. Remove the cause, then call purge() again")
+    add_to_message(
+        error,
+        "The bytes of deleted rows can still be in the folder. Remove the cause: the library tries again by itself, "
+        "and a new purge() tries at once",
+    )
     return error
+
+
+def check_folder(folder: Folder) -> FolderCheck:
+    """Reads and checks every file of a database that nobody has open. It never changes a file.
+
+    Damage is no error here: it is in the result, with one text for each fault. If somebody has the
+    folder open, it raises vecwell.Locked. Without a database there, it raises vecwell.NotFound. For
+    a database that you have open, use Database.check().
+
+    >>> result = vecwell.check_folder("./data")
+    >>> result.ok, result.problems
+    (True, [])
+    """
+    return FolderCheck(**_library.check_folder(_complete_path(folder)))
 
 
 _open_databases: "weakref.WeakSet[Database]" = weakref.WeakSet()
@@ -308,11 +339,8 @@ def _close_all() -> None:
 
 
 def _complete_path(folder: Folder) -> str:
-    """The full path without links.
-
-    The library uses the path again for each new file, so a relative path would point to another
-    place after os.chdir(). It also takes two paths to one folder for two owners.
-    """
+    """The full path without links. Database.folder and the messages show it, and it stays right after
+    os.chdir()."""
     path = os.fspath(folder)
     if not isinstance(path, str) or not path or "\0" in path:
         raise InvalidArgument(f"a folder needs a path, not {path!r}")

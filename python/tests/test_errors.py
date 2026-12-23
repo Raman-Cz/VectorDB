@@ -98,7 +98,7 @@ def test_damage_says_what_to_do(folder):
     (segment,) = pathlib.Path(folder).glob("*.seg")
     content = segment.read_bytes()
     segment.write_bytes(content.replace(b"a text on the disk", b"a text on the disc"))
-    with pytest.raises(vecwell.Damaged, match="vecwell salvage"):
+    with pytest.raises(vecwell.Damaged, match=r"vecwell.check_folder\(.*vecwell salvage"):
         vecwell.open(folder)
     segment.write_bytes(content)
     vecwell.open(folder).close()
@@ -142,7 +142,8 @@ def test_a_failed_write_is_outcome_unknown_and_then_read_only(folder):
         """,
         folder,
     )
-    assert (code, errors) == (0, "")
+    # Nobody closed the database, so the end of the program does it, and it shows the disk error once.
+    assert (code, errors.count("Traceback"), errors.count("vecwell.ReadOnly: ")) == (0, 1, 1)
     stored = int(output)
     assert stored >= 100 and stored % 100 == 0
     with vecwell.open(folder) as db:

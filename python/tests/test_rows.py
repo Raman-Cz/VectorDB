@@ -1,4 +1,7 @@
 """Writing and reading rows."""
+import os
+import warnings
+
 import pytest
 
 import vecwell
@@ -100,6 +103,38 @@ def test_set_changes_only_the_named_parts(docs):
     docs.set({"id": "a", "vector": (3, 4)})
     assert docs.get("a").vector == [3.0, 4.0]
     assert docs.get("zz") is None
+
+
+@pytest.mark.parametrize("name", ["set", "set_many"])
+def test_set_sends_vectors_as_numbers_and_keeps_the_other_parts(docs, monkeypatch, name):
+    docs.add_vector("v2", dim=3)
+    docs.put([{"id": i, "vector": [1, 2], "text": "hello", "metadata": {"year": 1}} for i in "abc"])
+    real, sent = vecwell._library.call_with_vectors, []
+    monkeypatch.setattr(vecwell._library, "call_with_vectors", lambda *a: sent.append(a[1]) or real(*a))
+    result = getattr(docs, name)([{"id": i, "vectors": {"v2": [0, 1, 0]}, "metadata": {"tenant": i}} for i in "abz"])
+    assert (sent, result.changed, result.missing) == (["rows/set"], 2, ["z"])
+    row = docs.get("a")
+    assert (row.vectors, row.text) == ({"v1": [1.0, 2.0], "v2": [0.0, 1.0, 0.0]}, "hello")
+    assert row.metadata == {"year": 1, "tenant": "a"}
+    assert docs.get("c").vectors == {"v1": [1.0, 2.0]}
+    with pytest.raises(vecwell.InvalidArgument) as caught:
+        getattr(docs, name)([{"id": "a", "vector": [5, 5]}, {"id": "b", "vector": [5, float("nan")]}])
+    assert (caught.value.row, docs.get("a").vectors["v1"]) == (1, [1.0, 2.0])
+
+
+def test_a_filter_with_an_unknown_field_gives_a_warning_in_every_list(db):
+    calls = {"list": lambda docs, f: docs.list(filter=f).unknown_fields, "count": lambda docs, f: docs.count(filter=f),
+             "list_all": lambda docs, f: [row.id for row in docs.list_all(filter=f)]}  # fmt: skip
+    for name, call in calls.items():
+        docs = db.create_collection(name, fields={"tenant": "string"})
+        docs.put({"id": "a", "metadata": {"tenant": "t1"}})
+        with pytest.warns(vecwell.SearchWarning, match="tennant") as caught:
+            assert call(docs, {"eq": ["tennant", "t1"]}) == {"list": ["tennant"], "count": 0, "list_all": []}[name]
+        assert [os.path.basename(warning.filename) for warning in caught] == ["test_rows.py"]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            call(docs, {"eq": ["tennant", "t1"]})  # only once for each name
+            call(docs, {"eq": ["tenant", "t1"]})
 
 
 def test_delete_by_ids(docs):
