@@ -16,52 +16,14 @@
 #include "base/checksum.h"
 #include "base/plant.h"
 #include "base/thread_pool.h"
+#include "engine/engine_fs.h"
 #include "engine/file_hold.h"
-#include "engine/new_file_fs.h"
+#include "engine/health.h"
 #include "engine/types.h"
 #include "fs/fs.h"
 #include "store/container.h"
 
 namespace vw {
-
-// Goes from "ready" to "read-only" once, and never back. After a failed write of the log or a
-// failed sync, nobody may write, sync, publish or delete any more: a second sync can report
-// success although the data is gone.
-class Health {
- public:
-  bool read_only() const { return read_only_.load(std::memory_order_acquire); }
-  // It works without memory too, but the reason can lose its text then.
-  void stop_writing(const Status& cause) noexcept {
-    std::lock_guard guard(mutex_);
-    if (!read_only_.load(std::memory_order_relaxed)) keep_reason(cause);
-    read_only_.store(true, std::memory_order_release);
-  }
-  std::string reason() const {
-    std::lock_guard guard(mutex_);
-    return reason_;
-  }
-  // For a request that is surely not in the log.
-  Status error() const noexcept {
-    try {
-      return {Code::kReadOnly, "the database only reads since an error. Reopen it. The error was: " + reason()};
-    } catch (const std::exception&) {
-      return {Code::kReadOnly, "out of memory"};
-    }
-  }
-
- private:
-  void keep_reason(const Status& cause) noexcept {
-    try {
-      reason_ = cause.to_string();
-    } catch (const std::exception&) {
-      reason_ = "out of memory";  // short enough to need no memory
-    }
-  }
-
-  std::atomic<bool> read_only_{false};
-  mutable std::mutex mutex_;  // protects reason_
-  std::string reason_;
-};
 
 // Files that the manifest does not name any more. A full disk can refuse to delete a file, and a
 // FileHold can protect it, so a name stays here until its file is gone. That does no harm: the next
@@ -109,7 +71,7 @@ class UnusedFiles {
 
 struct Shared {
   Shared(Env& the_env, std::string the_folder, const Options& the_options)
-      : outside(the_env), files(the_env.fs), env{files, the_env.clock, the_env.random},
+      : outside(the_env), files(the_env.fs, health), env{files, the_env.clock, the_env.random},
         folder(std::move(the_folder)), options(the_options),
         budget(std::make_shared<MemoryBudget>(the_options.memory_budget)),
         pool(the_options.manual ? 0 : the_options.workers) {}
@@ -128,7 +90,7 @@ struct Shared {
   }
 
   Env& outside;  // as the caller gave it, for a second database in another folder
-  NewFileFs files;
+  EngineFs files;
   Env env;       // the same with `files`: a failed create is like a full disk
   const std::string folder;
   const Options options;

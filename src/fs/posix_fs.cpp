@@ -153,7 +153,8 @@ class LockTable {
 
 class PosixLock final : public FolderLock {
  public:
-  PosixLock(Descriptor fd, std::pair<dev_t, ino_t> key) : fd_(std::move(fd)), key_(key) {}
+  PosixLock(Descriptor fd, std::pair<dev_t, ino_t> key, std::string folder)
+      : fd_(std::move(fd)), key_(key), folder_(std::move(folder)), path_(join_path(folder_, "LOCK")) {}
   ~PosixLock() override {
     LockTable& table = LockTable::instance();
     std::lock_guard guard(table.mutex);
@@ -163,9 +164,22 @@ class PosixLock final : public FolderLock {
     table.held.erase(key_);
   }
 
+  // The number of the file cannot come back while we have it open.
+  Status still_here() const override {
+    struct stat now {};
+    if (::lstat(path_.c_str(), &now) != 0) {
+      if (errno != ENOENT && errno != ENOTDIR) return os_error("look at " + path_, errno);
+      return {Code::kIoError, "the folder " + folder_ + " was moved or deleted while the database was open"};
+    }
+    if (std::pair(now.st_dev, now.st_ino) == key_ || VW_PLANT("fs.any_lock_file_is_ours")) return {};
+    return {Code::kIoError, "another folder is now at " + folder_ + ", or it has a new LOCK file"};
+  }
+
  private:
   Descriptor fd_;
   std::pair<dev_t, ino_t> key_;
+  std::string folder_;
+  std::string path_;
 };
 
 class PosixFs final : public Fs {
@@ -296,7 +310,7 @@ class PosixFs final : public Fs {
     }
     const std::pair key{info.st_dev, info.st_ino};
     table.held[key] = ::getpid();
-    return std::unique_ptr<FolderLock>(std::make_unique<PosixLock>(std::move(fd), key));
+    return std::unique_ptr<FolderLock>(std::make_unique<PosixLock>(std::move(fd), key, folder));
   }
 
  private:

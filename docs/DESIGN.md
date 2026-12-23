@@ -154,6 +154,8 @@ MANIFEST             the list of live files and marks
 - Files are created with "must be new" and "do not follow links". `MANIFEST.tmp` is the only name that is used again: the old file is removed first, and then a new one is created. The old file is never emptied in place, because it could be a second name of `MANIFEST`.
 - **File numbers are never reused.** The next number is one above the highest number in the manifest **and** in the folder.
 
+**A folder that moves.** A user can move the folder of an open database and put a restored copy in its place. Open files stay the same then, but every name leads into the other folder. The next `MANIFEST` would destroy the copy. So the engine asks whether `LOCK` at its path is still the file that it holds (same device and file number). It asks before each group of writes, before it creates, renames or removes a file, and before each folder sync. If the answer is no, the engine is read-only and changes no name any more, also not at the close. One question takes about 1 microsecond.
+
 **Container** for segments, graphs and the manifest:
 - a 4096-byte header: magic, kind, format version, reader and writer flags, database id, file number, key id (0 now) and CRC32C;
 - sections that start on 64-byte boundaries;
@@ -342,6 +344,7 @@ A backup needs no flush. It costs up to 256 MiB of log for each live log.
 - If other programs fill the disk, an open can fail, because it must write the rows of the log. No data is lost. Free some space and open again.
 - A backup has the same database id and file numbers as the original. Do not copy single files from one folder to the other.
 - Do not place the folder in a synced or network folder.
+- Close the database before you move its folder. The engine notices a moved or exchanged folder, but a gap of some microseconds stays between its question and the change of the name after it.
 
 ## 16. Tests
 

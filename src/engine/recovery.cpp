@@ -49,6 +49,7 @@ class Opening {
     VW_TRY(fs_.create_folder(shared_.folder));
     const std::string note = "process " + std::to_string(::getpid()) + (shared_.options.lock_note.empty() ? "" : ", ") + shared_.options.lock_note;
     VW_ASSIGN(opened_.lock, fs_.lock(shared_.folder, note));                                     // step 1
+    shared_.files.watch(opened_.lock.get());
     VW_ASSIGN(files_, list_files(shared_));
     VW_ASSIGN(manifest_, files_.has_manifest ? store::read_manifest(fs_, shared_.folder) : start_new_database());  // step 2
     shared_.database_id = manifest_.database_id;
@@ -273,6 +274,7 @@ class Opening {
 
 Result<Opened> open_folder(Shared& shared) {
   auto opened = Opening(shared).run();
+  if (!opened.ok()) shared.files.watch(nullptr);  // the lock is gone
   // The next open starts from the disk again. So a change without memory is only a failed try here.
   if (opened.status().code() == Code::kOutcomeUnknown) return no_memory();
   return opened;
