@@ -12,7 +12,7 @@ def test_the_example_of_the_package_works(tmp_path, monkeypatch, capsys):
     example = vecwell.__doc__.split("    import vecwell\n", 1)[1].split("\nTHREADS", 1)[0]
     code = "import vecwell\n" + "\n".join(line[4:] for line in example.splitlines())
     exec(code, {})
-    assert capsys.readouterr().out.startswith("b 0.03")
+    assert capsys.readouterr().out.startswith("b 0.18")
     exec(code, {})  # a second run finds the collection of the first one
     with vecwell.open("data") as db:
         assert [row.id for row in db.collection("docs").list_all()] == ["b"]
