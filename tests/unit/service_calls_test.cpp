@@ -1,4 +1,6 @@
 // Every example of docs/API.md sections 2 to 7, in the order of the file.
+#include <random>
+
 #include "unit/service_test_world.h"
 
 using namespace vw;
@@ -224,6 +226,20 @@ TEST_CASE("API 5: a search by one side has only the score of this side") {
   CHECK_FALSE(by_text.contains("vector_score"));
   CHECK(by_text.contains("text_score"));
   CHECK(world.ask_text("search", R"({"collection": "docs", "text": "hello", "filter": {"eq": ["tenent", 1]}})").at("unknown_fields") == json{"tenent"});
+}
+
+TEST_CASE("API 5: the score of a cosine is between -1 and 1") {
+  World world;
+  world.ask("collections/create", {{"name", "c"}, {"vectors", {{"v", {{"dim", 3}, {"metric", "cosine"}}}}}});
+  std::mt19937_64 random(5);
+  std::uniform_real_distribution<float> number(-1, 1);
+  for (int i = 0; i < 300; ++i) {
+    const std::vector<float> vector = {number(random), number(random), number(random)};
+    world.ask("rows/put", {{"collection", "c"}, {"rows", {{{"id", "same"}, {"vector", vector}}, {{"id", "opposite"}, {"vector", {-vector[0], -vector[1], -vector[2]}}}}}});
+    const json hits = world.ask("search", {{"collection", "c"}, {"vector", vector}}).at("results");
+    CHECK(hits[0].at("score").get<double>() <= 1.0);
+    CHECK(hits[1].at("score").get<double>() >= -1.0);
+  }
 }
 
 TEST_CASE("API 6: every filter of the table, through JSON") {

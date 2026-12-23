@@ -79,7 +79,8 @@ bool same_secret(std::string_view given, std::string_view secret) {
 }
 
 bool is_usable_key(std::string_view key) {
-  return !key.empty() && std::ranges::all_of(key, [](char letter) { return letter > ' ' && letter < '\x7f'; });
+  if ((key.size() < kShortestKey || key.size() > kLongestKey) && !VW_PLANT("server.key_of_any_length")) return false;
+  return std::ranges::all_of(key, [](char letter) { return letter > ' ' && letter < '\x7f'; });
 }
 
 bool is_json_type(std::string_view content_type) {

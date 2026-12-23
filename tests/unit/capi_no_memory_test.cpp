@@ -1,6 +1,7 @@
 // Each allocation of a call fails once, one after the other. The caller always gets an error, and the
 // database goes on. Only the thread of the caller has no memory here. The threads of the engine have
 // their own tests.
+#include <cstring>
 #include <string>
 
 #include "json/json.hpp"
@@ -118,6 +119,9 @@ TEST_CASE("without memory, every call is an error, and the database goes on") {
   CHECK(fail_each_allocation([&](char** answer, size_t* length) {
           return vecwell_put_vectors(db, row.data(), row.size(), nullptr, numbers, 1, 2, answer, length);
         }) > 0);
+  CHECK(fail_each_allocation([&](char** answer, size_t* length) {
+          return vecwell_set_vectors(db, row.data(), row.size(), nullptr, numbers, 1, 2, answer, length);
+        }) > 0);
   const json found = ask(db, "rows/get", R"({"collection": "docs", "ids": ["a", "c"]})");
   CHECK_MESSAGE(found.at("missing").empty(), found.dump());
   CHECK(vecwell_close(db, nullptr, nullptr) == VECWELL_OK);
@@ -144,6 +148,21 @@ TEST_CASE("an open without memory is an error, and the next open works") {
     if (!tried.failed) break;
   }
   CHECK(errors > 50);
+}
+
+TEST_CASE("a check without memory is an error, and no fault of the database") {
+  const TempFolder temp;
+  const std::string folder = temp.path() + "/db";
+  vecwell_db db = 0;
+  REQUIRE(vecwell_open(folder.c_str(), nullptr, 0, &db, nullptr, nullptr) == VECWELL_OK);
+  REQUIRE(vecwell_close(db, nullptr, nullptr) == VECWELL_OK);
+  int wrong_faults = 0;
+  CHECK(fail_each_allocation([&](char** answer, size_t* length) {
+          const int result = vecwell_check_folder(folder.c_str(), answer, length);
+          if (result == VECWELL_OK && std::strstr(*answer, "\"ok\":true") == nullptr) ++wrong_faults;
+          return result;
+        }) > 0);
+  CHECK(wrong_faults == 0);
 }
 
 TEST_CASE("without memory during a close, the folder is free afterwards") {

@@ -140,6 +140,7 @@ void Database::Impl::fill(Stats& out) const {
   out.waiting_memtables = numbers.waiting_memtables;
   out.epoch = jobs->epoch();
   out.job_error = jobs->job_error();
+  jobs->fill_purge(out);
   out.old_files = shared.unused.size();
   out.memory_used = shared.budget->used();
   out.memory_budget = shared.budget->limit();

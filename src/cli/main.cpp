@@ -27,15 +27,18 @@ const std::vector<Command>& commands() {
        "  --backup-dir <folder>  allows backups, and only below this folder\n"
        "  --dashboard            shows a page about the database at the address of the server\n\n"
        "If the environment variable VECWELL_API_KEY is set, every request except health needs this key.\n"
+       "It has 16 to 4096 letters, digits or signs, and no space.\n"
        "Without it, every program on this machine can use the database.\n"},
       {"check", {{"<folder>"}, {}}, check,
        "vecwell check <folder>\n\n"
-       "Reads and checks every file of the database. The first fault is an error.\n"
+       "Reads and checks every file of the database, and never changes one. It prints one line for each\n"
+       "fault. Then the exit code is 1. A line with \"Note:\" is no fault.\n"
        "No other program may have the database open.\n"},
       {"salvage", {{"<damaged folder>", "<new folder>"}, {}}, salvage,
        "vecwell salvage <damaged folder> <new folder>\n\n"
        "Reads what is still valid and writes it to a new database. The damaged folder does not change.\n"
-       "It prints one line for each part that it could not read. Then the exit code is 1.\n"},
+       "It prints one line for each part that it could not read. Then the exit code is 1. A line with\n"
+       "\"Note:\" is no fault: a killed program leaves such a state too.\n"},
       {"export", {{"<folder>", "<collection>"}, {}}, export_rows,
        "vecwell export <folder> <collection> > rows.jsonl\n\n"
        "Writes a collection as JSON Lines. The first line has the schema. Each other line is one row,\n"

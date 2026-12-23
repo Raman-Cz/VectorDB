@@ -56,7 +56,10 @@ typedef uint64_t vecwell_db;
 /* Opens the database in `folder`, and creates it if there is none.
  *
  * `options` is a text in JSON, or NULL with length 0. It has one key:
- *   "backup_dir"   a folder. The call "admin/backup" writes below it, and is refused without it
+ *   "backup_dir"   an existing folder. The call "admin/backup" writes below it, and is refused without it
+ *
+ * Both folders can be relative names. They stay the same folders if the program changes its working
+ * folder later.
  *
  * After a success, `db` has the database and the answer is {}. After an error, `db` is 0.
  * Opening the same folder twice in one process gives two numbers for the same database. The folder
@@ -75,7 +78,8 @@ int vecwell_call(vecwell_db db, const char* name, const char* json, size_t json_
  * is about 20 times faster. (There is no such function for a search: it would save only 7%.)
  *
  *   field    the vector field, or NULL for the default field of the collection
- *   numbers  rows * dim numbers of 32 bits, one row after the other
+ *   numbers  rows * dim numbers of 32 bits, one row after the other, at an address that is right for a
+ *            float. NULL is allowed for 0 rows
  *   rows     the number of rows, the same as in the text
  *   dim      the size of one vector
  *
@@ -90,6 +94,23 @@ int vecwell_call(vecwell_db db, const char* name, const char* json, size_t json_
 int vecwell_put_vectors(vecwell_db db, const char* json, size_t json_length, const char* field,
                         const float* numbers, size_t rows, size_t dim, char** answer,
                         size_t* answer_length);
+
+/* The same for vecwell_call(db, "rows/set", ...): it replaces only this vector of each row, and the
+ * other values that the text names. A row that does not exist is in "missing" of the answer. */
+int vecwell_set_vectors(vecwell_db db, const char* json, size_t json_length, const char* field,
+                        const float* numbers, size_t rows, size_t dim, char** answer,
+                        size_t* answer_length);
+
+/* Reads and checks every file of a database that nobody has open, and never changes one. For an open
+ * database, use vecwell_call(db, "admin/check", ...).
+ *
+ *     {"ok": false, "open_error": "damaged: ...", "problems": ["..."], "notes": ["..."]}
+ *
+ * "problems" has one text for each fault, and "ok" is true if there is none. "open_error" says why
+ * vecwell_open() would refuse the folder, or is null. "notes" are no faults. If the check itself has
+ * worked, the result is VECWELL_OK, also with "ok": false. The program `vecwell salvage` writes the
+ * rows that are still valid to a new folder. */
+int vecwell_check_folder(const char* folder, char** answer, size_t* answer_length);
 
 /* Closes the database. Other calls that run now end with a success or an error. Waits of
  * "admin/purge" end at once. A program that ends without this call loses no write with

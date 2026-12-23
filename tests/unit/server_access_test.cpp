@@ -45,7 +45,9 @@ TEST_CASE("only our own names are a valid Host, for reads and for writes") {
 TEST_CASE("no Host and two Hosts are refused, also in HTTP/1.0") {
   const ServerWorld world;
   const std::string good = "Host: " + world.host + "\r\n";
-  CHECK(world.raw("GET /v1/stats HTTP/1.1\r\n\r\n").status == 400);
+  const Reply no_host = world.raw("GET /v1/stats HTTP/1.1\r\n\r\n");
+  CHECK(no_host.status == 400);
+  CHECK_MESSAGE(no_host.body.find("exactly one Host header, at most 100 headers, and at most 8192 bytes") != std::string::npos, no_host.body);
   CHECK(world.raw("GET /v1/stats HTTP/1.1\r\n" + good + good + "\r\n").status == 400);
   CHECK(world.raw("GET /v1/stats HTTP/1.1\r\n" + good + "Host: evil.com\r\n\r\n").status == 400);
   CHECK(world.raw("GET /v1/stats HTTP/1.0\r\n\r\n").status == 403);
@@ -141,13 +143,13 @@ TEST_CASE("no answer ever has a CORS header") {
 
 TEST_CASE("with a key, every call except health needs it") {
   server::ServerOptions options;
-  options.api_key = "s3cret-Key";
+  options.api_key = "s3cret-Key-of-20-letters";
   const ServerWorld world(options);
   CHECK(world.get("/v1/health").status == 200);
-  for (const char* header : {"", "Authorization: Bearer s3cret-Ke\r\n", "Authorization: Bearer s3cret-Key1\r\n", "Authorization: Bearer S3cret-Key\r\n",
-                             "Authorization: Bearer \r\n", "Authorization: Bearer\r\n", "Authorization: s3cret-Key\r\n", "Authorization: Basic s3cret-Key\r\n",
-                             "Authorization: Bearer s3cret-Key\r\nAuthorization: Bearer s3cret-Key\r\n", "X-Api-Key: s3cret-Key\r\n",
-                             "Authorization: Bearer  s3cret-Key\r\n", "Authorization: Bearer s3cret-Key, x\r\n"}) {
+  for (const char* header : {"", "Authorization: Bearer s3cret-Key-of-20-lette\r\n", "Authorization: Bearer s3cret-Key-of-20-letters1\r\n", "Authorization: Bearer S3cret-Key-of-20-letters\r\n",
+                             "Authorization: Bearer \r\n", "Authorization: Bearer\r\n", "Authorization: s3cret-Key-of-20-letters\r\n", "Authorization: Basic s3cret-Key-of-20-letters\r\n",
+                             "Authorization: Bearer s3cret-Key-of-20-letters\r\nAuthorization: Bearer s3cret-Key-of-20-letters\r\n", "X-Api-Key: s3cret-Key-of-20-letters\r\n",
+                             "Authorization: Bearer  s3cret-Key-of-20-letters\r\n", "Authorization: Bearer s3cret-Key-of-20-letters, x\r\n"}) {
     CAPTURE(header);
     const Reply reply = world.get("/v1/stats", header);
     CHECK(reply.status == 401);
@@ -157,11 +159,11 @@ TEST_CASE("with a key, every call except health needs it") {
     CHECK(world.get("/v1/nothing", header).status == 401);  // a stranger does not learn which paths exist
   }
   for (const char* path : {"/v1/health/", "/v1/health/../stats", "/v1//health", "/v1/Health"}) CHECK(world.get(path).status == 401);
-  CHECK(world.get("/v1/stats", "Authorization: Bearer s3cret-Key\r\n").status == 200);
-  CHECK(world.get("/v1/stats", "authorization: bearer s3cret-Key\r\n").status == 200);
+  CHECK(world.get("/v1/stats", "Authorization: Bearer s3cret-Key-of-20-letters\r\n").status == 200);
+  CHECK(world.get("/v1/stats", "authorization: bearer s3cret-Key-of-20-letters\r\n").status == 200);
   // The other rules come first, also with the right key.
   CHECK(world.get("/v1/health", "Origin: https://evil.com\r\n").status == 403);
-  CHECK(world.get("/v1/stats", "Origin: https://evil.com\r\nAuthorization: Bearer s3cret-Key\r\n").status == 403);
+  CHECK(world.get("/v1/stats", "Origin: https://evil.com\r\nAuthorization: Bearer s3cret-Key-of-20-letters\r\n").status == 403);
 }
 
 TEST_CASE("a key that no header can carry is refused at the start") {
@@ -169,13 +171,54 @@ TEST_CASE("a key that no header can carry is refused at the start") {
   SimClock clock;
   SimRandom random(1);
   Env env{fs, clock, random};
-  for (const char* key : {" ", "a b", "a\nb", "schl\xc3\xbcssel", "a\t"}) {
+  const std::string good(server::kShortestKey, 'k');
+  for (const std::string& key : {good + " ", good + " b", good + "\nb", good + "schl\xc3\xbcssel", good + "\t", std::string("k"),
+                                 std::string(server::kShortestKey - 1, 'k'), std::string(server::kLongestKey + 1, 'k')}) {
+    CAPTURE(key.substr(0, 40));
     server::ServerOptions options;
     options.port = 0;
     options.api_key = key;
     CHECK(server::HttpServer::start(env, "db", options).status().code() == Code::kInvalidArgument);
   }
   CHECK(fs.operations() == 0);
+}
+
+TEST_CASE("the shortest and the longest key work in a request") {
+  for (const size_t length : {server::kShortestKey, server::kLongestKey}) {
+    server::ServerOptions options;
+    options.api_key = std::string(length, 'k');
+    const ServerWorld world(options);
+    CHECK(world.get("/v1/stats", "Authorization: Bearer " + options.api_key + "\r\n").status == 200);
+    CHECK(world.get("/v1/stats", "Authorization: Bearer " + options.api_key.substr(1) + "\r\n").status == 401);
+  }
+}
+
+TEST_CASE("the key guards every method and every path") {
+  server::ServerOptions options;
+  options.api_key = "s3cret-Key-of-20-letters";
+  const ServerWorld world(options);
+  for (const char* path : {"/v1/stats", "/v1/collections/docs", "/", "/index.html", "/v2/stats", "/health", "/v1"}) {
+    for (const char* method : {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}) {
+      CAPTURE(path);
+      CAPTURE(method);
+      RawClient client(world.port);
+      client.send(std::string(method) + " " + path + " HTTP/1.1\r\nHost: " + world.host + "\r\n\r\n");
+      CHECK(client.read(method != std::string("HEAD")).status == 401);
+    }
+  }
+}
+
+TEST_CASE("only on port 80, a Host without a port is ours") {
+  const auto status = [](uint16_t port, const std::string& host) {
+    const auto refusal = server::AccessRules(port, "", false).check({{host}, {}, {}, {}}, {.key = true, .only_reads = true});
+    return refusal ? refusal->http_status : 200;
+  };
+  for (const std::string name : {"127.0.0.1", "localhost", "[::1]"}) {
+    CHECK(status(80, name) == 200);  // a browser leaves out the port 80
+    CHECK(status(80, name + ":80") == 200);
+    CHECK(status(7431, name) == 403);
+  }
+  CHECK(status(80, "evil.com") == 403);
 }
 
 TEST_CASE("the time to compare a key does not show how many letters are right") {

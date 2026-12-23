@@ -1,4 +1,9 @@
 // The server as a program: start, signals, kill -9 and a second owner.
+#include <sys/resource.h>
+
+#include <chrono>
+#include <filesystem>
+
 #include "unit/cli_test_program.h"
 
 using namespace vw;
@@ -87,14 +92,91 @@ TEST_CASE("a second owner learns who has the folder") {
   CHECK(same_port.err.find("in use") != std::string::npos);
 }
 
+TEST_CASE("serve tells which bytes the end of a write has lost") {
+  const TempFolder temp;
+  const std::string folder = temp.path() + "/db";
+  {
+    Program program({"serve", folder, "--port", "0"});
+    const int port = program.wait_for_port();
+    REQUIRE(port > 0);
+    REQUIRE(ask(port, "/v1/collections", R"({"name": "docs"})").status == 200);
+    REQUIRE(ask(port, kPut, R"({"rows": [{"id": "the-last-row"}]})").status == 200);
+    program.send_signal(SIGKILL);
+    program.wait();
+  }
+  // The disk has only a part of the last write.
+  bool cut = false;
+  for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+    const size_t at = read_file(entry.path()).find("the-last-row");
+    if (at == std::string::npos) continue;
+    std::filesystem::resize_file(entry.path(), at + 4);
+    cut = true;
+  }
+  REQUIRE(cut);
+  Program program({"serve", folder, "--port", "0"});
+  const int port = program.wait_for_port();
+  REQUIRE(port > 0);
+  const json found = stats_of(port).at("recovery");
+  CHECK(found.at("dropped_bytes") > 0);
+  CHECK_MESSAGE(program.err().find(std::to_string(found.at("dropped_bytes").get<uint64_t>()) + " bytes") != std::string::npos, program.err());
+}
+
+TEST_CASE("a second signal ends a stop that waits for a slow client") {
+  const TempFolder temp;
+  Program program({"serve", temp.path() + "/db", "--port", "0"});
+  const int port = program.wait_for_port();
+  REQUIRE(port > 0);
+  REQUIRE(ask(port, "/v1/collections", R"({"name": "docs", "text": ["body"]})").status == 200);
+  json rows = json::array();
+  json ids = json::array();
+  for (int i = 0; i < 30; ++i) {
+    ids.push_back(std::to_string(i));
+    rows.push_back({{"id", ids.back()}, {"text", std::string(1'000'000, 'a')}});
+  }
+  REQUIRE(ask(port, kPut, json{{"rows", rows}}.dump()).status == 200);
+  const std::string body = json{{"ids", ids}, {"include", {"text"}}}.dump();
+  RawClient slow(port);
+  slow.send("POST /v1/collections/docs/rows/get HTTP/1.1\r\nHost: localhost:" + std::to_string(port) +
+            "\r\nContent-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+  REQUIRE(slow.sees_a_body());
+  program.send_signal(SIGINT);
+  ::usleep(500'000);
+  REQUIRE_FALSE(program.has_ended());
+  const auto start = std::chrono::steady_clock::now();
+  program.send_signal(SIGINT);
+  CHECK(program.wait() == -SIGINT);
+  CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+}
+
+TEST_CASE("serve raises a low limit of open files") {
+  const TempFolder temp;
+  rlimit before{};
+  REQUIRE(::getrlimit(RLIMIT_NOFILE, &before) == 0);
+  rlimit low = before;
+  low.rlim_cur = 64;
+  REQUIRE(::setrlimit(RLIMIT_NOFILE, &low) == 0);
+  Program program({"serve", temp.path() + "/db", "--port", "0"});
+  REQUIRE(::setrlimit(RLIMIT_NOFILE, &before) == 0);
+  const int port = program.wait_for_port();
+  REQUIRE(port > 0);
+  // With 64 files, the server would keep half of them for the database, and close the connection that
+  // needs one of these.
+  std::vector<std::unique_ptr<RawClient>> clients;
+  for (int i = 0; i < 60; ++i) {
+    clients.push_back(std::make_unique<RawClient>(port));
+    clients.back()->send("GET /v1/health HTTP/1.1\r\nHost: localhost:" + std::to_string(port) + "\r\n\r\n");
+    REQUIRE(clients.back()->read().status == 200);
+  }
+}
+
 TEST_CASE("the key comes from the environment") {
   const TempFolder temp;
-  Program program({"serve", temp.path() + "/db", "--port=0"}, "", {{"VECWELL_API_KEY", "k1"}});
+  Program program({"serve", temp.path() + "/db", "--port=0"}, "", {{"VECWELL_API_KEY", "a-key-with-enough-letters"}});
   const int port = program.wait_for_port();
   REQUIRE(port > 0);
   CHECK(ask(port, "/v1/collections", R"({"name": "docs"})").status == 401);
-  CHECK(ask(port, "/v1/collections", R"({"name": "docs"})", "Authorization: Bearer k1\r\n").status == 200);
-  CHECK(program.out().find("k1") == std::string::npos);
+  CHECK(ask(port, "/v1/collections", R"({"name": "docs"})", "Authorization: Bearer a-key-with-enough-letters\r\n").status == 200);
+  CHECK(program.out().find("a-key") == std::string::npos);
 }
 
 TEST_CASE("the hashes in the policy of the dashboard are those of its script and its style") {

@@ -84,8 +84,11 @@ Refusal refusal_of_library(const httplib::Request& request, int status) {
     case 414: return {413, "too_large", status == 413 ? "a request body has at most 64 MiB" : "the address of the request is too long"};
     case 415: return {415, "unsupported_media_type", "the body must be plain JSON without a content encoding"};
     case 500: return {500, "internal", "the server failed. If this was a write, nobody knows its outcome"};
-    default: return {400, "invalid_argument", "this is not a correct HTTP request"};
+    default: break;
   }
+  return {400, "invalid_argument",
+          "this is not a correct HTTP request. It must have exactly one Host header, at most " + std::to_string(CPPHTTPLIB_HEADER_MAX_COUNT) +
+              " headers, and at most " + std::to_string(CPPHTTPLIB_HEADER_MAX_LENGTH) + " bytes in each of them"};
 }
 
 // One request in work. It ends when the last copy of the pointer is gone.
@@ -118,6 +121,7 @@ class HttpServer::Impl {
     address_ = "http://127.0.0.1:" + std::to_string(port_);
     access_.emplace(port_, options_.api_key, options_.dashboard);
 
+    VW_ASSIGN(options_.backup_folder, service::find_backup_folder(env_, options_.backup_folder));
     options_.database.lock_note = address_;
     VW_ASSIGN(database_, Database::open(env_, folder, options_.database));
     service_.emplace(env_, database_, options_.backup_folder, options_.all_answers);
@@ -287,6 +291,8 @@ class HttpServer::Impl {
         return Refusal{415, "unsupported_media_type", "the request needs exactly one header 'Content-Type: application/json'"};
       }
     }
+    // The library would only say that it cannot read the body.
+    if (request.has_header("Content-Encoding") && !VW_PLANT("server.encoding_not_named")) return refusal_of_library(request, 415);
     if (request.get_header_value_u64("Content-Length") > kMaxBody) return refusal_of_library(request, 413);
     return std::nullopt;
   }
@@ -309,7 +315,7 @@ HttpServer::~HttpServer() = default;
 
 Result<std::unique_ptr<HttpServer>> HttpServer::start(Env& env, const std::string& folder, ServerOptions options) {
   if (!options.api_key.empty() && !is_usable_key(options.api_key)) {
-    return invalid("the API key must have printable ASCII letters only, and no space");
+    return invalid("the API key must have " + std::to_string(kShortestKey) + " to " + std::to_string(kLongestKey) + " printable ASCII letters, and no space");
   }
   auto impl = std::make_unique<Impl>(env, std::move(options));
   VW_TRY(impl->start(folder));

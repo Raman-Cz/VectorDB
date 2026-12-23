@@ -69,6 +69,25 @@ bool folder_is_gone(const Call& call) {
   return std::ranges::find(names.value(), "LOCK") == names->end();
 }
 
+void write_purge(JsonWriter& out, const Stats& stats) {
+  if (stats.purge_target == 0) return out.null();
+  const bool done = stats.purged_seq >= stats.purge_target;
+  // Without writes, no purge ends.
+  const std::string& error = stats.read_only && !done ? stats.read_only_reason : stats.purge_error;
+  const bool failed = !error.empty() && !VW_PLANT("service.purge_error_is_hidden");
+  out.begin_object();
+  out.member("target_seq", stats.purge_target);
+  out.member("done", done);
+  out.key("error");
+  if (failed) {
+    out.value(error);
+  } else {
+    out.null();
+  }
+  out.member("tries_again", failed && !stats.read_only);
+  out.end_object();
+}
+
 struct State {
   const char* name;
   std::string reason;  // empty if all is well
@@ -148,6 +167,8 @@ CallResult show_stats(Call& call) {
   } else {
     out.value(stats.job_error);
   }
+  out.key("purge");
+  write_purge(out, stats);
   out.member("old_files", stats.old_files);
   out.key("collections");
   out.begin_object();
