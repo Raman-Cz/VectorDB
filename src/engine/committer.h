@@ -6,8 +6,8 @@
 // Design: docs/DESIGN.md sections 4, 5 (rotation, seal), 6 (publishing), 8 (merge) and 12 (purge).
 // The part for merges and purges is in committer_jobs.cpp.
 //
-// One thread at a time uses this class. It has no threads and no locks of its own, except for the
-// pointer that the readers take.
+// One thread at a time uses this class, and it has no threads of its own. Only view() and epoch() are
+// for every thread.
 #pragma once
 
 #include <algorithm>

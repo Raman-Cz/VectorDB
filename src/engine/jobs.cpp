@@ -8,9 +8,26 @@
 #include "engine/no_throw.h"
 
 namespace vw {
+
+// The way of a flush. stage_ says where it is, and mutex_ protects it.
+//
+//               committer: offer_flush()             flush worker: build_ready()
+//   kNone ----------------------------> kReady ----------------------------> kBuilding
+//     ^      (a sealed memtable waits)     ^                                     |
+//     |                                    | committer: the build has failed,    | flush worker:
+//     |                                    | it runs again after kRetryAfterMs   | the files are written,
+//     |  committer: publish_built()        |                                     | or the build failed
+//     +------------------------------------+------------- kBuilt <---------------+
+//        (published, or the writing ended)                 ^    |
+//                                                          +----+ committer: the publish has failed,
+//                                                                 the same files are tried again
+//
+// job_stage_ is the same for a merge, a graph or a part of a purge, with the job worker
+// (jobs_merge.cpp). In manual mode one thread does all of it, step by step.
+
 namespace {
 
-constexpr uint64_t kIdleMs = 60'000;  // a sleeping committer looks at the wall clock this often
+constexpr uint64_t kIdleMs = 60'000;  // a committer without work wakes up this often
 
 Status closed() { return invalid("the database is closed"); }
 
