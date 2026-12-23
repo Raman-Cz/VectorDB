@@ -1,6 +1,9 @@
 // A few worker threads for work that splits into independent parts.
 // Promise: parallel_for returns only after every part has finished. The calling thread works
 // too, so a pool with 0 workers runs everything on the caller, in order. Tests use that.
+// A part can fail with an exception, and std::bad_alloc is the only one we expect. Then no more
+// parts begin, and the caller gets the first exception after every thread has left `body`. The
+// constructor passes on that a thread could not start, after it has ended the others.
 #pragma once
 
 #include <condition_variable>
@@ -28,6 +31,7 @@ class ThreadPool {
  private:
   struct Job;
   void run();
+  void stop();
   static void work_on(Job& job);
 
   std::mutex mutex_;  // protects jobs_ and stopping_

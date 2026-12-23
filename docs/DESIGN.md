@@ -76,6 +76,7 @@ One thread, the **committer**, makes every change to the shared state. Workers d
 - Before each group, the committer checks the free space. Below 256 MiB plus the group, it refuses the request before the log. Deletes need only 32 MiB plus the group. A full disk then rarely reaches the log.
 - A worker's new file: the worker deletes the file, and the engine continues. While the last flush failed this way, writes get `resource_exhausted`, and the engine tries the flush again at most once per second.
 - A new log or `MANIFEST.tmp`: the committer deletes the file and changes nothing in memory. The old snapshot, `flushed_seq` and marks stay. If no new log can be created, the memtable is not sealed.
+- A file that cannot be created, for example because the process has too many open files, is treated like a full disk: nothing was written. The engine deletes the name, goes on and tries again later. If the disk does not confirm that the name is gone, the error counts as a failed write.
 - A full disk can also refuse to delete a file. A left-over `MANIFEST.tmp` or data file does no harm: the committer keeps a list and tries again later. A left-over new log could later hide confirmed groups, so then the engine becomes read-only.
 - A sync that reports "disk full" is a failed sync, not a full disk.
 - A drop may use the space that is kept for deletes. Creating or changing a collection may not.

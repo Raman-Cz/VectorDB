@@ -60,6 +60,8 @@ Result<RemoveCall> make_remove(const std::string& collection, std::vector<std::s
 
 // The size of a call while it waits, for the limit of the queue.
 uint64_t waiting_bytes(const Call& call);
+// What the row holds. In the log it takes a few bytes more.
+uint64_t stored_bytes(const StoredRow& row);
 // Deletes free space in the end, so they may use the last part of memory and disk.
 bool is_delete(const Call& call);
 

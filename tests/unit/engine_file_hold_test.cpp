@@ -172,6 +172,7 @@ TEST_CASE("holds during writes and flushes are all consistent" * doctest::timeou
   Shared shared(env, "db", options);
   Opened opened = must(open_folder(shared));
   Jobs jobs(shared, std::move(opened.committer));
+  jobs.start();
   must(jobs.write(CreateCall{docs_spec()}, Durability::kDisk));
   std::atomic<bool> stop{false};
   std::thread writer([&] {

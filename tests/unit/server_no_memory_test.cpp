@@ -73,12 +73,13 @@ TEST_CASE("the server survives when any of its allocations fails") {
       // Without memory for an answer, the server can only close the connection.
       if (reply.status == 0) ++lost_answers;
       const int without_failure = request.path == std::string("/v1/nothing") ? 404 : 200;
-      CHECK((reply.status == 0 || reply.status == without_failure || reply.status == 500));
+      CHECK((reply.status == 0 || reply.status == without_failure || reply.status == 429 || reply.status == 500));
       if (reply.status == 500) CHECK_MESSAGE(reply.code() == "internal", reply.body);
       const Reply health = world->get("/v1/health");
       REQUIRE(health.status == 200);
-      // The engine only reads after a failure in the middle of a commit. That is one of its rules.
-      if (health.body != R"({"state":"ready"})" || request.path == std::string("/v1/collections/docs/fields")) world = new_world();
+      // A failure in the middle of a commit leaves the engine without its promises. A write in manual
+      // mode runs the commit in the thread of its caller, so each failed write needs a new server.
+      if (health.body != R"({"state":"ready"})" || (request.method == std::string("POST") && reply.status != 200)) world = new_world();
     }
   }
   MESSAGE(failures, " failed allocations, ", lost_answers, " requests without an answer");

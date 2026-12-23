@@ -161,6 +161,9 @@ class State {
   static std::optional<Place> locate(const Collection& collection, std::string_view id);
   static std::vector<const RowSource*> sources(const Collection& collection);
   uint64_t growing_bytes() const;  // the size of the memtable
+  // What the next flush can give back to the memory budget: the shares of the memtable, which are
+  // larger than its size, and the segments of dropped collections.
+  uint64_t bytes_for_flush() const;
   const std::map<uint64_t, Collection>& collections() const { return collections_; }  // also dropped ones
   // The collection of this segment, and its position there. Null: it is gone.
   std::pair<const Collection*, size_t> find_segment(uint64_t number) const;

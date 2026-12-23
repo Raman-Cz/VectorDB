@@ -133,7 +133,7 @@ void write_spec(JsonWriter& out, const CollectionSpec& spec) {
 
 Result<Stats> stats_of(const Database& database) {
   Stats stats = database.stats();
-  if (stats.closed && !VW_PLANT("service.closed_database_looks_empty")) return invalid(stats.read_only_reason);
+  if (!VW_PLANT("service.closed_database_looks_empty")) VW_TRY(stats.error);
   return stats;
 }
 

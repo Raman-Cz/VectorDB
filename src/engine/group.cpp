@@ -112,6 +112,13 @@ uint64_t waiting_bytes(const Call& call) {
   return kSmall;
 }
 
+uint64_t stored_bytes(const StoredRow& row) {
+  uint64_t bytes = row.id.size() + row.metadata.size();
+  for (const StoredVector& vector : row.vectors) bytes += vector.values.size() * sizeof(float);
+  for (const StoredText& text : row.texts) bytes += text.text.size();
+  return bytes;
+}
+
 bool is_delete(const Call& call) {
   return std::holds_alternative<RemoveCall>(call) || std::holds_alternative<RemoveWhereCall>(call) ||
          std::holds_alternative<DropCall>(call);
@@ -226,6 +233,7 @@ Result<Group::Evaluated> Group::evaluate(SetCall& call) {
   }
   Evaluated out;
   PutRows request{call.number, {}};
+  uint64_t bytes = 0;
   for (const PreparedChange& change : call.changes) {
     const auto place = State::locate(*found, change.id);
     if (!place.has_value()) {
@@ -236,6 +244,12 @@ Result<Group::Evaluated> Group::evaluate(SetCall& call) {
     row.apply(change);
     VW_ASSIGN(PreparedRow complete, std::move(row).finish(schema));
     if (schema.version != call.version) VW_TRY(check_row(schema, complete.stored));
+    // A small set can name 40 GB of texts, and every other writer waits while this loop runs.
+    bytes += stored_bytes(complete.stored);
+    if (bytes > kMaxRequestBytes && !VW_PLANT("engine.large_set_is_read_completely")) {
+      return too_large(bytes, ", and " + std::to_string(request.rows.size() + 1) + " of its " + std::to_string(call.changes.size()) +
+                                  " rows pass it. Split it into smaller requests");
+    }
     append_row(std::move(complete), request, out.change.words, out.memory);
   }
   out.result.changed = request.rows.size();

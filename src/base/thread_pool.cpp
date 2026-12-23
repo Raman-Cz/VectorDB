@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <exception>
+
+#include "base/plant.h"
 
 namespace vw {
 
@@ -10,17 +13,25 @@ struct ThreadPool::Job {
   uint64_t grain = 1;
   const std::function<void(uint64_t, uint64_t)>* body = nullptr;
   std::atomic<uint64_t> next{0};
-  std::mutex mutex;  // protects active
+  std::mutex mutex;  // protects active and error
   std::condition_variable done;
-  unsigned active = 0;  // threads inside work_on
+  unsigned active = 0;  // threads inside work_on, without the caller
+  std::exception_ptr error;  // the first one
 };
 
 ThreadPool::ThreadPool(unsigned workers) {
-  threads_.reserve(workers);
-  for (unsigned i = 0; i < workers; ++i) threads_.emplace_back([this] { run(); });
+  try {
+    threads_.reserve(workers);
+    for (unsigned i = 0; i < workers; ++i) threads_.emplace_back([this] { run(); });
+  } catch (...) {
+    stop();  // the destructor does not run for an object that was never complete
+    std::rethrow_exception(std::current_exception());
+  }
 }
 
-ThreadPool::~ThreadPool() {
+ThreadPool::~ThreadPool() { stop(); }
+
+void ThreadPool::stop() {
   {
     std::lock_guard guard(mutex_);
     stopping_ = true;
@@ -33,7 +44,13 @@ void ThreadPool::work_on(Job& job) {
   while (true) {
     const uint64_t begin = job.next.fetch_add(job.grain);
     if (begin >= job.count) return;
-    (*job.body)(begin, std::min(begin + job.grain, job.count));
+    try {
+      (*job.body)(begin, std::min(begin + job.grain, job.count));
+    } catch (...) {
+      job.next = job.count;  // nothing is left to hand out
+      std::lock_guard guard(job.mutex);
+      if (job.error == nullptr) job.error = std::current_exception();
+    }
   }
 }
 
@@ -81,7 +98,9 @@ void ThreadPool::parallel_for(uint64_t count, uint64_t grain, const std::functio
     std::erase(jobs_, job);
   }
   std::unique_lock lock(job->mutex);
-  job->done.wait(lock, [&] { return job->active == 0; });
+  const bool too_early = job->error != nullptr && VW_PLANT("base.failed_caller_leaves_too_early");
+  job->done.wait(lock, [&] { return job->active == 0 || too_early; });
+  if (job->error != nullptr) std::rethrow_exception(job->error);
 }
 
 }  // namespace vw

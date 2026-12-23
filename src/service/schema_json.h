@@ -14,8 +14,7 @@ Result<CollectionSpec> read_spec(Fields& fields);
 Result<SchemaChange> read_change(Fields& fields);
 void write_spec(JsonWriter& out, const CollectionSpec& spec);
 
-// The stats, or an error if the database is closed. Database::stats() has no error, and its answer for
-// a closed database looks like an empty database.
+// The stats, or their error. Whoever forgets this check sees a closed database as an empty one.
 Result<Stats> stats_of(const Database& database);
 
 // kNotFound if there is no such collection.
