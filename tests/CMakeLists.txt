@@ -1,6 +1,7 @@
 # Each file tests/unit/<module>_*_test.cpp belongs to the program test_<module>. A new test file
 # needs no change here. The exception is engine_*_memory_test.cpp: these compare numbers with the real
-# heap, so they have the program test_engine_memory, whose heap no other test has used.
+# heap, so they have the program test_engine_memory, whose heap no other test has used. Another one is
+# capi_no_memory_test.cpp, see below.
 add_library(vw_test_main OBJECT test_main.cpp)
 target_link_libraries(vw_test_main PUBLIC vw_options vw_extern vw_base)
 
@@ -38,9 +39,17 @@ add_dependencies(test_cli vecwell)
 # that the header is plain C and that its example works.
 enable_language(C)
 file(GLOB files CONFIGURE_DEPENDS unit/capi_*_test.cpp)
+list(FILTER files EXCLUDE REGEX "/capi_no_memory_test\\.cpp$")
 vw_test_program(test_capi SOURCES ${files} unit/capi_example.c LINK vecwell_c vw_base LABELS unit)
 set_target_properties(test_capi PROPERTIES C_STANDARD 99 C_EXTENSIONS OFF)
 target_compile_definitions(test_capi PRIVATE VW_LIBRARY="$<TARGET_FILE:vecwell_c>")
+
+# This test replaces operator new. On macOS, the shared library of the tsan build takes operator new
+# from the library of tsan, so the one of the test would not count there. Here the C interface is a part
+# of the program, and every build has only one operator new.
+vw_test_program(test_capi_memory SOURCES unit/capi_no_memory_test.cpp ${PROJECT_SOURCE_DIR}/src/capi/capi.cpp LINK vw_service LABELS unit)
+target_include_directories(test_capi_memory PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_compile_definitions(test_capi_memory PRIVATE VW_VERSION="${PROJECT_VERSION}")
 
 # The model test and the crash checker (docs/DESIGN.md section 16). They know the engine only through
 # src/engine/database.h. The same programs run against a toy engine, which tests the checker itself.

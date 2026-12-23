@@ -168,12 +168,15 @@ TEST_CASE("a check without memory is an error, and no fault of the database") {
 TEST_CASE("without memory during a close, the folder is free afterwards") {
   const TempFolder temp;
   const std::string folder = temp.path() + "/db";
+  int failures = 0;
   for (int number = 1;; ++number) {
     CAPTURE(number);
     vecwell_db db = 0;
     REQUIRE(vecwell_open(folder.c_str(), nullptr, 0, &db, nullptr, nullptr) == VECWELL_OK);
     const Tried tried = try_with(number, [&](char** answer, size_t* length) { return vecwell_close(db, answer, length); });
     if (!tried.failed) break;
+    ++failures;
     vecwell_close(db, nullptr, nullptr);
   }
+  CHECK(failures > 0);
 }
