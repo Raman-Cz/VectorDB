@@ -169,8 +169,7 @@ Result<Collection*> Database::Impl::find(State& in, const std::string& name) con
 
 Status Database::Impl::open() {
   VW_TRY(env.fs.create_folder(folder));
-  // An empty note only looks and creates no LOCK file (src/fs/fs.h), so an owner always writes one.
-  VW_ASSIGN(lock, env.fs.lock(folder, options.lock_note.empty() ? "toy engine" : options.lock_note));
+  VW_ASSIGN(lock, env.fs.lock(folder, options.lock_note));
   VW_ASSIGN(const std::vector<std::string> names, env.fs.list(folder));
   if (VW_PLANT("model.refuses_leftovers") && contains(names, "state.tmp")) return damaged("an unknown file");
   if (contains(names, "state")) {

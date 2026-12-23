@@ -21,6 +21,7 @@
 
 #include "base/plant.h"
 #include "fs/fs.h"
+#include "fs/look_lock.h"
 #include "fs/posix_calls.h"
 
 namespace vw {
@@ -288,9 +289,8 @@ class PosixFs final : public Fs {
         return Status(Code::kLocked, folder + " is already open in this process");
       }
     }
-    // An empty note asks for a lock that changes nothing on the disk. It keeps an owner away, and an
-    // owner keeps it away. Without a LOCK file there is no owner: that is kNotFound.
-    const bool only_look = note.empty() && !VW_PLANT("fs.look_lock_writes");
+    // See look_lock.h: this lock changes nothing on the disk. Without a LOCK file there is no owner.
+    const bool only_look = (note == kLookNote && !VW_PLANT("fs.look_lock_writes")) || (note.empty() && VW_PLANT("fs.empty_note_only_looks"));
     // O_NONBLOCK: an open for reading waits for ever if LOCK is a pipe. It means nothing for a file.
     const int no_wait = VW_PLANT("fs.look_lock_waits_for_pipe") ? 0 : O_NONBLOCK;
     const int flags = (only_look ? O_RDONLY : O_RDWR | O_CREAT) | no_wait;
