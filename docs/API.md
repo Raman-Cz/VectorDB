@@ -222,7 +222,7 @@ Answer
 ```json
 {"state": "ready",
  "seq": 914, "durable_seq": 914, "flushed_seq": 900, "purged_seq": 750, "epoch": 3,
- "recovery": {"replayed_requests": 12, "dropped_bytes": 40, "dropped_file": "00000007.wal", "dropped_at": 8192,
+ "recovery": {"clean_end": false, "replayed_requests": 12, "dropped_bytes": 40, "dropped_file": "00000007.wal", "dropped_at": 8192,
               "removed_orphans": 0, "damaged_graphs": 0},
  "memory": {"used": 52428800, "budget": 4294967296, "waiting_memtables": 0},
  "job_error": null, "old_files": 0,
@@ -231,10 +231,12 @@ Answer
                           "rows_with_vector": {"v1": 1200}}}}
 ```
 - If `state` is not `ready`, the key `reason` says why.
+- `clean_end` is `false` if the last run did not end with a normal stop. After a crash of the program this is expected, and no confirmed request is lost. But if the folder was copied or restored, its last log can also be cut, and nothing can show that.
 - `folder_gone` means that somebody deleted, moved or replaced the folder of the running database. New writes are refused. Reads still answer, but a text that is only in a file gives `io_error`. Stop the program, put the folder back, and start it again.
 - `dropped_file` and `dropped_at` are only there if `dropped_bytes` is not 0.
 - `job_error` says why the last merge, graph build or step of a purge failed. It is null if it worked. The database tries again by itself.
 - `purge` is the newest purge. It is null if nobody has asked for one since the open.
+  - The target is not kept: if the database closes before the purge has begun to delete files, ask again after the open. `purge` is null then.
   - `done` is true when `purged_seq` has reached `target_seq`.
   - `error` says what holds the purge up. It stays until that step works, also if other work succeeds.
   - `tries_again` is true if there is an error and the database tries the step again by itself. The first wait is 1 s, and each next one is longer, up to 1 hour. A new purge call tries at once. In a `read_only` database it is false.

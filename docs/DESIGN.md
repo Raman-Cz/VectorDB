@@ -110,6 +110,7 @@ File name: `<number>.wal`. Integers are little-endian.
 - The secret bytes are in the manifest, and a copy is in the header of every log file. No client ever sees them. Without them, stored data could look like a group. A client could guess the 64 bits of one proof with a chance of 1 in 2^64.
 - The file number and the position are part of the proof but are not stored. A copy of a group in any other place is then never valid, for example inside a row that holds a copy of a log file.
 - **Seal:** after 200 ms without writes, and at close: sync the log, write one empty group with the new `durable_group`, sync again. A close also seals a log without any group. So the newest log of a closed database always ends with a seal.
+- **Close:** after its seal, a close publishes the manifest once more, and `durable_group` is then the number of this seal. If the log loses its end later, the manifest proves it (rule 5 below). If this publish fails, the close gives the error, but every write is safe. All other publishes never name a seal, only the group before it. So an open can tell a close from a pause.
 
 **Rotation** (start of a new file)
 1. If the old file has groups that are not synced, sync it. The log module refuses to start a new file before that, because the header of the new file proves it.
@@ -136,9 +137,9 @@ File name: `<number>.wal`. Integers are little-endian.
 7. Never write to an old log file again.
 
 **Limit:** damage in groups that no later group, seal, header or manifest proves is dropped like a torn end.
-- If a block is damaged, the later groups are still there and prove it. With `disk` writes, only the last group of a busy log has no proof.
-- If the end of the newest log is **missing**, for example in an incomplete copy, the proofs are missing with it. Then every request since the last published manifest can vanish, also a confirmed one, and a deleted row can return. The open works, because a crash looks the same.
-- Only the missing seal shows this. So the check of a closed folder gives a note with the last seq that it found (section 12). It is no fault: a killed process also leaves no seal.
+- After a close, the manifest proves every group. So an open refuses each damaged, shorter or missing log, except for damage in the unused bytes behind a group.
+- If the last run did not end with a close, and one block is damaged, the groups behind it are still there and prove it. With `disk` writes, only the last group has no proof.
+- If the last run did not end with a close, and the log has lost **everything** from some place on, nothing proves it. The file was cut or deleted, for example in an incomplete copy, or it has only zeros there. Then every request since the last published manifest can vanish, up to 256 MiB of log and not only the last group, also a confirmed one, and a deleted row can return. The open works, because a crash looks the same. Its report says `clean_end: false`, and the check of a closed folder gives a note with the last seq that it found (section 12). It is no fault: a killed process leaves the same files.
 
 **Why the step of the epoch is random (1 to 1,048,576).** A backup has the same secret and the same file numbers. If somebody deletes the original and opens the backup on the same disk, both reach the same epochs with steps of 1. After a power cut, a new log could then show old groups of the original that look valid.
 
@@ -206,6 +207,7 @@ If that sync of the parent folder fails, remove `LOCK` and the new folder again,
 2. Read the manifest and check it. If it is damaged, refuse and delete nothing.
 3. Check that every listed file exists, belongs to this database, and has a valid header and footer.
 4. Read the log (section 5) and apply it in memory. Nothing has been written so far: every reason to refuse comes before the first write.
+   The report says `clean_end: true` if the manifest names the last group of the log and this group is a seal, or if there was no log yet. Then no request is missing. In every other case, the open cannot know it.
 5. Write the manifest that was just read once more, with a new epoch, generation and next file number. Add nothing else, and no marks from the log. *The one that was read may exist only in the OS cache.* Then delete orphans, except logs.
 6. Write the complete recovered state to new files: rows and schemas, with all marks in the manifest.
 7. Start a new log file. Publish a manifest with the new `flushed_seq` and the new oldest live log.
@@ -311,6 +313,9 @@ A filter asks the time limit while it runs. After a stop, only rows that were ch
 5. Check that every data file in the folder is listed in the manifest, or belongs to a flush that is running now. Otherwise wait and check again.
 6. Publish `purge complete` up to the same seq. The stats show it as `purged_seq`.
 
+The target of a purge is not kept before step 3. If the database closes or the power fails before that, ask again after the open. After step 3, the purge goes on by itself at the next open.
+*The field `purge started` cannot hold an earlier target: it must not be above the flushed seq.*
+
 This means "no file in this folder holds these rows". It says nothing about backups, OS snapshots, synced folders, swap or SSD cells. The purge age is calendar time, so days with a closed database count too. The purge itself runs at the next open.
 
 **Backup**
@@ -323,7 +328,7 @@ A backup needs no flush. It costs up to 256 MiB of log for each live log.
 
 **Check** reads every live file and never writes. There are two:
 - An open database checks the files that are live now, and gives the first fault.
-- `check_folder()` checks a folder that nobody has open. An open would write, so it runs only steps 1 to 4 of section 7, with a lock that changes nothing. Then it reads every live file and lists every fault. Its notes say what an open would do: requests that go from the log into segments, a torn end, files that it deletes, and a newest log without a seal.
+- `check_folder()` checks a folder that nobody has open. An open would write, so it runs only steps 1 to 4 of section 7, with a lock that changes nothing. Then it reads every live file and lists every fault. Its notes say what an open would do: requests that go from the log into segments, a torn end, files that it deletes, and a last run without a close.
 
 Both checks also look for an id that is visible in two places of one collection. A lost mark of a replaced row looks like this, and every checksum can be right. The search sorts one 8-byte keyed hash for each visible row, and it compares the ids themselves only where two hashes are equal. The memory budget grants these bytes first. If it has no room, `check_folder()` gives a note, and the check of an open database gives `resource_exhausted`, not "ok".
 *Limit: a deleted row whose mark is lost is visible once. No check can tell it from a good row.*
@@ -356,6 +361,7 @@ Both checks also look for an id that is visible in two places of one collection.
 - After a bulk load, a search visits several segments. The review measured 2.0 times the time of one graph at equal recall.
 - macOS ARM64 is tested. Linux has build files, but nothing has run there yet. Windows is not supported.
 - We cannot test a real power cut. We test a simulated one.
+- If a program is killed and somebody then shortens or deletes its newest log, an open does not notice it. Every request since the last flush, merge, graph build or purge can be missing. `recovery.clean_end` in the stats is `false` then, as after each crash. Close the database before you copy its folder, or use `backup`: both leave a manifest that proves the complete log.
 - After a power cut, some drives report a read error for a block that they were writing. The database then refuses to open, because a read error can also hide confirmed data. `salvage` reads the rest.
 - A file that somebody else wrote with correct checksums can hold an index that does not fit its rows. This can give wrong answers, but no access outside of memory. The check command compares the index with the rows.
 - If other programs fill the disk, an open can fail, because it must write the rows of the log. No data is lost. Free some space and open again.
@@ -363,7 +369,7 @@ Both checks also look for an id that is visible in two places of one collection.
 - `salvage` reads a whole log group at once. A group of 64 MiB with millions of tiny requests needs about 1.1 GiB of memory there. The open and the check read one request at a time.
 - A backup has the same database id and file numbers as the original. Do not copy single files from one folder to the other.
 - Do not place the folder in a synced or network folder.
-- Close the database before you move its folder. The engine notices a moved or exchanged folder, but a gap of some microseconds stays between its question and the change of the name after it.
+- Close the database before you move its folder. The engine notices a moved or exchanged folder, but a gap of some microseconds stays between its question and the change of the name after it. *Planned after v0.1:* the engine opens the folder once and uses this handle for every name (`openat`, `renameat`, `unlinkat`). Then a name always leads into the folder that was opened, so there is no gap, and texts can be read after a move. Only `posix_fs.cpp` changes for it.
 - The server reads the head of a request with a thread of its own. A client that sends half a head, or that sends many requests and reads no answer, holds this thread for up to 5 s. 200 such clients at once can delay everybody, also `health` and `stats`. The HTTP library has no way to limit this.
 - Idle connections hold no thread, but each one needs an open file. Connections may use half of the files of the process. Above that, the server closes a new connection at once, and it does not close an idle one early, because the HTTP library cannot do this. Idle ones end after 5 s.
 - After a refusal, the server reads and drops the rest of the request for up to 2 s and 64 MiB, for at most 64 connections at once. Without this, a client that sends everything before it reads would lose the refusal. The HTTP library refuses a broken head by itself, and then this time is 0.1 s.

@@ -248,7 +248,7 @@ def read_segments(folder, manifest, collections):
 
 
 def read_logs(folder, manifest, state):
-    """Returns a note if the log does not end with a seal."""
+    """Returns a note if the log does not end with a close."""
     def apply(group, where):
         need(group["first_seq"] == state["seq"] + 1, f"{where}: wrong first seq")
         payload = Reader(group["payload"], where)
@@ -263,7 +263,7 @@ def read_logs(folder, manifest, state):
     log = LogReader(manifest, apply)
     log.read(folder)
     torn = f" The bytes from {log.torn_at} on are not a complete group." if log.torn_at else ""
-    return None if log.sealed else (f"the log has no clean end. The process was killed, or a part of the log is missing. "
+    return None if log.closed else (f"the log has no clean end. The process was killed, or a part of the log is missing. "
                                     f"The last request that is there has seq {state['seq']}.{torn}")
 
 

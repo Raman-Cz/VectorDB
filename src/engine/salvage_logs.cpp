@@ -17,6 +17,7 @@ class GapReport {
  public:
   GapReport(const store::Manifest* manifest, Problems& problems) : problems_(problems) {
     if (manifest == nullptr) return;
+    has_manifest_ = true;
     flushed_seq_ = manifest->flushed_seq;
     last_seq_ = flushed_seq_;
     durable_group_ = manifest->durable_group;
@@ -59,7 +60,9 @@ class GapReport {
       next_seq_ = group.header.first_seq + group.header.count;
       last_seq_ = std::max(last_seq_, *next_seq_ - 1);
     }
-    clean_end_ = !log.groups.empty() && log.groups.back().header.count == 0;  // a seal
+    // A seal. Only a close names its seal in the manifest, and a seal after a pause proves nothing.
+    clean_end_ = !log.groups.empty() && log.groups.back().header.count == 0 &&
+                 (!has_manifest_ || log.groups.back().header.group == durable_group_ || VW_PLANT("engine.salvage_trusts_every_seal"));
     // The next log says with which group it starts. If that is the next one, an open has seen the
     // rest of this file and dropped it: no call for it had returned ok.
     const bool rest_was_dropped = next != nullptr && next->has_header && next_group_ == next->first_group;
@@ -127,6 +130,7 @@ class GapReport {
   std::optional<uint64_t> next_seq_;
   bool rest_reported_ = false;  // of the last log
   bool clean_end_ = false;      // of the last log
+  bool has_manifest_ = false;
 };
 
 // A group enters a log only after its header was synced. So a crash can leave a wrong header only in a

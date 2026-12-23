@@ -2,6 +2,7 @@
 
 So only the rules of docs/FORMAT.md can notice them. The log of the sample, 00000002.wal, has group 3 (it deletes
 row b), group 4 (it puts row c) and group 5 (a seal). The segment holds the rows a and b.
+Each edit starts with a process that was killed before the end of its close: MANIFEST does not name the seal.
 """
 import os
 import struct
@@ -11,6 +12,7 @@ from format_basics import crc32c
 from format_log import siphash
 
 BLOCK = 4096
+OLDEST_LOG, DURABLE_GROUP = 4152, 4168  # places in MANIFEST
 
 
 def with_right_checksums(data):
@@ -32,6 +34,7 @@ class Sample:
     def __init__(self, folder):
         self.folder, self.log = folder, folder / "00000002.wal"
         self.database_id, _, self.epoch, _, self.secret = struct.unpack_from("<16sQQQ16s", self.log.read_bytes(), 24)
+        self.set_manifest(DURABLE_GROUP, 2)
 
     def cut(self, length):
         self.log.write_bytes(self.log.read_bytes()[:length])
@@ -104,7 +107,7 @@ class Case(NamedTuple):
     rule: str
     edit: Callable[[Sample], object]
     ids: Optional[str]  # the rows that are left, or REFUSED
-    sealed: bool = False  # the last thing in the log is a seal
+    closed: bool = False  # no note: nothing is missing
 
 
 def steps(*edits):
@@ -128,7 +131,7 @@ def manifest(position, number):
     return lambda sample: sample.set_manifest(position, number)
 
 
-OLDEST_LOG, DURABLE_GROUP = 4152, 4168
+CLOSED = manifest(DURABLE_GROUP, 5)
 
 ENDS = [
     # An end without a proof is the end of a crash.
@@ -157,8 +160,15 @@ ENDS = [
     Case("a group in a later log proves group 5", steps(damage(5), later_log(6, epoch_step=1), group(6, 5, 5, epoch_step=1, file=4)), REFUSED),
     Case("a group in a later log does not prove group 5", steps(damage(5), later_log(6, epoch_step=1), group(6, 5, 4, epoch_step=1, file=4)), "a c"),
     # Groups in their order.
-    Case("a second seal", group(6, 5, 5), "a c", sealed=True),
-    Case("a durable group that does not exist yet", group(6, 5, 99), "a c", sealed=True),
+    Case("a second seal", group(6, 5, 5), "a c"),
+    Case("a durable group that does not exist yet", group(6, 5, 99), "a c"),
+    # A close.
+    Case("MANIFEST names the last seal", CLOSED, "a c", closed=True),
+    Case("MANIFEST names a seal, but it is not the last one", steps(CLOSED, group(6, 5, 5)), "a c"),
+    Case("MANIFEST names the last group, but it is no seal", steps(lambda s: s.cut(12288), manifest(DURABLE_GROUP, 4)), "a c"),
+    Case("the seal of a close is damaged", steps(CLOSED, damage(5)), REFUSED),
+    Case("the log of a closed database is cut off between two groups", steps(CLOSED, lambda s: s.cut(8192)), REFUSED),
+    Case("the log of a closed database has only its header", steps(CLOSED, lambda s: s.cut(4096)), REFUSED),
     Case("a group number is missing", group(7, 5, 5), REFUSED),
     Case("a wrong first seq", group(6, 6, 5), REFUSED),
     Case("a later log without groups", later_log(6), "a c"),
@@ -182,7 +192,7 @@ ENDS = [
     Case("the oldest log has another file number", lambda s: s.add_log(2, 3, written_as=3), REFUSED),
     Case("a log with more than 16 GiB", steps(later_log(6), lambda s: os.truncate(s.folder / "00000004.wal", (16 << 30) + 1)), REFUSED),
     Case("no log is live, but one had groups", manifest(OLDEST_LOG, 0), REFUSED),
-    Case("no log is live, and one has only its header", steps(lambda s: s.cut(4096), manifest(OLDEST_LOG, 0)), "a b", sealed=True),
+    Case("no log is live, and one has only its header", steps(lambda s: s.cut(4096), manifest(OLDEST_LOG, 0)), "a b", closed=True),
 ]
 
 NEW_TEXT = [(2, "body"), (4, "title")]

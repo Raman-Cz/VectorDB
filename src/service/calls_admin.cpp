@@ -34,6 +34,7 @@ std::string one_number(const char* name, uint64_t number) {
 
 void write_recovery(JsonWriter& out, const RecoveryReport& report) {
   out.begin_object();
+  out.member("clean_end", report.clean_end);
   out.member("replayed_requests", report.replayed_requests);
   out.member("dropped_bytes", report.dropped_bytes);
   if (!report.dropped_file.empty()) {

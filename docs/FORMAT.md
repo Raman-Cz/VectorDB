@@ -68,7 +68,7 @@ All files are in one folder without subfolders.
 **Take a lock before you read.** A program that has the folder open holds an exclusive record lock on the whole file `LOCK`: `fcntl` with `F_SETLK` and `F_WRLCK`.
 A reader takes a shared one (`F_RDLCK`). If it does not get the lock, the database is open, and its files can change while you read them.
 A lock with `flock()` is another kind of lock. On Linux, the two kinds do not see each other. In Python, `fcntl.lockf` is the right function.
-A seal at the end of the log (section 8) does not say that the database is closed: a running server also writes one.
+A seal at the end of the log (section 8) does not say that the database is closed: a running server also writes one. Section 9 says how a close looks.
 
 ## 3. Container: the frame of MANIFEST, segment and graph
 
@@ -489,13 +489,15 @@ The API can only drop vector fields. A reader must still accept a request that d
 6. The rows that are left are the content of the database. A list or an export sorts them by the bytes of their ids.
 
 **A close does not move the rows into a segment.** It syncs the log, writes a seal and syncs again. So the newest rows are normally in the log.
+Then it writes `MANIFEST` once more, and the durable group is the number of this seal. All other writes of `MANIFEST` name an older group than the last seal.
 The next open moves them into segments, writes a new `MANIFEST` with a new epoch, and starts a new log. So every open changes the folder, also the open by `vecwell check` and `vecwell export`.
 
 **What the end of the log says about the last run:**
 
 | End | Meaning |
 |---|---|
-| A seal | The database was closed, or it had no write for about 200 ms. Nothing says that a part is missing |
+| A seal, and its number is the durable group of `MANIFEST` | The database was closed, and no request is missing |
+| Another seal | The process was killed after about 200 ms without a write, or a part of the file is missing. An early build of version 1 also left this after a close |
 | A group with requests, or a log with only its header | The process was killed, the computer stopped, or a part of the file is missing. An early build of version 1 also left a log with only its header after a close |
 | Bytes that are not a complete group | The same, in the middle of a write. Or the bytes were damaged later |
 
@@ -540,7 +542,7 @@ Now group N is lost: it is bad, or the log ends and a later log starts with a hi
 - If the logs end without a bad group, proof 1 still counts: the last good group must be at least the durable group of `MANIFEST`.
 - The limit of 4096 bytes and the row "First group below N" also hold for the logs behind a lost group.
 
-An example with the database of section 11, which has the groups 3, 4 and 5 (a seal):
+An example with the database of section 11, which has the groups 3, 4 and 5 (a seal). Here the process was killed before the end of the close, so the durable group of `MANIFEST` is still 2:
 
 | Damage | Result |
 |---|---|
@@ -549,6 +551,8 @@ An example with the database of section 11, which has the groups 3, 4 and 5 (a s
 | The groups 4 and 5 are bad | the log ends after group 3. Row `c` is gone |
 | Group 5 is bad, and `00000004.wal` exists with the same epoch | refused |
 | The file is cut to 4096 bytes | the log ends before group 3. Row `b` is back, and row `c` is gone |
+
+After the whole close, the durable group is 5. Then all these cases are refused.
 
 ## 10. What makes a file refused
 
@@ -571,14 +575,13 @@ The first rows of the table are about `MANIFEST` and the segments that it names.
 | One id has a row without a mark in two segments | an open accepts it, and an export then has the row twice. `vecwell check` finds it |
 | A graph is missing, or it has any fault, also another version or another database id | the engine ignores the graph and builds it again. `tools/read_format.py` refuses it, because it checks every file |
 
-**Known limit: a log that was cut off.** An incomplete copy of a folder can lose the end of the last log. The engine cannot tell this from a crash:
+**Known limit: a log that was cut off.** An incomplete copy of a folder can lose the end of the last log. After a close, `MANIFEST` proves the last group, so the engine refuses the folder. If the process was killed, the engine cannot tell the cut from the crash:
 
 - It drops the missing requests without an error, also requests that had returned `ok`. If one of them was a delete, the deleted row is back.
 - All requests since the last flush can be lost in this way, because the file can be cut right behind its header.
-- If the cut is exactly between two groups, `vecwell serve` reports nothing. `vecwell check` says "no fault found" for each such cut.
-- The only sign is the missing seal. `tools/read_format.py` prints a note then, and names the last seq that it found. It misses a cut right behind an older seal.
+- If the cut is exactly between two groups, the export after an open has no sign of it. Only the missing close shows it: `clean_end` in the answer of `GET /v1/stats` is false, and `vecwell check` and `tools/read_format.py` print a note with the last seq that they found. A crash gives the same signs.
 
-The first open after the cut starts a new log and deletes the old one. So look for the seal before you open a folder that you do not trust.
+The first open after the cut starts a new log and deletes the old one. So look for this note before you open a folder that you do not trust.
 Copy a database with the call `backup`, or compare the sizes of the files after a copy.
 
 `vecwell salvage <damaged> <new>` copies what is still readable from a refused folder to a new one.
@@ -619,14 +622,14 @@ Section `state`:
 
 ```hex MANIFEST
  4096  10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f  secret
- 4112  04 00 00 00 00 00 00 00                          generation 4
+ 4112  05 00 00 00 00 00 00 00                          generation 5
  4120  31 31 02 00 00 00 00 00                          epoch 143665
  4128  04 00 00 00 00 00 00 00                          next file number 4
  4136  02 00 00 00 00 00 00 00                          next collection number 2
  4144  02 00 00 00 00 00 00 00                          flushed seq 2
  4152  02 00 00 00 00 00 00 00                          oldest live log: 00000002.wal
  4160  03 00 00 00 00 00 00 00                          its first group: 3
- 4168  02 00 00 00 00 00 00 00                          durable group 2
+ 4168  05 00 00 00 00 00 00 00                          durable group 5, the seal of the close
  4176  00 00 00 00 00 00 00 00                          purge started 0
  4184  00 00 00 00 00 00 00 00                          purge completed 0
 ```
@@ -680,10 +683,10 @@ Footer and tail:
  4456  80 10 00 00 00 00 00 00 6c 00 00 00 00 00 00 00    at 4224, 108 bytes
  4472  08 00 00 00 73 65 67 6d 65 6e 74 73                "segments"
  4484  00 11 00 00 00 00 00 00 3c 00 00 00 00 00 00 00    at 4352, 60 bytes
- 4500  0a 5d bc 68                                      CRC32C of the only chunk, 4096 to 4415
+ 4500  74 c0 98 53                                      CRC32C of the only chunk, 4096 to 4415
  4504  40 11 00 00 00 00 00 00                          tail: the footer is at 4416
  4512  58 00 00 00 00 00 00 00                                it has 88 bytes
- 4520  84 20 5c 94                                            CRC32C of the footer
+ 4520  7d c9 9a 53                                            CRC32C of the footer
  4524  76 65 63 77 65 6c 6c 45                                magic "vecwellE"
 ```
 
