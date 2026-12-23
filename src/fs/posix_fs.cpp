@@ -9,13 +9,14 @@
 #include <chrono>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <utility>
 
+#include <stdlib.h>
 #if defined(__linux__)
 #include <sys/random.h>
-#else
-#include <stdlib.h>
 #endif
 
 #include "base/plant.h"
@@ -31,6 +32,13 @@ Status os_error(const std::string& what, int error) {
   if (error == EEXIST) code = Code::kAlreadyExists;
   if (error == ENOSPC || error == EDQUOT) code = Code::kResourceExhausted;
   return {code, what + ": " + std::strerror(error)};
+}
+
+Result<std::string> real_path(const std::string& path) {
+  char* found = ::realpath(path.c_str(), nullptr);
+  if (found == nullptr) return os_error("find folder " + path, errno);
+  const std::unique_ptr<char, decltype(&::free)> owner(found, &::free);
+  return std::string(found);
 }
 
 // A failed sync is never "disk full, try again later": the system may already have dropped the data
@@ -260,6 +268,14 @@ class PosixFs final : public Fs {
     return static_cast<uint64_t>(info.f_bavail) * info.f_frsize;
   }
 
+  Result<std::string> full_path(const std::string& folder) override {
+    if (VW_PLANT("fs.path_stays_relative")) return folder;
+    Result<std::string> real = real_path(folder);
+    if (real.ok() || real.status().code() != Code::kNotFound) return real;
+    VW_ASSIGN(const std::string parent, real_path(parent_folder(folder)));
+    return join_path(parent, folder.substr(folder.rfind('/') + 1));  // without a slash: rfind gives npos, npos + 1 is 0
+  }
+
   Result<std::unique_ptr<FolderLock>> lock(const std::string& folder, const std::string& note) override {
     const std::string path = join_path(folder, "LOCK");
     LockTable& table = LockTable::instance();
@@ -299,8 +315,13 @@ class PosixFs final : public Fs {
       return os_error("write " + path, errno);
     }
     const std::pair key{info.st_dev, info.st_ino};
-    table.held[key] = ::getpid();
-    return std::unique_ptr<FolderLock>(std::make_unique<PosixLock>(std::move(fd), key));
+    const auto entry = table.held.insert_or_assign(key, ::getpid()).first;
+    std::unique_ptr<FolderLock> owner(new (std::nothrow) PosixLock(std::move(fd), key));
+    if (owner == nullptr) {  // an entry without an owner would block the folder for ever
+      table.held.erase(entry);
+      return Status(Code::kResourceExhausted, "lock " + folder + ": out of memory");
+    }
+    return owner;
   }
 
  private:

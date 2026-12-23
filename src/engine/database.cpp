@@ -179,7 +179,7 @@ Result<std::shared_ptr<Database>> Database::open(Env& env, const std::string& fo
   };
   return no_throw([&]() -> Result<std::shared_ptr<Database>> {
     if (folder.empty()) return invalid("the database needs a folder");
-    const std::string path = without_last_slashes(folder);
+    VW_ASSIGN(const std::string path, env.fs.full_path(without_last_slashes(folder)));
     const OpenFolders::Key key{&env.fs, path};
     if (auto open_already = OpenFolders::instance().get_or_claim(key)) return open_already;
     Claim claim(key);  // before `impl`, so the lock of the folder is free before the claim ends

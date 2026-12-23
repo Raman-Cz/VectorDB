@@ -6,6 +6,7 @@
 
 #include <csignal>
 #include <cstring>
+#include <filesystem>
 
 #include "fs/fs.h"
 #include "test_util.h"
@@ -179,4 +180,22 @@ TEST_CASE("paths are joined and split") {
   CHECK(parent_folder("a/b/") == "a");
   CHECK(parent_folder("a") == ".");
   CHECK(parent_folder("/a") == "/");
+}
+
+TEST_CASE("a full path stays right when the program changes its working folder") {
+  const test::TempFolder folder;
+  Fs& fs = real_env().fs;
+  const std::string root = std::filesystem::canonical(folder.path()).string();
+  std::filesystem::create_directory(root + "/a");
+  std::filesystem::create_directory_symlink(root + "/a", root + "/link");
+  const std::filesystem::path before = std::filesystem::current_path();
+  std::filesystem::current_path(root);
+  CHECK(must(fs.full_path("a")) == root + "/a");
+  CHECK(must(fs.full_path("./a")) == root + "/a");
+  CHECK(must(fs.full_path("link")) == root + "/a");  // one folder has one name
+  CHECK(must(fs.full_path("new")) == root + "/new");
+  CHECK(must(fs.full_path("link/new")) == root + "/a/new");
+  CHECK(must(fs.full_path("/")) == "/");
+  CHECK_CODE(fs.full_path("no/new").status(), Code::kNotFound);
+  std::filesystem::current_path(before);
 }

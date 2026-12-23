@@ -57,7 +57,7 @@ void Runner::judge_error(const Status& status, const Codes& legal, const std::st
   if ((disk_.stopped() || trouble.change || trouble.read) && code == Code::kIoError) return;
   if (trouble.copy && code == Code::kDamaged) return;  // a backup reads its copy, and a failed sync has lost bytes of it
   if (code == Code::kResourceExhausted) {
-    if (disk_.stopped() || trouble.change || fs_.full() || was_full_ || work_.tight_memory) return;
+    if (disk_.stopped() || trouble.change || fs_.full() || was_full_ || no_new_file_ || work_.tight_memory) return;
     if (db_->stats().waiting_memtables >= 2) return;
   }
   fail(what + " answered " + status.to_string() + ", but it should answer " + text_of(legal));
@@ -69,6 +69,8 @@ void Runner::check_events() {
   const std::vector<DiskEvent> events = fs_.events_since(events_seen_);
   events_seen_ += events.size();
   bool must_stop_after_this_call = answered_unknown_;
+  const uint64_t flushed = db_->stats().flushed_seq;
+  if (std::exchange(flushed_seq_, flushed) < flushed) no_new_file_ = false;  // the engine made its files again
   for (const DiskEvent& event : events) {
     const bool ours = is_ours(event.path);
     if (event.verb == Verb::kRead) {  // "A write or sync of the disk failed" is the only reason to stop
@@ -109,8 +111,9 @@ void Runner::check_events() {
       may_be_read_only_ = must_be_read_only_ = true;
     } else if (!full) {
       may_be_read_only_ = true;
-      const bool name = event.verb == Verb::kCreate || event.verb == Verb::kRename;
-      must_stop_after_this_call = must_stop_after_this_call || (name && is_manifest(event.path));
+      // Without a new file, nothing has changed. The engine goes on, and refuses puts until a flush works.
+      no_new_file_ = no_new_file_ || event.verb == Verb::kCreate;
+      must_stop_after_this_call = must_stop_after_this_call || (event.verb == Verb::kRename && is_manifest(event.path));
     }
   }
   if (must_stop_after_this_call) may_be_read_only_ = must_be_read_only_ = true;
