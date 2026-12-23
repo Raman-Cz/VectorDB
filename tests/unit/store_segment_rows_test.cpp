@@ -16,6 +16,9 @@ void round_trip(const SegmentContent& content) {
   check_same_content(*reader, content);
   REQUIRE_OK(reader->check_all());
   CHECK(reader->file_size() == disk.fs().content(disk.path())->size());
+  reader->close_file();  // now each call opens the file for itself
+  check_same_content(*reader, content);
+  REQUIRE_OK(reader->check_all());
 }
 
 SegmentContent rows_with_ids(const std::vector<std::string>& ids) {
@@ -78,6 +81,27 @@ TEST_CASE("an empty text and no text are two different things") {
   CHECK(must(reader->text(6, 0)) == std::nullopt);  // a field that this segment does not have
   CHECK_CODE(reader->text(5, 4).status(), Code::kInvalidArgument);
   CHECK_CODE(reader->text(6, 4).status(), Code::kInvalidArgument);
+}
+
+TEST_CASE("after close_file, a missing or another file is damage, and a wrong row is refused") {
+  const SegmentContent content = sample_content(30);
+  OneFile disk(segment_bytes(content));
+  const auto reader = must(open_sample(disk.fs()));
+  auto opened_before = must(reader->open_texts());
+  reader->close_file();
+  CHECK_CODE(reader->text(2, 30).status(), Code::kInvalidArgument);
+  CHECK_CODE(opened_before.text(2, 30).status(), Code::kInvalidArgument);
+  CHECK(must(reader->text(3, 0)) == std::nullopt);  // no such field
+  const std::string path = "db/00000034.seg";
+  REQUIRE_OK(disk.fs().remove(path));
+  const auto all_calls = [&] {
+    return std::vector<Status>{reader->text(2, 0).status(), reader->extra("codes.1").status(), reader->check_all()};
+  };
+  for (const Status& status : all_calls()) CHECK_CODE(status, Code::kDamaged);
+  CHECK_CODE(reader->open_texts().status(), Code::kDamaged);
+  CHECK(must(opened_before.text(2, 0)) == content.texts.at(2)[0]);  // it still has the file
+  must(write_sample(disk.fs(), sample_content(30, 2)));
+  for (const Status& status : all_calls()) CHECK_CODE(status, Code::kDamaged);
 }
 
 TEST_CASE("texts and vectors larger than several chunks keep their bytes") {

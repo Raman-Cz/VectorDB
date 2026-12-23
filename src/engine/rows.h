@@ -68,6 +68,14 @@ struct VectorAnswer {
   bool stopped = false;
 };
 
+// Reads the texts of one row source, one after the other. For one thread. For a segment it keeps the
+// file open, so it must not live longer than one job.
+class TextReader {
+ public:
+  virtual ~TextReader() = default;
+  virtual Result<std::optional<std::string>> text(uint32_t field, uint32_t row) = 0;
+};
+
 class RowSource {
  public:
   virtual ~RowSource() = default;
@@ -78,8 +86,10 @@ class RowSource {
   virtual std::string_view id(uint32_t row) const = 0;
   virtual ByteSpan metadata(uint32_t row) const = 0;  // the stored form
   virtual std::span<const float> vector(uint32_t field, uint32_t row) const = 0;  // empty: no value
-  // kDamaged also if the text is not valid UTF-8. For a segment this reads the file.
+  // kDamaged also if the text is not valid UTF-8. For a segment this opens and reads the file.
   virtual Result<std::optional<std::string>> text(uint32_t field, uint32_t row) const = 0;
+  // Gives the same texts. It is faster for many rows in rising order. The source must outlive it.
+  virtual Result<std::unique_ptr<TextReader>> open_texts() const = 0;
   virtual bool has_text(uint32_t field, uint32_t row) const = 0;  // never reads a file
 
   // The request that wrote the row. A segment knows this only for all its rows together: there it is

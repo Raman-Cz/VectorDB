@@ -63,14 +63,31 @@ std::span<const float> Segment::vector(uint32_t field, uint32_t row) const {
   return {vectors->set.at(*slot), vectors->set.dim};
 }
 
+Result<std::optional<std::string>> Segment::checked_text(uint32_t row, Result<std::optional<std::string>> text) const {
+  if (!text.ok()) return text;
+  const std::string name = "segment " + std::to_string(number()) + ": a text of row " + std::to_string(row);
+  if (!text.value()) return damaged(name + " is missing");
+  if (!valid_utf8(*text.value()) && !VW_PLANT("engine.segment_text_not_checked")) return damaged(name + " is not valid UTF-8");
+  return text;
+}
+
 Result<std::optional<std::string>> Segment::text(uint32_t field, uint32_t row) const {
   if (!has_text(field, row)) return std::optional<std::string>();
-  VW_ASSIGN(auto text, rows_->file->text(field, row));
-  if (!text) return damaged("segment " + std::to_string(number()) + ": a text of row " + std::to_string(row) + " is missing");
-  if (!valid_utf8(*text) && !VW_PLANT("engine.segment_text_not_checked")) {
-    return damaged("segment " + std::to_string(number()) + ": a text of row " + std::to_string(row) + " is not valid UTF-8");
-  }
-  return text;
+  return checked_text(row, rows_->file->text(field, row));
+}
+
+Result<std::unique_ptr<TextReader>> Segment::open_texts() const {
+  struct Reader final : TextReader {
+    Reader(const Segment& the_segment, store::SegmentTexts the_texts) : segment(the_segment), texts(std::move(the_texts)) {}
+    Result<std::optional<std::string>> text(uint32_t field, uint32_t row) override {
+      if (!segment.has_text(field, row)) return std::optional<std::string>();
+      return segment.checked_text(row, texts.text(field, row));
+    }
+    const Segment& segment;
+    store::SegmentTexts texts;
+  };
+  VW_ASSIGN(store::SegmentTexts texts, rows_->file->open_texts());
+  return std::unique_ptr<TextReader>(std::make_unique<Reader>(*this, std::move(texts)));
 }
 
 bool Segment::has_text(uint32_t field, uint32_t row) const {

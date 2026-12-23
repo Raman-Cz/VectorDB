@@ -10,9 +10,8 @@ namespace vw {
 Status delete_unused(Shared& shared) {
   if (shared.health.read_only()) return shared.health.error();
   bool tried = false;
-  for (const std::string& name : shared.unused.names()) {
+  for (const std::string& name : shared.unused.free_names(*shared.held)) {
     if (shared.health.read_only()) return shared.health.error();  // a worker can end the writing
-    if (shared.held->contains(name) && !VW_PLANT("engine.hold_ignored")) continue;
     tried = true;
     const Status removed = shared.env.fs.remove(join_path(shared.folder, name));
     const bool gone = removed.ok() || removed.code() == Code::kNotFound;

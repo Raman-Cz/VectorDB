@@ -53,7 +53,13 @@ struct SegmentContent {
 Result<uint64_t> write_segment(Fs& fs, const std::string& folder, const Id16& database_id, uint64_t number,
                                const HashKey& key, const SegmentContent& content);
 
+class SegmentTexts;
+
 // Holds ids, metadata and vectors in memory. Text stays in the file and is read when needed.
+//
+// After close_file() it holds no open file, because a process may have only 256 of them and a database
+// can have thousands of segments. Then each call that reads the file opens it for itself. So the file
+// must keep its name as long as somebody can read it: the engine deletes it only after that.
 class SegmentReader {
  public:
   // Reads and checks everything except the text bodies and the index bytes, and builds the id table
@@ -64,13 +70,17 @@ class SegmentReader {
   static Result<std::unique_ptr<SegmentReader>> open(Fs& fs, const std::string& folder, const Id16& database_id,
                                                      uint64_t number, const HashKey& key,
                                                      std::optional<uint64_t> expected_bytes);
+  void close_file() { file_.close_file(); }  // before other threads use the object
   uint32_t row_count() const { return row_count_; }
   // For id() and metadata(), row must be below row_count(). Another row stops the process.
   std::string_view id(uint32_t row) const;
   std::optional<uint32_t> find(std::string_view id) const;
   ByteSpan metadata(uint32_t row) const;
   // Empty optional: the row has no text in this field, or the segment does not have the field.
+  // kDamaged also if the file is not there any more.
   Result<std::optional<std::string>> text(uint32_t field, uint32_t row) const;
+  // For many texts. It opens the file once. This object must outlive the answer.
+  Result<SegmentTexts> open_texts() const;
   std::vector<uint32_t> text_fields() const;
   // Null if the segment has no such field.
   const VectorColumn* vectors(uint32_t field) const;
@@ -80,15 +90,26 @@ class SegmentReader {
   Result<Bytes> extra(const std::string& name) const;  // missing bytes are kDamaged
   uint64_t memory_bytes() const;
   uint64_t file_size() const { return file_.file_size(); }
-  Status check_all() const { return file_.check_all(); }
+  Status check_all() const;
 
  private:
-  SegmentReader(ContainerReader file, const HashKey& key) : file_(std::move(file)), key_(key) {}
+  friend class SegmentTexts;
+  // The part of the section with the texts of this field that belongs to the row, if it has a text.
+  struct TextPlace {
+    uint64_t offset = 0;
+    uint64_t length = 0;
+  };
+  SegmentReader(Fs& fs, std::string path, ContainerReader file, const HashKey& key)
+      : fs_(&fs), path_(std::move(path)), file_(std::move(file)), key_(key) {}
+  Result<ContainerReader> open_file() const;
+  Result<std::optional<TextPlace>> place_of_text(uint32_t field, uint32_t row) const;
   Status load();
   Status load_starts(const std::string& name, uint64_t end, std::vector<uint64_t>& out) const;
   Status load_ids();
   Status load_text(uint32_t field);
   Status load_vectors(uint32_t field, uint32_t dim);
+  Fs* fs_;
+  std::string path_;
   ContainerReader file_;
   HashKey key_{};
   uint32_t row_count_ = 0;
@@ -100,6 +121,22 @@ class SegmentReader {
   std::map<uint32_t, std::vector<uint64_t>> text_starts_;
   std::map<uint32_t, Bitmap> text_present_;
   std::map<uint32_t, VectorColumn> vectors_;
+};
+
+// Reads many texts of one segment through one open file. It keeps the last part that it has read. So
+// the texts of one field in the order of their rows cost one read for each 64 KiB. For one thread.
+class SegmentTexts {
+ public:
+  Result<std::optional<std::string>> text(uint32_t field, uint32_t row);
+
+ private:
+  friend class SegmentReader;
+  SegmentTexts(const SegmentReader& segment, ContainerReader file) : segment_(&segment), file_(std::move(file)) {}
+  const SegmentReader* segment_;
+  ContainerReader file_;
+  uint32_t field_ = 0;    // `part_` belongs to it
+  uint64_t part_at_ = 0;  // position in the section with the texts
+  Bytes part_;
 };
 
 }  // namespace vw::store

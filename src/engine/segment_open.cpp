@@ -147,6 +147,7 @@ Result<std::shared_ptr<const Segment::Rows>> Segment::read_rows(Fs& fs, const st
   VW_ASSIGN(const sections::Origin origin, sections::Origin::read(origin_bytes));
   if (!VW_PLANT("engine.origin_not_checked")) VW_TRY(check_origin(origin, rows->fields, schema));
   rows->newest_seq = origin.newest_seq;
+  if (!VW_PLANT("engine.segment_file_stays_open")) rows->file->close_file();
   rows->memory = memory_of(file, rows->vectors, rows->texts, rows->indexes);
   return std::shared_ptr<const Rows>(std::move(rows));
 }

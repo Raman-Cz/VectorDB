@@ -287,7 +287,7 @@ TEST_CASE("a merge is discarded when a flush has removed its sources with their 
   must(m.db->drop_collection("docs"));
   SUBCASE("the flush comes first") {
     flush(m);
-    CHECK(m.files_like(".seg").size() == 1);  // the result, which nobody needs
+    CHECK(m.files_like(".seg").size() == 9);  // the result, which nobody needs, and the files that the merge has read
     REQUIRE_OK(m.db->run_step(Step::kMergePublish));
   }
   SUBCASE("the merge comes first, and the flush removes its result") {

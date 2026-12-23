@@ -87,17 +87,14 @@ class ContentBuilder {
     std::vector<std::optional<std::string>> texts;
     texts.reserve(rows());
     Bitmap present(rows());
-    VW_TRY(each_row([&](const RowSource& source, uint32_t row) -> Status {
-      if (source.has_text(field, row)) {
-        present.set(static_cast<uint32_t>(texts.size()));
-        VW_ASSIGN(auto text, source.text(field, row));
-        if (!text) return damaged("a text of row " + std::to_string(row) + " is missing");
+    for (const Pick& pick : picks_) {
+      VW_ASSIGN(const std::unique_ptr<TextReader> reader, pick.source->open_texts());
+      for (const uint32_t row : pick.rows) {
+        VW_ASSIGN(auto text, reader->text(field, row));
+        if (text) present.set(static_cast<uint32_t>(texts.size()));
         texts.push_back(std::move(text));
-      } else {
-        texts.emplace_back();
       }
-      return {};
-    }));
+    }
     if (present.count() == 0) return {};
     std::vector<text::Counted> counted(rows());
     pool_.parallel_for(rows(), kTextsPerPiece, [&](uint64_t begin, uint64_t end) {

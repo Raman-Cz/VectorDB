@@ -183,7 +183,7 @@ Marks have no files of their own. They cost at most one bit for each row. A merg
 3. It syncs the folder.
 4. If any log group is not synced, it syncs the log. Then it builds the manifest with **every mark known now**. *Without the sync, a merge could drop an old row because of a newer write that a power cut then removes. Looking at the marks is not enough, because a merge removes a row together with its mark.*
 5. It writes `MANIFEST.tmp`, syncs it, renames it to `MANIFEST` and syncs the folder.
-6. It installs the new snapshot. Only now does it delete files that the manifest no longer lists.
+6. It installs the new snapshot. Only now does it delete files that the manifest no longer lists. A segment that a search, a job or a backup still uses keeps its file until that use ends (D33).
 7. It syncs the folder. Only now may it report them as gone.
 
 Only a flush or a recovery changes `flushed_seq`.
@@ -232,7 +232,7 @@ One flush runs at a time, in order. At most 2 sealed memtables wait. If the curr
 - Merges, graph builds and purges share one queue, one job at a time. Flushes have their own worker.
 
 **Memory budget.** One budget covers memtables, segments, graphs and merges. It keeps space for one merge of the largest size, and for deletes, before it accepts other writes.
-In memory: ids, metadata, keyword index, full vectors, codes and graphs. Text is read from the file when needed.
+In memory: ids, metadata, keyword index, full vectors, codes and graphs. Text is read from the file when needed. The file is open only during that read (D33).
 
 ## 9. Vector search
 
@@ -287,8 +287,8 @@ A filter asks the time limit while it runs. After a stop, only rows that were ch
 **Purge** is a job in the merge queue, so no merge runs at the same time.
 1. Flush.
 2. Rewrite every segment that holds a marked row or a dropped field.
-3. Publish with `purge started` up to the seq **of the flush in step 1**. Delete the old files and logs. Sync the folder.
-4. Wait until no search, backup or waiting sample uses the old files.
+3. Publish with `purge started` up to the seq **of the flush in step 1**.
+4. Wait until no search, backup or waiting sample uses the old files. Delete them and the old logs. Sync the folder.
 5. Check that every data file in the folder is listed in the manifest, or belongs to a flush that is running now. Otherwise wait and check again.
 6. Publish `purge complete` up to the same seq. The stats show it as `purged_seq`.
 

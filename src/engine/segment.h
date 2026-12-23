@@ -1,6 +1,7 @@
 // A sealed segment that is open: its rows, marks, indexes and graphs.
 // Promise: open() accepts only a file that fits its manifest entry and its schema. After that, no
-// call reads outside of the segment, whatever the file holds.
+// call reads outside of the segment, whatever the file holds. Between two calls a segment keeps no
+// file open. So a file must stay in the folder until in_use() has expired.
 // Design: docs/DESIGN.md sections 6, 8 and 9.
 #pragma once
 
@@ -71,7 +72,7 @@ class Segment final : public RowSource {
   std::map<uint32_t, uint64_t> graph_files() const;  // vector field -> file number
   bool graph_trusted(uint32_t field) const;          // false also without a graph
 
-  // Expires when no snapshot uses the file any more. A purge waits for this.
+  // Expires when no snapshot and no job uses the file any more. Only then may it be deleted.
   std::weak_ptr<const void> in_use() const;
   // Reads every byte again. Then builds the field indexes and the keyword lists from the rows and
   // compares them with the stored ones, and compares searches with and without codes. It needs
@@ -84,6 +85,7 @@ class Segment final : public RowSource {
   ByteSpan metadata(uint32_t row) const override;
   std::span<const float> vector(uint32_t field, uint32_t row) const override;
   Result<std::optional<std::string>> text(uint32_t field, uint32_t row) const override;
+  Result<std::unique_ptr<TextReader>> open_texts() const override;
   bool has_text(uint32_t field, uint32_t row) const override;
   uint64_t written_seq(uint32_t row) const override;
   bool visible(uint32_t row, uint64_t seq) const override;
@@ -100,6 +102,7 @@ class Segment final : public RowSource {
   static Result<std::shared_ptr<const Rows>> read_rows(Fs& fs, const std::string& folder, const store::Id16& database_id,
                                                        const store::SegmentEntry& entry, const store::Schema& schema,
                                                        const HashKey& key);
+  Result<std::optional<std::string>> checked_text(uint32_t row, Result<std::optional<std::string>> text) const;
   std::shared_ptr<const Rows> rows_;
   std::shared_ptr<Marks> marks_;
   std::map<uint32_t, std::pair<uint64_t, std::shared_ptr<const index::Graph>>> graphs_;

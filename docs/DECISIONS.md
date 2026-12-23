@@ -198,6 +198,14 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 - **Cost:** if the manifest and all log headers are damaged, the logs give no rows. The segments still do.
 - **Limit:** somebody who can read the folder can read the secret, as in D31.
 
+### D33. A segment keeps no file open
+- **Choice:** a segment opens its file to read a text, and closes it again. The committer deletes an old segment only when the last search or job that can read it has ended. Until then the name stays in the list of unused files.
+- **Why:** a shell on macOS allows 256 open files. With one open file for each segment, a flush of 1,000 collections failed at file 254, and after that the database could not be opened.
+- **Why this is safe:** a segment that is in no snapshot can never come back into one, so nobody can begin to use its file later. After a crash, the next open deletes the file. The space on the disk comes back at most 1 second later than before. Before, an open file kept the space for the same time.
+- **Rejected: open the old file just before its name is deleted, and keep it open.** This needs a second way to find a file, a race between the two ways, and a rule for the case that this open fails.
+- **Rejected: a cache of open files.** It is faster, but it needs a size, and several databases in one process share the limit.
+- **Cost:** a `get` with a text of 100 bytes takes 23 microseconds instead of 10 for each row, measured on a busy Mac. A merge opens each file once for all its texts.
+
 ## Process
 
 ### D24. Tests are checked too

@@ -101,13 +101,16 @@ inline void check_same_content(const SegmentReader& reader, const SegmentContent
   check_same_memory(reader, c);
   // Each text costs the checksum of 64 KiB. The debug build compares every seventh text of a large segment.
   const uint32_t step = reader.row_count() > 1000 && seeds(7) < 7 ? 7 : 1;
+  auto many = must(reader.open_texts());
   for (const auto& [field, texts] : c.texts) {
     for (uint32_t row = 0; row < reader.row_count(); row += step) {
       const auto text = reader.text(field, row);
-      if (text.ok() && text.value() == texts[row]) continue;
+      const auto same = many.text(field, row);
+      if (text.ok() && text.value() == texts[row] && same.ok() && same.value() == texts[row]) continue;
       CAPTURE(field);
       CAPTURE(row);
       REQUIRE(must(reader.text(field, row)) == texts[row]);
+      REQUIRE(must(many.text(field, row)) == texts[row]);
     }
   }
   for (const auto& [name, bytes] : c.extra) REQUIRE(must(reader.extra(name)) == bytes);

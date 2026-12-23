@@ -11,6 +11,13 @@ namespace {
 constexpr uint8_t kVersion = 1;
 const std::string kSection = "graph";
 
+// The file is closed again at the end, before the graph is made from the bytes.
+Result<Bytes> read_graph_file(Fs& fs, const std::string& folder, const store::FileIdentity& identity) {
+  VW_ASSIGN(auto file, fs.open_read(join_path(folder, store::file_name(identity.kind, identity.number))));
+  VW_ASSIGN(const auto container, store::ContainerReader::open(std::move(file), identity));
+  return container.read(kSection);
+}
+
 }  // namespace
 
 Result<Bytes> Segment::build_graph(uint32_t field, ThreadPool& pool, const std::atomic<bool>* cancel) const {
@@ -39,10 +46,7 @@ Result<std::shared_ptr<Segment>> Segment::with_graph(Fs& fs, const std::string& 
   const std::string name = store::file_name(store::FileKind::kGraph, file_number);
   const SegmentVectors* vectors = rows_->vectors_of(field);
   if (vectors == nullptr) return invalid("segment " + std::to_string(number()) + " has no vector in this field");
-  VW_ASSIGN(auto file, fs.open_read(join_path(folder, name)));
-  VW_ASSIGN(const auto container,
-            store::ContainerReader::open(std::move(file), {store::FileKind::kGraph, rows_->database_id, file_number}));
-  VW_ASSIGN(const Bytes bytes, container.read(kSection));
+  VW_ASSIGN(const Bytes bytes, read_graph_file(fs, folder, {store::FileKind::kGraph, rows_->database_id, file_number}));
   ByteReader in(bytes);
   if (in.get<uint8_t>() != kVersion) return damaged(name + ": unknown version of a graph file");
   const auto segment = in.get<uint64_t>();

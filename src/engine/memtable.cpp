@@ -303,6 +303,15 @@ Result<std::optional<std::string>> Memtable::text(uint32_t field, uint32_t row) 
   return std::optional<std::string>(as_text({place->bytes, place->size}));
 }
 
+Result<std::unique_ptr<TextReader>> Memtable::open_texts() const {
+  struct Reader final : TextReader {
+    explicit Reader(const Memtable& the_table) : table(the_table) {}
+    Result<std::optional<std::string>> text(uint32_t field, uint32_t row) override { return table.text(field, row); }
+    const Memtable& table;
+  };
+  return std::unique_ptr<TextReader>(std::make_unique<Reader>(*this));
+}
+
 bool Memtable::has_text(uint32_t field, uint32_t row) const { return data_->text_of(field, row) != nullptr; }
 
 uint64_t Memtable::written_seq(uint32_t row) const { return data_->lives.at(row)->seq; }
