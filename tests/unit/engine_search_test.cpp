@@ -268,6 +268,22 @@ TEST_CASE("after a time limit the answer holds only rows with their true scores,
   CHECK(finished > 10);
 }
 
+TEST_CASE("a filter that stops before its first match does not give an empty answer that looks complete") {
+  World world(test_schema());
+  world.put({{"a", {{2, {1, 0}}}, {}, {{"year", value(2020)}}}});
+  SearchRequest request = by_vector({0, 0});
+  request.vector_field = "v2";
+  request.filter = filter::Filter{filter::Op::kEq, "year", {value(2020)}, {}};
+  // The filter asks for the time first. No row is left then, so no later step asks again.
+  request.time_limit_ms = 1;
+  CountingClock clock;
+  const SearchResponse found = must(search_rows(*world.snapshot(), "docs", request, clock));
+  CHECK(found.hits.empty());
+  CHECK(found.stopped_early);
+  CHECK_FALSE(found.exact);
+  CHECK(found.expected == 1);
+}
+
 TEST_CASE("a scan that stops in the middle of a memtable or a segment says so, and its counts are complete") {
   // A scan asks for the time after 4,096 rows, so this needs more of them.
   constexpr int kRows = 12'000;
