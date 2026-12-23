@@ -73,5 +73,15 @@ if(TARGET vw_engine)
   endif()
 endif()
 
+# docs/FORMAT.md describes the files. tools/read_format.py was written from that document only, so this
+# test compares the document with the engine.
+if(TARGET vw_engine)
+  add_executable(make_sample format/make_sample.cpp)
+  target_link_libraries(make_sample PRIVATE vw_engine)
+  add_test(NAME format COMMAND ${CMAKE_COMMAND} -E env python3 ${PROJECT_SOURCE_DIR}/tests/format/format_test.py
+    $<TARGET_FILE:make_sample> $<TARGET_FILE:vecwell>)
+  set_tests_properties(format PROPERTIES LABELS unit TIMEOUT 600 ENVIRONMENT "VW_TEST_HOOKS=$<BOOL:${VW_TEST_HOOKS}>")
+endif()
+
 add_test(NAME code_rules COMMAND ${CMAKE_COMMAND} -E env python3 ${PROJECT_SOURCE_DIR}/tools/check_rules.py)
 set_tests_properties(code_rules PROPERTIES LABELS unit)
