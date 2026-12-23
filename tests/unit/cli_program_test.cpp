@@ -1,6 +1,9 @@
 // The commands of the program, their errors and their exit codes.
 #include <sys/stat.h>
 
+#include <filesystem>
+#include <fstream>
+
 #include "unit/cli_test_program.h"
 
 using namespace vw;
@@ -151,7 +154,44 @@ TEST_CASE("check says that there is no fault") {
   make_database(temp.path() + "/db", 10);
   const Finished checked = run({"check", temp.path() + "/db"});
   CHECK_MESSAGE(checked.code == 0, checked.err);
-  CHECK(checked.out == "no fault found\n");
+  // The rows are still in the log. That is a note, and no fault.
+  CHECK_MESSAGE(checked.out.starts_with("Note: The logs hold "), checked.out);
+  CHECK_MESSAGE(checked.out.ends_with("\nno fault found\n"), checked.out);
+}
+
+TEST_CASE("check names every fault and the next step, and changes nothing") {
+  const TempFolder temp;
+  const std::string folder = temp.path() + "/db";
+  make_database(folder, 10);
+  std::filesystem::remove(folder + "/MANIFEST");
+  const auto files = [&] {
+    std::map<std::string, std::string> out;
+    for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+      std::ifstream file(entry.path(), std::ios::binary);
+      out[entry.path().filename()] = std::string(std::istreambuf_iterator<char>(file), {});
+    }
+    return out;
+  };
+  const auto before = files();
+  const Finished checked = run({"check", folder});
+  CHECK(checked.code == 1);
+  CHECK_MESSAGE(checked.out.starts_with("The database does not open: "), checked.out);
+  CHECK_MESSAGE(checked.out.find("\nMANIFEST: the file is missing") != std::string::npos, checked.out);
+  CHECK_MESSAGE(checked.out.ends_with("Next step: vecwell salvage " + folder + " <new folder> writes all rows that are still valid to a new database\n"), checked.out);
+  CHECK(checked.err.find("1 fault") != std::string::npos);
+  CHECK(files() == before);
+}
+
+TEST_CASE("a note of check is no fault") {
+  const TempFolder temp;
+  const std::string folder = temp.path() + "/db";
+  make_database(folder, 10);
+  std::ofstream(folder + "/00009999.seg") << "nobody owns this file";
+  const Finished checked = run({"check", folder});
+  CHECK_MESSAGE(checked.code == 0, checked.err);
+  CHECK_MESSAGE(checked.out.starts_with("Note: "), checked.out);
+  CHECK_MESSAGE(checked.out.find("00009999.seg") != std::string::npos, checked.out);
+  CHECK_MESSAGE(checked.out.ends_with("\nno fault found\n"), checked.out);
 }
 
 TEST_CASE("salvage of a healthy database gives the same rows") {

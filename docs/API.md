@@ -33,8 +33,8 @@ If the code and this file disagree, one of them has a bug.
 | `outcome_unknown` | 500 | The write may or may not exist after a reopen |
 | `io_error` | 500 | The operating system reported an error. Nothing changed |
 | `read_only` | 503 | A write or sync of the disk failed earlier. Reads still work. Reopen the database |
-| `damaged` | 500 | Stored data failed a check |
-| `locked` | none | Another process owns the folder, or this process opened it with another path. Library only |
+| `damaged` | 500 | Stored data failed a check. Close the database and check the folder: `vecwell check <folder>`, or `vecwell_check_folder()` in C |
+| `locked` | none | Another process owns the folder. Close the database there, or let all programs use one server. Library only |
 | `internal` | 500 | A bug in vecwell |
 
 ## 2. Collections and fields
@@ -263,7 +263,8 @@ Answer
 - A backup is a normal folder. Open it like any other. It still holds rows that are deleted but not purged.
 
 **Command line:** `vecwell serve | check | salvage | export | import`
-- `check` never writes. `salvage` writes to a new folder only.
+- `check` never writes, and nobody may have the folder open. It prints why the database does not open, then one line for each fault, then the notes, and after a fault the next step. The exit code is 1 if there is a fault. A line with `Note:` is no fault.
+- `salvage` writes to a new folder only.
 - `export` and `import` use JSON Lines: one JSON object on each line.
 - The first line of an export is `{"collection": "docs", "schema": {...}}`, with the schema in the shape of `create`. Each other line is one row in the shape of `put`.
 - `import <folder> <collection>` creates the collection from the first line. If the collection exists, its schema must be the same, else the import refuses. The order of the fields and the name in the line do not count.

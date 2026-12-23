@@ -30,7 +30,8 @@ const std::vector<Command>& commands() {
        "Without it, every program on this machine can use the database.\n"},
       {"check", {{"<folder>"}, {}}, check,
        "vecwell check <folder>\n\n"
-       "Reads and checks every file of the database. The first fault is an error.\n"
+       "Reads and checks every file of the database, and never changes one. It prints one line for each\n"
+       "fault. Then the exit code is 1. A line with \"Note:\" is no fault.\n"
        "No other program may have the database open.\n"},
       {"salvage", {{"<damaged folder>", "<new folder>"}, {}}, salvage,
        "vecwell salvage <damaged folder> <new folder>\n\n"

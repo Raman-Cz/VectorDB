@@ -30,12 +30,12 @@ struct PurgeWorld : World {
   }
 };
 
-// Changes one bit of a text in a segment.
+// Changes one bit before a text in a segment.
 bool damage(SimFs& fs, const std::string& text) {
   for (const std::string& name : must(fs.list("db"))) {
     const Bytes content = fs.content("db/" + name).value_or(Bytes());
     const auto found = std::ranges::search(content, as_bytes(text));
-    if (name.ends_with(".seg") && !found.empty()) return fs.flip_bit("db/" + name, static_cast<uint64_t>(found.begin() - content.begin()) * 8);
+    if (name.ends_with(".seg") && !found.empty()) return fs.flip_bit("db/" + name, static_cast<uint64_t>(found.begin() - content.begin() - 1) * 8);
   }
   return false;
 }
@@ -94,7 +94,7 @@ TEST_CASE("the success of other work does not hide that a purge is held up") {
     ask("rows/put", {{"collection", name}, {"rows", rows}});
   }
   ask("admin/flush");
-  REQUIRE(damage(machine.fs, "needle of held"));
+  REQUIRE(damage(machine.fs, "of held"));
   ask("rows/delete", {{"collection", "held"}, {"ids", {"a"}}});
   ask("admin/purge");
   REQUIRE(becomes_true([&] { return ask("stats").at("purge").at("error").is_string(); }));
@@ -104,6 +104,9 @@ TEST_CASE("the success of other work does not hide that a purge is held up") {
   CHECK(purge.at("done") == false);
   CHECK(purge.at("error").is_string());
   CHECK(purge.at("tries_again") == true);
+  // Nobody asks again, and it ends as soon as the file is good.
+  REQUIRE(damage(machine.fs, "of held"));  // changes the same bit back
+  CHECK(becomes_true([&] { return ask("stats").at("purge").at("done") == true; }));
 }
 
 TEST_CASE("a purge that waits for a failed flush says so") {

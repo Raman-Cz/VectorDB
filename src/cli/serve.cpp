@@ -38,8 +38,6 @@ Status serve(const Arguments& arguments) {
   }
   Env& env = real_env();
   if (const auto folder = arguments.options.find("--backup-dir"); folder != arguments.options.end()) {
-    // Better now than at the first backup.
-    VW_TRY(env.fs.list(folder->second).status().with_context("the folder for backups"));
     options.backup_folder = folder->second;
   }
   options.dashboard = arguments.flags.contains("--dashboard");

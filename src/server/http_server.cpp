@@ -118,6 +118,7 @@ class HttpServer::Impl {
     address_ = "http://127.0.0.1:" + std::to_string(port_);
     access_.emplace(port_, options_.api_key, options_.dashboard);
 
+    VW_ASSIGN(options_.backup_folder, service::find_backup_folder(env_, options_.backup_folder));
     options_.database.lock_note = address_;
     VW_ASSIGN(database_, Database::open(env_, folder, options_.database));
     service_.emplace(env_, database_, options_.backup_folder, options_.all_answers);
