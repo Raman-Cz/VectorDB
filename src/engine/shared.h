@@ -113,6 +113,7 @@ struct Shared {
   const std::string folder;
   const Options options;
   const std::shared_ptr<MemoryBudget> budget;  // shared, because a row source can outlive this object
+  std::mutex over_budget;                      // held by the one request that may go over the budget
   ThreadPool pool;
   HashKey key{};                               // random at each open; it spreads ids and words
   store::Id16 database_id{};

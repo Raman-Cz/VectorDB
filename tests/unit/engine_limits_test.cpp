@@ -1,9 +1,12 @@
 // The engine at its limits: requests that are too large, a full disk and a full memory budget. It
 // refuses in time, and it goes on when there is space again (docs/DESIGN.md sections 4 and 8).
 #include <atomic>
+#include <chrono>
 #include <thread>
+#include <vector>
 
 #include "engine/committer.h"
+#include "engine/request_memory.h"
 #include "engine_test_gate.h"
 #include "engine_test_secret.h"
 #include "engine_test_threaded.h"
@@ -148,6 +151,42 @@ TEST_CASE("the memory of a dropped collection comes back when puts need it") {
     }
     if (in_segments) CHECK(refused > 0);  // otherwise this test shows nothing
   }
+}
+
+TEST_CASE("with a full budget, one request at a time goes on without room, from its first word to its answer") {
+  constexpr int kClients = 16;
+  constexpr int kRounds = 5;
+  SimFs fs(1);
+  SimRandom random(1);
+  Env env{fs, real_env().clock, random};
+  Shared shared(env, "db", small_budget(threaded(1 << 20)));
+  const Reservation all = shared.budget->force(shared.budget->limit());
+  std::atomic<int> inside{0};
+  std::atomic<int> most{0};
+  std::atomic<int> had_room{0};
+  std::vector<std::thread> clients;
+  for (int i = 0; i < kClients; ++i) {
+    clients.emplace_back([&] {
+      for (int round = 0; round < kRounds; ++round) {
+        RequestMemory memory(shared);
+        memory.before_row(100, 0);
+        const int now = ++inside;
+        for (int seen = most; now > seen && !most.compare_exchange_weak(seen, now);) {
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));  // it cuts its words
+        memory.after_row(500, 100);
+        memory.before_row(100, 0);  // a second row needs no second turn
+        memory.after_row(500, 100);
+        had_room += memory.for_memtable().bytes() > 0 ? 1 : 0;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));  // it waits for its answer
+        --inside;
+      }
+    });
+  }
+  for (std::thread& client : clients) client.join();
+  CHECK(most == 1);
+  CHECK(had_room == 0);
+  CHECK(shared.budget->used() == shared.budget->limit());
 }
 
 TEST_CASE("the bytes of answered calls leave the queue, so writers never wait for ever") {
