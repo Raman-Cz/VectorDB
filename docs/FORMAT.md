@@ -470,7 +470,7 @@ A put, a delete and a drop need a collection that exists. A set schema request h
 | Case | Rule |
 |---|---|
 | always | the version is the seq of this request |
-| new collection | its number is at least the next collection number. Gaps are allowed. The next collection number is then this number + 1 |
+| new collection | its number is the next collection number. That number then grows by 1 |
 | new collection | no other collection has its name now |
 | known collection | the name stays the same |
 | known collection | the next field number does not fall |
