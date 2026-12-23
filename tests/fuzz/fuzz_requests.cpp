@@ -1,7 +1,8 @@
 // Target "requests": the requests inside log groups, applied to a small database.
 // The input has the payload of each group (sections "group"), and can replace a section of the
-// manifest ("state", "schemas", "segments"). It can add a file with any name ("file:<name>") and
-// another log header ("header"). The secret is known here, so every proof is correct.
+// manifest ("state", "schemas", "segments") or the graph of the segment ("graph"). It can add a
+// file with any name ("file:<name>") and another log header ("header"). The secret is known here,
+// so every proof is correct.
 // - What read_requests() returns has the same bytes when it is written again.
 // - A database that opens gives the same content after a flush and after another open.
 // - An open that fails says "damaged", and fails again in the same way.
@@ -28,6 +29,7 @@ void write_file(SimFs& disk, const std::string& name, ByteSpan bytes) {
 struct Base {
   Sections manifest;
   Bytes segment;
+  Bytes graph;
 };
 const Base& base() {
   static const Base files = [] {
@@ -37,6 +39,7 @@ const Base& base() {
     const auto bytes = store::write_segment(disk, kFolder, kDatabase, kSegmentNumber, kKey, seed_content(fuzz_schema(), 40));
     VW_CHECK(bytes.ok());
     out.segment = *disk.content(kFolder + "/" + store::file_name(store::FileKind::kSegment, kSegmentNumber));
+    out.graph = base_graph(disk, kFolder, bytes.value());
     VW_CHECK(store::publish_manifest(disk, kFolder, base_manifest(bytes.value())).ok());
     auto file = disk.open_read(kFolder + "/MANIFEST");
     VW_CHECK(file.ok());
@@ -167,6 +170,9 @@ bool write_folder(SimFs& disk, Sections& sections) {
   if (!known.ok() || starts_near_the_limit(known.value()) || creates_too_high_collection(sections)) return false;
   write_file(disk, "MANIFEST", bytes);
   write_file(disk, store::file_name(store::FileKind::kSegment, kSegmentNumber), base().segment);
+  const Section* graph = find(sections, "graph");
+  write_file(disk, store::file_name(store::FileKind::kGraph, kGraphNumber),
+             container_bytes({{"graph", graph == nullptr ? base().graph : graph->bytes}}, {store::FileKind::kGraph, kDatabase, kGraphNumber}));
   if (known->oldest_log != 0) write_file(disk, wal::log_name(known->oldest_log), log_file(known.value(), sections));
   add_files(disk, sections);
   return true;

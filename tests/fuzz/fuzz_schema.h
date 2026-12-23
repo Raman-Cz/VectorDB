@@ -71,7 +71,7 @@ inline store::SegmentContent seed_content(const store::Schema& schema, uint32_t 
   return std::move(content).value();
 }
 
-// The manifest of a database with one segment of 40 rows and a log.
+// The manifest of a database with one segment of 40 rows, its graph for the field "v1", and a log.
 inline store::Manifest base_manifest(uint64_t segment_bytes) {
   store::Manifest manifest;
   manifest.database_id = kDatabase;
@@ -85,8 +85,19 @@ inline store::Manifest base_manifest(uint64_t segment_bytes) {
   manifest.first_group = 4;
   manifest.durable_group = 3;
   manifest.schemas = {fuzz_schema()};
-  manifest.segments = {{kSegmentNumber, 1, 40, segment_bytes, {}, {1, 5, 20}, 5}};
+  manifest.segments = {{kSegmentNumber, 1, 40, segment_bytes, {{1, kGraphNumber}}, {1, 5, 20}, 5}};
   return manifest;
+}
+
+// The right content of that graph file.
+inline Bytes base_graph(Fs& disk, const std::string& folder, uint64_t segment_bytes) {
+  store::SegmentEntry entry = base_manifest(segment_bytes).segments[0];
+  const auto segment = Segment::open(disk, folder, kDatabase, entry, fuzz_schema(), kKey);
+  VW_CHECK(segment.ok());
+  ThreadPool pool(0);
+  auto graph = segment.value()->build_graph(1, pool, nullptr);
+  VW_CHECK(graph.ok());
+  return std::move(graph).value();
 }
 
 }  // namespace vw::fuzz

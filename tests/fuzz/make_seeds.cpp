@@ -213,6 +213,7 @@ void request_seeds() {
   SimFs disk(1);
   VW_CHECK(disk.create_folder("db").ok());
   const uint64_t bytes = must(store::write_segment(disk, "db", kDatabase, kSegmentNumber, kKey, seed_content(schema, 40)));
+  add("requests", pack({group_of({rows(0, 3)}), {"graph", base_graph(disk, "db", bytes)}}));
   VW_CHECK(store::publish_manifest(disk, "db", base_manifest(bytes)).ok());
   Sections manifest = sections_of(must(disk.open_read("db/MANIFEST")), {store::FileKind::kManifest, kDatabase, 0});
   manifest.push_back(group_of({rows(38, 44)}));
