@@ -171,7 +171,7 @@ TEST_CASE("a search without a time limit has the default limit") {
   SlowClock clock;
   SimRandom random(1);
   Env env{fs, clock, random};
-  service::Service service(clock, must(Database::open(env, "db", manual_options())));
+  service::Service service(env, must(Database::open(env, "db", manual_options())));
   REQUIRE(service.call("collections/create", R"({"name": "c", "text": ["body"]})").ok());
   REQUIRE(service.call("rows/put", R"({"collection": "c", "rows": [{"id": "a", "text": "x"}]})").ok());
   const auto stopped = [&](const char* rest) {
@@ -188,7 +188,7 @@ TEST_CASE("a report ends at its time limit and says so") {
   StepClock clock;
   SimRandom random(1);
   Env env{fs, clock, random};
-  service::Service service(clock, must(Database::open(env, "db", manual_options())));
+  service::Service service(env, must(Database::open(env, "db", manual_options())));
   const auto ask = [&](const std::string& name, const std::string& body) {
     const service::Answer answer = service.call(name, body);
     REQUIRE_MESSAGE(answer.ok(), answer.json);
@@ -223,7 +223,7 @@ TEST_CASE("at most two reports run at once") {
   GateClock clock;
   SimRandom random(1);
   Env env{fs, clock, random};
-  service::Service service(clock, must(Database::open(env, "db", manual_options())));
+  service::Service service(env, must(Database::open(env, "db", manual_options())));
   REQUIRE(service.call("collections/create", R"({"name": "c", "vectors": {"v": {"dim": 2, "metric": "dot"}}})").ok());
   REQUIRE(service.call("rows/put", R"({"collection": "c", "rows": [{"id": "a", "vector": [1, 2]}]})").ok());
   const auto report = [&] { return service.call("quality", R"({"collection": "c"})"); };

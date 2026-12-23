@@ -315,6 +315,8 @@ Result<SearchResponse> Database::search(const std::string& collection, const Sea
   });
 }
 
+const std::string& Database::folder() const { return impl_->shared.folder; }
+
 Stats Database::stats() const {
   Stats out;
   const Status told = no_throw([&]() -> Status {

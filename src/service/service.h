@@ -95,8 +95,8 @@ inline constexpr uint64_t kAllAnswers = uint64_t{512} << 20;
 class Service {
  public:
   // Backups go into new folders below `backup_folder`. If it is empty, backups are refused.
-  Service(Clock& clock, std::shared_ptr<Database> database, std::string backup_folder = {}, uint64_t all_answers = kAllAnswers)
-      : clock_(clock), database_(std::move(database)), backup_folder_(std::move(backup_folder)), answers_(std::make_shared<MemoryLimit>(all_answers)) {}
+  Service(Env& env, std::shared_ptr<Database> database, std::string backup_folder = {}, uint64_t all_answers = kAllAnswers)
+      : env_(env), database_(std::move(database)), backup_folder_(std::move(backup_folder)), answers_(std::make_shared<MemoryLimit>(all_answers)) {}
 
   // `name` is the path of docs/API.md without the collection, for example "rows/put". An empty
   // text means {}. The collection is in the text ("collection": "docs"), or in `collection` if
@@ -129,7 +129,7 @@ class Service {
   Result<Page> list_lines(const std::string& collection, const std::string& after) const;
 
  private:
-  Clock& clock_;
+  Env& env_;
   const std::shared_ptr<Database> database_;
   const std::string backup_folder_;
   const std::shared_ptr<MemoryLimit> answers_;

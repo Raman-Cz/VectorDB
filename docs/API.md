@@ -209,7 +209,7 @@ Answer
 | Call | Body | Answer |
 |---|---|---|
 | `GET /v1/stats` | | see below |
-| `GET /v1/health` | | `{"state": "ready"}` or `{"state": "read_only"}`, both with HTTP 200 |
+| `GET /v1/health` | | `{"state": "ready"}`, `{"state": "read_only"}` or `{"state": "folder_gone"}`, all with HTTP 200 |
 | `POST /v1/collections/docs/quality` | `{"samples": 100, "k": 10, "field": "v1"}` or `{"queries": [[0.1, 0.2]], "k": 10}` | see below |
 | `POST /v1/admin/flush` | `{}` | `{"seq": 914}` |
 | `POST /v1/admin/merge` | `{}` | `{}`. Starts merges and answers at once |
@@ -228,7 +228,8 @@ Answer
  "collections": {"docs": {"rows": 1200, "deleted_rows": 30, "segments": 2, "graphs": 1, "untrusted_graphs": 0,
                           "rows_with_vector": {"v1": 1200}}}}
 ```
-- If `state` is `read_only`, the key `reason` says why.
+- If `state` is not `ready`, the key `reason` says why.
+- `folder_gone` means that somebody deleted, moved or replaced the folder of the running database. Its files stay open, so all calls still answer, but new writes are lost when the program ends. Read the rows that you need, write them to another database, and stop the program.
 - `dropped_file` and `dropped_at` are only there if `dropped_bytes` is not 0.
 - `job_error` says why the last merge, graph build or step of a purge failed. It is null if it worked. The database tries again by itself.
 - `old_files` is the number of old files that wait for their removal, because a backup reads them or the disk refused it. They can hold deleted rows.

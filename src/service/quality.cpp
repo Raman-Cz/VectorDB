@@ -58,7 +58,7 @@ struct Report {
 
 // The rest of the time. 0 means that the report must end now.
 uint32_t time_left(const Call& call, Report& report) {
-  const uint64_t now = call.clock.steady_ms();
+  const uint64_t now = call.env.clock.steady_ms();
   const uint64_t left = now < report.end_ms ? report.end_ms - now : 0;
   if (left > 0) return static_cast<uint32_t>(std::min<uint64_t>(left, UINT32_MAX));
   report.stopped_early = true;
@@ -209,7 +209,7 @@ CallResult quality(Call& call) {
   if (!place.taken() && !VW_PLANT("service.every_report_may_run")) {
     return Status(Code::kResourceExhausted, std::to_string(call.stopper.quality_reports.count()) + " quality reports run already. Send the request again later");
   }
-  report.end_ms = VW_PLANT("service.quality_without_time_limit") ? UINT64_MAX : call.clock.steady_ms() + limit_ms;
+  report.end_ms = VW_PLANT("service.quality_without_time_limit") ? UINT64_MAX : call.env.clock.steady_ms() + limit_ms;
   VW_ASSIGN(report.field, vector_field(call, field));
   report.from_rows = !queries;
   VW_TRY(report.from_rows ? compare_samples(call, static_cast<uint32_t>(wanted), report)

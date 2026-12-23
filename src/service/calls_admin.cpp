@@ -1,4 +1,6 @@
 // The calls for collections and for the operation of the database (docs/API.md sections 2 and 7).
+#include <algorithm>
+
 #include "base/plant.h"
 #include "engine/catalog.h"
 #include "service/calls.h"
@@ -57,7 +59,27 @@ void write_numbers(JsonWriter& out, const CollectionStats& stats) {
   out.end_object();
 }
 
-const char* state_of(const Stats& stats) { return stats.read_only ? "read_only" : "ready"; }
+// A process keeps its open files when somebody deletes or replaces their folder. The engine goes on, and
+// confirms rows that no later open finds. Only a look at the folder shows it. Another error, for example
+// too many open files, proves nothing about the folder.
+bool folder_is_gone(const Call& call) {
+  if (VW_PLANT("service.lost_folder_is_ready")) return false;
+  const Result<std::vector<std::string>> names = call.env.fs.list(call.database.folder());
+  if (!names.ok()) return names.status().code() == Code::kNotFound;
+  return std::ranges::find(names.value(), "LOCK") == names->end();
+}
+
+struct State {
+  const char* name;
+  std::string reason;  // empty if all is well
+};
+State state_of(const Call& call, const Stats& stats) {
+  if (folder_is_gone(call)) {
+    return {"folder_gone", "the folder " + call.database.folder() + " was deleted, moved or replaced. The program still has its files open, but new writes are lost when it ends"};
+  }
+  if (stats.read_only) return {"read_only", stats.read_only_reason};
+  return {"ready", ""};
+}
 
 }  // namespace
 
@@ -102,10 +124,11 @@ CallResult change_fields(Call& call) {
 CallResult show_stats(Call& call) {
   VW_TRY(call.fields.finish());
   VW_ASSIGN(const Stats stats, stats_of(call.database));
+  const State state = state_of(call, stats);
   JsonWriter out;
   out.begin_object();
-  out.member("state", state_of(stats));
-  if (stats.read_only) out.member("reason", stats.read_only_reason);
+  out.member("state", state.name);
+  if (!state.reason.empty()) out.member("reason", state.reason);
   out.member("seq", stats.seq);
   out.member("durable_seq", stats.durable_seq);
   out.member("flushed_seq", stats.flushed_seq);
@@ -142,7 +165,7 @@ CallResult show_health(Call& call) {
   VW_ASSIGN(const Stats stats, stats_of(call.database));
   JsonWriter out;
   out.begin_object();
-  out.member("state", state_of(stats));
+  out.member("state", state_of(call, stats).name);  // without the reason: nobody needs a key for this call
   out.end_object();
   return out.take();
 }

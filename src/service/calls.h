@@ -13,7 +13,7 @@
 namespace vw::service {
 
 struct Call {
-  Clock& clock;
+  Env& env;
   Database& database;
   Stopper& stopper;
   const std::string& backup_folder;

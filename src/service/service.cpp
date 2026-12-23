@@ -114,11 +114,15 @@ Answer Service::call(std::string_view name, std::string_view json, const std::op
     if (entry == std::end(kCalls)) return Status(Code::kNotFound, "there is no call " + in_quotes(name));
     VW_ASSIGN(Json body, parse_json(json.empty() ? "{}" : json, row));
     VW_ASSIGN(Fields fields, Fields::of(std::move(body), "the request"));
-    Call call{clock_, *database_, stopper_, backup_folder_, std::move(fields), collection.value_or(""), vectors, memory};
+    Call call{env_, *database_, stopper_, backup_folder_, std::move(fields), collection.value_or(""), vectors, memory};
     if (vectors && entry->run != put_rows) return invalid("this call takes no raw vectors");
     if (entry->has_collection && !collection) VW_TRY(call.fields.require("collection", call.collection));
     CallResult result = entry->run(call);
     row = call.row;
+    // Such a request names nothing that could be missing. So a file or a folder of the disk is gone.
+    if (!entry->has_collection && result.status().code() == Code::kNotFound && !VW_PLANT("service.lost_file_is_404")) {
+      return Status(Code::kIoError, result.status().message());
+    }
     return result;
   };
   CallResult result = run();

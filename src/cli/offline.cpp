@@ -49,7 +49,7 @@ Status salvage(const Arguments& arguments) {
 
 Status export_rows(const Arguments& arguments) {
   VW_ASSIGN(const std::shared_ptr<Database> database, open_existing(arguments.values[0]));
-  const service::Service service(real_env().clock, database);
+  const service::Service service(real_env(), database);
   const std::string& collection = arguments.values[1];
   VW_ASSIGN(const std::string schema, service.schema_line(collection));
   VW_TRY(write_out(schema));
@@ -121,7 +121,7 @@ Status import_lines(service::Service& service, const std::string& collection, ui
 
 Status import_rows(const Arguments& arguments) {
   VW_ASSIGN(const std::shared_ptr<Database> database, open_existing(arguments.values[0]));
-  service::Service service(real_env().clock, database);
+  service::Service service(real_env(), database);
   uint64_t stored = 0;
   const Status status = import_lines(service, arguments.values[1], stored);
   const std::string count = std::to_string(stored) + " rows are stored";
