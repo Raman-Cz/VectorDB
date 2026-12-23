@@ -182,7 +182,9 @@ TEST_CASE("a failed sync of a flush ends every caller that waits") {
         for (int i = 0; i < 30; ++i) {
           const Status put = t.db->put("docs", {numbered_row(std::to_string(w), i)}).status();
           if (put.code() == Code::kReadOnly || put.code() == Code::kOutcomeUnknown) return;
-          if (!put.ok()) ++wrong_codes;
+          // The operation that fails can also be a create, and that is like a full disk.
+          const bool failed_create = put.code() == Code::kResourceExhausted && put.message().find("simulated error: create") != std::string::npos;
+          if (!put.ok() && !failed_create) ++wrong_codes;
         }
       });
     }
