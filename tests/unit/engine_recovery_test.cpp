@@ -378,6 +378,33 @@ TEST_CASE("a request from the log that cannot fit the state is damage") {
   CHECK(code_of(SetSchema{schema}) == Code::kDamaged);
 }
 
+// The first open accepted this once, and the second open refused the segment that the first had written.
+TEST_CASE("a logged metadata field that does not fit the rows is damage at the first open") {
+  for (const filter::FieldType type : {filter::FieldType::kInt, filter::FieldType::kString}) {
+    DocsMachine m;
+    must(m.db->put("docs", {{"a", {}, {}, {{"year", value(2020)}}}}));
+    must(m.db->flush());
+    m.process_kill();
+    const store::Manifest manifest = must(store::read_manifest(m.fs, "db"));
+    store::Schema schema = manifest.schemas.at(0);
+    schema.version = manifest.flushed_seq + 1;
+    schema.fields.push_back({schema.next_field_id++, "year", static_cast<uint8_t>(type)});
+    auto log = must(wal::LogWriter::create(m.fs, "db", {manifest.database_id, manifest.secret}, 90, manifest.epoch, manifest.first_group));
+    ByteWriter payload;
+    write_request(payload, SetSchema{schema});
+    must(log.append(1, schema.version, 1, payload.span()));
+    REQUIRE_OK(log.sync());
+    if (type == filter::FieldType::kString) {
+      check_refused(m, Code::kDamaged);
+      CHECK(m.open().message().find("row a has a value in year") != std::string::npos);
+      continue;
+    }
+    REQUIRE_OK(m.open());
+    REQUIRE_OK(m.open());
+    CHECK(m.db->stats().collections.at("docs").spec.fields.size() == 2);
+  }
+}
+
 // Found by the fuzz target "requests": the next number was too high for the manifest, or 0 again.
 TEST_CASE("a file number or an epoch that nobody can reach is damage, and the message names the file") {
   DocsMachine m;

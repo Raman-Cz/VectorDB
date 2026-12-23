@@ -206,6 +206,13 @@ TEST_CASE("a logged schema must follow from the schema before it") {
   CHECK_CODE(faulty([](store::Schema& s) { s.vectors[1].metric = 9; }), Code::kDamaged);
   CHECK_CODE(faulty([](store::Schema& s) { std::swap(s.texts[0].id, s.fields[0].id); }), Code::kDamaged);
   CHECK_CODE(faulty([](store::Schema& s) { s.fields[0].type = 2; }), Code::kDamaged);
+  // Only a vector field can be dropped. A new field with the same name would change the type of old rows.
+  CHECK_CODE(faulty([](store::Schema& s) { s.texts.erase(s.texts.begin()); }), Code::kDamaged);
+  CHECK_CODE(faulty([](store::Schema& s) { s.fields.erase(s.fields.begin()); }), Code::kDamaged);
+  CHECK_CODE(faulty([](store::Schema& s) {
+    s.fields[0].type = s.fields[0].type == 1 ? 2 : 1;
+    s.fields[0].id = s.next_field_id++;
+  }), Code::kDamaged);
   dropped.next_field_id = find_vector(before, "v2")->id;  // it forgets that the number was used
   CHECK_CODE(check_next_schema(&before, dropped, 3), Code::kDamaged);
   store::Schema again = must(change_schema(before, drop_vector("v2"), {}, 3));

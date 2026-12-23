@@ -221,6 +221,15 @@ Status check_next_schema(const store::Schema* before, const store::Schema& after
     if (old == nullptr && known(field.id)) return wrong("uses the number of a dropped field again");
     if (old != nullptr && *old != field) return wrong("changes the vector field " + field.name);
   }
+  // No request can drop a text or a metadata field.
+  if (!VW_PLANT("engine.logged_schema_can_drop_any_field")) {
+    for (const store::TextField& field : before->texts) {
+      if (find_text(after, field.id) == nullptr) return wrong("drops the text field " + field.name);
+    }
+    for (const store::IndexedField& field : before->fields) {
+      if (std::ranges::find(after.fields, field) == after.fields.end()) return wrong("drops or changes the metadata field " + field.name);
+    }
+  }
   for (const store::TextField& field : after.texts) {
     const store::TextField* old = find_text(*before, field.id);
     if (old == nullptr ? known(field.id) : *old != field) return wrong("changes the text field " + field.name);
