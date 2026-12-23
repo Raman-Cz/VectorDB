@@ -179,6 +179,8 @@ TEST_CASE("a dropped collection does not come back, and a name goes to the newer
     SalvageMachine m;
     m.write({{"old", 1}});
     must(m.db->flush());
+    const std::string old_segment = "db/" + m.files_like(".seg").at(0);
+    const Bytes old_bytes = *m.fs.content(old_segment);
     must(m.db->drop_collection("docs"));
     if (drop_is_lost) must(m.db->flush());  // now only the segment of the new collection says it
     must(m.db->create_collection(docs_spec()));
@@ -186,6 +188,8 @@ TEST_CASE("a dropped collection does not come back, and a name goes to the newer
     m.write({{"new", 2}});
     must(m.db->flush());
     m.close();
+    // The flush has deleted the old segment. A refused delete would leave it.
+    if (!m.fs.content(old_segment)) REQUIRE_OK(must(m.fs.create(old_segment))->write_at(0, old_bytes));
     REQUIRE_OK(m.fs.remove(kManifestPath));
     m.salvage_all();
     CHECK(m.numbers() == std::map<std::string, int>{{"new", 2}});

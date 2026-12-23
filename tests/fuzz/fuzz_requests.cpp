@@ -109,26 +109,6 @@ Bytes log_file(const store::Manifest& manifest, const Sections& sections) {
   return file;
 }
 
-// Half of the limit in src/store/manifest.cpp. Not tried above it: file numbers, epochs and logged
-// collection numbers. The open refuses them with "invalid_argument", and "damaged" would be right.
-// The missing checks belong into recovery.cpp and state.cpp of src/engine.
-constexpr uint64_t kHigh = uint64_t{1} << 61;
-
-bool creates_too_high_collection(const Sections& sections) {
-  for (const Section& section : sections) {
-    if (!section.name.starts_with("group")) continue;
-    ByteReader in(section.bytes);
-    const auto count = in.get<uint32_t>();
-    const auto requests = read_requests(in.get_bytes(in.remaining()), count);
-    if (!requests.ok()) continue;
-    for (const Request& request : requests.value()) {
-      const auto* schema = std::get_if<SetSchema>(&request);
-      if (schema != nullptr && schema->schema.collection > kHigh) return true;
-    }
-  }
-  return false;
-}
-
 // Anybody can create a file in the folder. So these need no secret.
 void add_files(SimFs& disk, const Sections& sections) {
   static const std::string kPrefix = "file:";
@@ -140,25 +120,16 @@ void add_files(SimFs& disk, const Sections& sections) {
       const auto epoch = in.get<uint64_t>();
       const auto first_group = in.get<uint64_t>();
       const Bytes header = wal::make_file_header({kDatabase, {}}, {number, epoch, first_group});
-      if (number <= kHigh && epoch <= kHigh && is_new(wal::log_name(number))) write_file(disk, wal::log_name(number), header);
+      if (is_new(wal::log_name(number))) write_file(disk, wal::log_name(number), header);
     }
     if (!section.name.starts_with(kPrefix)) continue;
     const std::string name = section.name.substr(kPrefix.size());
     const bool plain = std::ranges::all_of(name, [](char c) { return c == '.' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z'); });
-    if (std::max(wal::log_number(name), store::parse_name(name).number) > kHigh) continue;
     if (plain && name.find_first_not_of('.') != std::string::npos && is_new(name)) write_file(disk, name, section.bytes);
   }
 }
 
-// No database gets near these numbers, but an input can start there. A number that rises above the
-// limit of the manifest during the test is no fault.
-bool starts_near_the_limit(const store::Manifest& manifest) {
-  return manifest.generation > kHigh || manifest.epoch > kHigh || manifest.next_file_number > kHigh || manifest.next_collection > kHigh ||
-         manifest.flushed_seq > kHigh || manifest.durable_group > kHigh;
-}
-
-// Puts the files on the disk. False: the manifest of the input is refused, so no log fits to it, or
-// the input has a number that is not tried.
+// Puts the files on the disk. False: the manifest of the input is refused, so no log fits to it.
 bool write_folder(SimFs& disk, Sections& sections) {
   VW_CHECK(disk.create_folder(kFolder).ok());
   Sections manifest = base().manifest;
@@ -169,7 +140,7 @@ bool write_folder(SimFs& disk, Sections& sections) {
   BytesFolder folder;
   folder.add("MANIFEST", bytes);
   const auto known = store::read_manifest(folder, kFolder);
-  if (!known.ok() || starts_near_the_limit(known.value()) || creates_too_high_collection(sections)) return false;
+  if (!known.ok()) return false;
   write_file(disk, "MANIFEST", bytes);
   write_file(disk, store::file_name(store::FileKind::kSegment, kSegmentNumber), base().segment);
   const Section* graph = find(sections, "graph");

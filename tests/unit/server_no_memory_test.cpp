@@ -32,7 +32,7 @@ constexpr Example kExamples[] = {
     {"POST", "/v1/collections/docs/rows/list", "{}", 5},
     {"POST", "/v1/collections/docs/quality", R"({"samples": 1})", 11},
     {"POST", "/v1/collections/docs/fields", R"({"add_text": "title"})", 11, true},
-    {"POST", "/v1/admin/flush", "{}", 11, true},
+    {"POST", "/v1/admin/flush", "{}", 11},
     {"POST", "/v1/admin/check", "{}", 11},
 };
 
@@ -74,9 +74,11 @@ TEST_CASE("the server survives when any of its allocations fails") {
       // Without memory for an answer, the server can only close the connection.
       if (reply.status == 0) ++lost_answers;
       const int without_failure = request.path == std::string("/v1/nothing") ? 404 : 200;
-      CHECK((reply.status == 0 || reply.status == without_failure || reply.status == 429 || reply.status == 500));
-      // Only a call that writes files can have an unknown outcome. The database is read-only then.
+      CHECK((reply.status == 0 || reply.status == without_failure || reply.status == 429 || reply.status == 500 || reply.status == 503));
+      // Only a write can have an unknown outcome: the log may have it, although its answer failed.
       if (reply.status == 500) CHECK_MESSAGE((reply.code() == "internal" || (request.writes && reply.code() == "outcome_unknown")), reply.body);
+      // Without memory in the middle of a publish, the engine stops writing.
+      if (reply.status == 503) CHECK_MESSAGE((reply.code() == "read_only" && request.path == std::string("/v1/admin/flush")), reply.body);
       const Reply health = world->get("/v1/health");
       REQUIRE(health.status == 200);
       if (health.body != R"({"state":"ready"})") world = new_world();  // it is read-only from now on

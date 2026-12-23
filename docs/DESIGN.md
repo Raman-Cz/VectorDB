@@ -157,7 +157,7 @@ MANIFEST             the list of live files and marks
 - Files are created with "must be new" and "do not follow links". `MANIFEST.tmp` is the only name that is used again: the old file is removed first, and then a new one is created. The old file is never emptied in place, because it could be a second name of `MANIFEST`.
 - **File numbers are never reused.** The next number is one above the highest number in the manifest **and** in the folder.
 
-**A folder that moves.** A user can move the folder of an open database and put a restored copy in its place. Open files stay the same then, but every name leads into the other folder. The next `MANIFEST` would destroy the copy. So the engine asks whether `LOCK` at its path is still the file that it holds (same device and file number). It asks before each group of writes, before it creates, renames or removes a file, and before each folder sync. If the answer is no, the engine is read-only and changes no name any more, also not at the close. One question takes about 1 microsecond.
+**A folder that moves.** A user can move the folder of an open database and put a restored copy in its place. Open files stay the same then, but every name leads into the other folder. The next `MANIFEST` would destroy the copy. So the engine asks whether `LOCK` at its path is still the file that it holds (same device and file number). It asks before each group of writes, before it creates, renames or removes a file, before each folder sync, and before it opens a file to read a text. If the answer is no, the engine is read-only and changes no name any more, also not at the close. Reads go on, but a text of a segment gives an error. One question takes about 1 microsecond.
 
 **Container** for segments, graphs and the manifest:
 - a 4096-byte header: magic, kind, format version, reader and writer flags, database id, file number, key id (0 now) and CRC32C;
@@ -345,9 +345,9 @@ Both checks also look for an id that is visible in two places of one collection.
 ## 14. Quality report
 
 - **On request:** compare graph and scan on stored rows, or better on queries that the user gives. In the review, stored rows gave recall 0.96 and queries of another kind gave 0.58 on the same graph.
-- **Live:** copy graph searches with their snapshot until there are 100 in 24 hours, then about 1%. Exact searches are counted, not sampled. The copy never blocks a search.
+- **Live samples do not exist in v0.1.** The plan was: copy graph searches with their snapshot until there are 100 in 24 hours, then about 1%, and never block a search for it. We left them out because of time. The report on request answers the same question at the moment of the request.
 - A returned row is correct if its score reaches the k-th true score. The report gives the mean, a Wilson 95% range, the value that 5% of the queries are at or below, and the sample size, for filtered and unfiltered searches apart. Below 100 samples it says "not enough data".
-- A flush, merge or purge drops waiting samples and counts them. Queries are never written to disk.
+- Queries are never written to disk.
 
 ## 15. Limits of v0.1
 
@@ -359,6 +359,7 @@ Both checks also look for an id that is visible in two places of one collection.
 - After a power cut, some drives report a read error for a block that they were writing. The database then refuses to open, because a read error can also hide confirmed data. `salvage` reads the rest.
 - A file that somebody else wrote with correct checksums can hold an index that does not fit its rows. This can give wrong answers, but no access outside of memory. The check command compares the index with the rows.
 - If other programs fill the disk, an open can fail, because it must write the rows of the log. No data is lost. Free some space and open again.
+- One checksum covers 64 KiB of a segment file. So one damaged bit can cost `salvage` everything in this block. In a small segment, the block of a damaged index can also hold data of many rows. The report names them.
 - `salvage` reads a whole log group at once. A group of 64 MiB with millions of tiny requests needs about 1.1 GiB of memory there. The open and the check read one request at a time.
 - A backup has the same database id and file numbers as the original. Do not copy single files from one folder to the other.
 - Do not place the folder in a synced or network folder.

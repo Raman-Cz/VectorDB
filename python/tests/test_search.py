@@ -94,6 +94,16 @@ def test_a_stopped_search_is_easy_to_see(filled, monkeypatch):
         assert filled.search(text="disk", time_limit_ms=1).stopped_early  # the user asked for it
 
 
+def test_a_stopped_quality_report_is_easy_to_see(filled, monkeypatch):
+    monkeypatch.setattr(filled, "_call", lambda name, body: {"stopped_early": True, "sample_size": 7})
+    with pytest.warns(vecwell.SearchWarning, match="after 30 seconds, with 7 queries") as caught:
+        filled.quality()
+    assert os.path.basename(caught[0].filename) == "test_search.py"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert filled.quality(time_limit_ms=1)["stopped_early"]  # the user asked for it
+
+
 def test_a_time_limit_really_stops_a_search(db):
     docs = db.create_collection("docs", text="body")
     docs.put_many({"id": str(i), "text": "word", "metadata": {"a": "x" * 50, "b": i}} for i in range(100_000))
@@ -107,6 +117,9 @@ def test_quality(filled):
     assert set(report) == set(vecwell.Quality.__annotations__)
     assert (report["recall"], report["sample_size"], report["queries_from"], report["k"]) == (1.0, 3, "stored_rows", 1)
     assert filled.quality(queries=[(1, 0), [0, 1]], field="v1")["queries_from"] == "request"
+    assert not filled.quality(samples=3, time_limit_ms=60_000)["stopped_early"]
+    with pytest.raises(vecwell.InvalidArgument):
+        filled.quality(time_limit_ms=0)
     with pytest.raises(vecwell.NotFound):
         filled.quality(field="v9")
     with pytest.raises(vecwell.InvalidArgument):

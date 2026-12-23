@@ -54,6 +54,7 @@ def test_the_path_can_be_relative_and_the_program_can_change_its_folder(tmp_path
         docs.put({"id": "a"})
         db.flush()  # this creates new files
         assert os.listdir("data") == []
+        assert db.folder == os.path.realpath(tmp_path / "data")
         with vecwell.open("../data") as same:
             assert same.collection("docs").count() == 1
         (tmp_path / "link").symlink_to(tmp_path / "data")
@@ -183,32 +184,59 @@ def test_purge_removes_the_bytes(db, docs, folder):
     db.purge()
 
 
-def test_a_purge_that_cannot_finish_does_not_wait_for_ever(db, monkeypatch):
-    stats = {"state": "read_only", "reason": "disk", "purged_seq": 1}
-    answers = {"admin/flush": {"seq": 9}, "admin/purge": {"target_seq": 9}, "stats": stats}
-    monkeypatch.setattr(db, "_call", lambda name, body: answers[name])
-    with pytest.raises(vecwell.ReadOnly, match="disk"):
+def _purge_stats(state="ready", purged_seq=1, error=None):
+    purge = {"target_seq": 9, "done": purged_seq >= 9, "error": error, "tries_again": error is not None and state == "ready"}
+    return {"state": state, "reason": "why", "purged_seq": purged_seq, "job_error": "io_error: an old merge", "purge": purge}
+
+
+def _with_stats(db, monkeypatch, *stats):
+    """db.stats() then gives these, one after the other, and the last one for ever."""
+    waiting = list(stats)
+
+    def call(name, body):
+        if name == "stats":
+            return waiting.pop(0) if len(waiting) > 1 else waiting[0]
+        return {"target_seq": 9}
+
+    monkeypatch.setattr(db, "_call", call)
+
+
+class FakeTime:
+    """One second for each look at the purge, so that the tests do not depend on a busy machine."""
+
+    now = 0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, _):
+        self.now += 1
+
+
+@pytest.mark.parametrize("state, kind", [("read_only", vecwell.ReadOnly), ("folder_gone", vecwell.NotFound)])
+def test_a_purge_that_cannot_finish_does_not_wait_for_ever(db, monkeypatch, state, kind):
+    _with_stats(db, monkeypatch, _purge_stats(state, error="io_error: why"))
+    with pytest.raises(kind, match="cannot finish: why"):
         db.purge(wait=True)
-    answers["stats"] = {"state": "ready", "purged_seq": 9}
+    _with_stats(db, monkeypatch, _purge_stats(state, purged_seq=9))
     assert db.purge(wait=True) == 9
 
 
-def test_a_purge_that_cannot_flush_says_so(db, monkeypatch):
-    def flush_fails():
-        raise vecwell.ResourceExhausted("the disk is full")
-
-    monkeypatch.setattr(db, "flush", flush_fails)
-    with pytest.raises(vecwell.ResourceExhausted, match="the disk is full"):
+def test_a_purge_that_fails_again_and_again_says_so(db, monkeypatch):
+    clock = FakeTime()
+    monkeypatch.setattr(vecwell._database, "time", clock)
+    _with_stats(db, monkeypatch, _purge_stats(), _purge_stats(error="resource_exhausted: write 7.seg: the disk is full"))
+    with pytest.raises(vecwell.ResourceExhausted, match="the disk is full.*bytes of deleted rows.*tries again by itself"):
         db.purge(wait=True)
+    assert 10 < clock.now < 15
 
 
-def test_a_purge_whose_background_work_failed_says_so(db, monkeypatch):
-    stats = {"state": "ready", "purged_seq": 1, "job_error": "resource_exhausted: write 7.seg: the disk is full"}
-    answers = {"admin/flush": {"seq": 9}, "admin/purge": {"target_seq": 9}, "stats": stats}
-    monkeypatch.setattr(db, "_call", lambda name, body: answers[name])
-    monkeypatch.setattr(vecwell._database, "ERROR_MUST_LAST", 0.1)
-    with pytest.raises(vecwell.ResourceExhausted, match="the disk is full.*bytes of deleted rows.*purge.. again"):
-        db.purge(wait=True)
+def test_a_purge_that_fails_twice_for_a_short_time_is_waited_for(db, monkeypatch):
+    # The error of an old merge stays in job_error all the time. It says nothing about the purge.
+    monkeypatch.setattr(vecwell._database, "time", FakeTime())
+    failed = [_purge_stats(error="io_error: a short fault")] * 8
+    _with_stats(db, monkeypatch, *failed, _purge_stats(), *failed, *[_purge_stats()] * 20, _purge_stats(purged_seq=9))
+    assert db.purge(wait=True) == 9
 
 
 def test_a_purge_with_a_failed_write_is_read_only(folder):
@@ -227,17 +255,30 @@ def test_a_purge_with_a_failed_write_is_read_only(folder):
             db.purge(wait=True)
         except vecwell.ReadOnly:
             print(docs.count())
+        try:
+            db.close()
+        except vecwell.ReadOnly:
+            print(db.closed)
         """,
         folder,
     )
-    assert (code, output, errors) == (0, "3998\n", "")
+    assert (code, output, errors) == (0, "3998\nTrue\n", "")
 
 
-def test_an_old_error_does_not_end_the_wait_for_a_purge(db, monkeypatch):
-    old = {"state": "ready", "purged_seq": 1, "job_error": "io_error: an old merge"}
-    stats = iter([old, old, {"state": "ready", "purged_seq": 9, "job_error": None}])
-    monkeypatch.setattr(db, "_call", lambda name, body: next(stats) if name == "stats" else {"seq": 9, "target_seq": 9})
-    assert db.purge(wait=True) == 9
+def test_a_failed_close_does_not_hide_the_error_of_the_block(folder, monkeypatch):
+    real = vecwell._library.close
+
+    def close(handle):
+        real(handle)
+        raise vecwell.ReadOnly("a disk error")
+
+    monkeypatch.setattr(vecwell._library, "close", close)
+    with pytest.raises(vecwell.OutcomeUnknown):
+        with vecwell.open(folder):
+            raise vecwell.OutcomeUnknown("maybe stored")
+    with pytest.raises(vecwell.ReadOnly):  # nobody has heard of this one, so it must be heard now
+        with vecwell.open(folder):
+            pass
 
 
 def test_check(db, docs, folder):
@@ -248,6 +289,41 @@ def test_check(db, docs, folder):
     segment.write_bytes(segment.read_bytes().replace(b"a text on the disk", b"a text on the disc"))
     with pytest.raises(vecwell.Damaged):
         db.check()
+
+
+def test_check_folder(folder):
+    with vecwell.open(folder) as db:
+        db.create_collection("docs", text="body").put([{"id": "a", "text": "a text on the disk"}, {"id": "b"}])
+        db.flush()
+        with pytest.raises(vecwell.Locked):
+            vecwell.check_folder(folder)
+    result = vecwell.check_folder(folder)
+    assert (result.ok, result.open_error, result.problems) == (True, None, [])
+    assert isinstance(result.notes, list) and bool(result) is True
+    (segment,) = folder.glob("*.seg")
+    content = segment.read_bytes()
+    segment.write_bytes(content.replace(b"a text on the disk", b"a text on the disc"))
+    before = {path.name: path.read_bytes() for path in folder.iterdir()}
+    result = vecwell.check_folder(str(folder))
+    assert not result.ok and not result
+    assert result.open_error.startswith("damaged: ")
+    assert result.problems and segment.name in result.problems[0]
+    assert {path.name: path.read_bytes() for path in folder.iterdir()} == before
+
+
+def test_check_folder_of_nothing(tmp_path):
+    for nothing in (tmp_path / "no", tmp_path):
+        with pytest.raises(vecwell.NotFound):
+            vecwell.check_folder(nothing)
+    with pytest.raises(vecwell.InvalidArgument):
+        vecwell.check_folder("")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_lost_folder_is_seen(db, docs, folder):
+    folder.rename(folder.with_name("moved"))
+    assert db.health() == "folder_gone"
+    assert "deleted, moved or replaced" in db.stats()["reason"]
 
 
 def test_merge_makes_fewer_segments_and_loses_no_row(db, docs):

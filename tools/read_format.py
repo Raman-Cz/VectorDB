@@ -179,7 +179,7 @@ def check_next_schema(schema, state, name):
     need(schema["version"] == state["seq"], f"{name}: the version of the schema is not its seq")
     known = state["collections"].get(schema["collection"])
     if known is None:
-        need(schema["collection"] >= state["next_collection"], f"{name}: the collection number was used before")
+        need(schema["collection"] == state["next_collection"], f"{name}: the number of the new collection is not the next one")
         need(schema["name"] not in [c["schema"]["name"] for c in state["collections"].values()], f"{name}: the collection exists")
         state["next_collection"] = schema["collection"] + 1
         return
@@ -189,6 +189,9 @@ def check_next_schema(schema, state, name):
     for part in ("vectors", "texts", "fields"):
         need(all(old[part].get(number) == field for number, field in schema[part].items() if number < old["next_field"]),
              f"{name}: a field changes, or the number of a dropped field is used again")
+    if any(number >= old["next_field"] for number in schema["fields"]):
+        for row in known["rows"].values():
+            check_row(row, schema, name)
 
 
 def apply_request(data, state):

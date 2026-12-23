@@ -34,9 +34,13 @@ cmake --build "$work/library" --target vecwell_c -j "${JOBS:-4}" > "$work/build.
 cp -R python/pyproject.toml python/setup.py python/vecwell "$work/source/"
 rm -rf "$work/source/vecwell/__pycache__"
 strip -x -o "$work/source/vecwell/$library" "$work/library/$library"
-# The library contains the JSON parser, and its licence asks for this copy.
-cp LICENSE "$work/source/LICENSE"
-cp extern/json/LICENSE "$work/source/LICENSE.nlohmann-json"
+# The library contains the JSON parser and the word tables of Unicode, and their licences ask for a
+# copy. The folders stay the same, so that the links in NOTICES.md are right.
+licences="LICENSE extern/NOTICES.md extern/json/LICENSE extern/unicode/LICENSE"
+for file in $licences; do
+  mkdir -p "$work/source/$(dirname "$file")"
+  cp "$file" "$work/source/$file"
+done
 
 # What must never reach a user: planted bugs, and a library for a newer system than the wheel says.
 if strings "$work/source/vecwell/$library" | grep -q VW_PLANT; then
@@ -48,6 +52,10 @@ otool -l "$work/source/vecwell/$library" | grep -q "minos $macos" || { echo "the
 export VECWELL_WHEEL_PLATFORM="$platform"
 "$python" -m build --wheel --no-isolation --outdir "$work/dist" "$work/source" > "$work/wheel.log" 2>&1 ||
   { tail -30 "$work/wheel.log"; exit 1; }
+
+for file in $licences; do
+  unzip -l "$work"/dist/*.whl | grep -q "dist-info/licenses/$file\$" || { echo "the wheel lacks $file"; exit 1; }
+done
 
 try="$(mktemp -d)"
 trap 'rm -rf "$try"' EXIT

@@ -83,10 +83,12 @@ struct State {
   std::string reason;  // empty if all is well
 };
 State state_of(const Call& call, const Stats& stats) {
-  // The engine itself looks only before a write. The user of an idle database must learn it too, and
-  // that another open would not help. Another error, for example no memory, says nothing about the folder.
+  // The engine asks only before a write or when it opens a file. The user of an idle database must learn it
+  // too. Another error, for example no memory, says nothing about the folder.
   const Status folder = call.database.folder_status();
-  if (folder.code() == Code::kIoError && !VW_PLANT("service.lost_folder_is_ready")) return {"folder_gone", folder.message()};
+  if (folder.code() == Code::kIoError && !VW_PLANT("service.lost_folder_is_ready")) {
+    return {"folder_gone", folder.message() + ". New writes are refused, and texts cannot be read. Stop the program and put the folder back"};
+  }
   if (stats.read_only) return {"read_only", stats.read_only_reason};
   return {"ready", ""};
 }

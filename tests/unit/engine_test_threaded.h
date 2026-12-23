@@ -8,6 +8,7 @@
 #include <thread>
 #include <vector>
 
+#include "build_kind.h"
 #include "engine_test_machine.h"
 
 namespace vw::test {
@@ -48,9 +49,10 @@ struct Threaded {
   std::shared_ptr<Database> db;
 };
 
+// The limit only ends a test that hangs. It says nothing about speed.
 template <typename Question>
 bool becomes_true(Question question) {
-  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(kFastBuild ? 60 : 600);
   while (std::chrono::steady_clock::now() < end) {
     if (question()) return true;
     std::this_thread::sleep_for(std::chrono::milliseconds(5));

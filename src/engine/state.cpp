@@ -53,7 +53,7 @@ void State::count_totals() {
 
 Status State::check_logged_schema(const store::Schema& schema) const {
   const uint64_t seq = seq_ + 1;
-  if (const Collection* known = find(schema.collection)) return check_next_schema(known->schema.get(), schema, seq);
+  if (const Collection* known = find(schema.collection)) return check_logged_change(*known, schema);
   VW_TRY(check_next_schema(nullptr, schema, seq));
   // The committer gives these numbers one after the other, and each one that it takes is in the log.
   const bool next = schema.collection == next_collection_ || (schema.collection > next_collection_ && VW_PLANT("engine.any_new_collection_number"));
@@ -61,6 +61,20 @@ Status State::check_logged_schema(const store::Schema& schema) const {
     return damaged("the log creates a collection with the number " + std::to_string(schema.collection) + ", expected " + std::to_string(next_collection_));
   }
   if (names_.contains(schema.name)) return damaged("the log creates the collection " + schema.name + ", which exists");
+  return {};
+}
+
+// The same rules as for the request of a client. A wrong schema would be accepted here, and the next
+// open would refuse the segments that were written with it.
+Status State::check_logged_change(const Collection& known, const store::Schema& schema) const {
+  VW_TRY(check_next_schema(known.schema.get(), schema, seq_ + 1));
+  for (const store::IndexedField& field : schema.fields) {
+    if (field.id < known.schema->next_field_id || VW_PLANT("engine.logged_field_without_a_look_at_the_rows")) continue;
+    for (const RowSource* source : sources(known)) {
+      const Status fits = check_values({field.name, type_of(field)}, *source, kNeverDeleted - 1);
+      if (!fits.ok()) return damaged("the logged schema of " + schema.name + " does not fit its rows: " + fits.message());
+    }
+  }
   return {};
 }
 

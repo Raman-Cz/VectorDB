@@ -195,7 +195,7 @@ class FormatTest(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("VW_TEST_HOOKS") == "1", "this build has no planted bugs")
     def test_the_cases_notice_an_engine_with_another_rule(self):
-        cases = {case.rule: case for case in ENDS}
+        cases = {case.rule: case for case in ENDS + REQUESTS}
         for plant, rule in PLANTS.items():
             with self.subTest(plant):
                 read, exported, _, why = self.outcome(cases[rule], plant)

@@ -205,6 +205,7 @@ class State {
   Table& growing_table(Collection& collection);
   void remove_row(Collection& collection, const Place& place, uint64_t time_ms);
   Status check_logged_schema(const store::Schema& schema) const;
+  Status check_logged_change(const Collection& known, const store::Schema& schema) const;
 
   Shared& shared_;
   uint64_t seq_ = 0;

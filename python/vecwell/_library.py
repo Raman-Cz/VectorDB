@@ -41,7 +41,9 @@ def _load() -> ctypes.CDLL:
     library.vecwell_open.argtypes = [ctypes.c_char_p, *text, ctypes.POINTER(ctypes.c_uint64), *answer]
     library.vecwell_call.argtypes = [ctypes.c_uint64, ctypes.c_char_p, *text, *answer]
     numbers: List[Any] = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t]  # field, numbers, rows, dim
-    library.vecwell_put_vectors.argtypes = [ctypes.c_uint64, *text, *numbers, *answer]
+    for function in (library.vecwell_put_vectors, library.vecwell_set_vectors):
+        function.argtypes = [ctypes.c_uint64, *text, *numbers, *answer]
+    library.vecwell_check_folder.argtypes = [ctypes.c_char_p, *answer]
     library.vecwell_close.argtypes = [ctypes.c_uint64, *answer]
     library.vecwell_free.argtypes = [ctypes.c_void_p]
     library.vecwell_free.restype = None
@@ -101,10 +103,17 @@ def call(handle: int, name: str, body: bytes) -> Any:
     return _run(_c.vecwell_call, handle, name.encode(), body, len(body))
 
 
-def put_vectors(handle: int, body: bytes, field: Optional[str], numbers: "array[float]", rows: int, dim: int) -> Any:
-    """rows/put with vectors as numbers. `field` is None for the default field of the collection."""
-    name = None if field is None else field.encode()
-    return _run(_c.vecwell_put_vectors, handle, body, len(body), name, numbers.buffer_info()[0], rows, dim)
+def call_with_vectors(
+    handle: int, name: str, body: bytes, field: Optional[str], numbers: "array[float]", rows: int, dim: int
+) -> Any:
+    """rows/put or rows/set with vectors as numbers. `field` is None for the default field of the collection."""
+    function = {"rows/put": _c.vecwell_put_vectors, "rows/set": _c.vecwell_set_vectors}[name]
+    field_name = None if field is None else field.encode()
+    return _run(function, handle, body, len(body), field_name, numbers.buffer_info()[0], rows, dim)
+
+
+def check_folder(folder: str) -> Any:
+    return _run(_c.vecwell_check_folder, os.fsencode(folder))
 
 
 def close(handle: int) -> None:

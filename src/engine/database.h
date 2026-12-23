@@ -60,7 +60,7 @@ class Database {
   Result<SearchResponse> search(const std::string& collection, const SearchRequest& request, const TakeHit& take) const;
   Stats stats() const;
   // kIoError with a reason if the folder of this database is not at its place any more. The database
-  // itself finds it out only at the next write, and then it is read-only.
+  // itself finds it out at its next write or when it opens a file, and then it is read-only.
   Status folder_status() const;
 
   // Returns when every request up to the returned seq is in sealed files.

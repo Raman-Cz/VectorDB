@@ -29,6 +29,7 @@ from typing import Optional
 from ._answers import (
     DeleteResult,
     DryRun,
+    FolderCheck,
     Hit,
     Hits,
     Page,
@@ -42,7 +43,7 @@ from ._answers import (
     WriteResult,
 )
 from ._collection import Collection
-from ._database import Database, Folder
+from ._database import Database, Folder, check_folder
 from ._errors import (
     AlreadyExists,
     Damaged,
@@ -68,6 +69,7 @@ __all__ = [
     "DeleteResult",
     "DryRun",
     "Error",
+    "FolderCheck",
     "Hit",
     "Hits",
     "Internal",
@@ -89,6 +91,7 @@ __all__ = [
     "Stats",
     "TooLarge",
     "WriteResult",
+    "check_folder",
     "open",
 ]
 

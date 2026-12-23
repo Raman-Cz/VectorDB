@@ -36,9 +36,9 @@ curl http://127.0.0.1:7431/v1/collections -H 'Content-Type: application/json' -d
 | `too_large` | 413 | A limit in section 8 was passed |
 | `unsupported_media_type` | 415 | The body is not `application/json`, or it has a `Content-Encoding` |
 | `resource_exhausted` | 429 | Memory or disk budget is full, or the server is busy. Nothing changed. Try later |
-| `outcome_unknown` | 500 | The write may or may not exist after a reopen. After a `flush` or a `purge`, it means that this work may be incomplete. No confirmed row is in doubt |
+| `outcome_unknown` | 500 | The write may or may not exist after a reopen. After a `purge`, it means that the purge may be incomplete |
 | `io_error` | 500 | The operating system reported an error. Nothing changed |
-| `read_only` | 503 | A write or sync of the disk failed earlier, or the folder of the database is not at its place any more. Reads still work, and `stats` gives the reason. Reopen the database if the folder is there |
+| `read_only` | 503 | A write or sync of the disk failed earlier, or the folder of the database is not at its place any more. Reads still work, and `stats` gives the reason. Then reopen the database |
 | `damaged` | 500 | Stored data failed a check. Close the database and check the folder: `vecwell check <folder>`, or `vecwell_check_folder()` in C |
 | `locked` | none | Another process owns the folder. Close the database there, or let all programs use one server. Library only |
 | `internal` | 500 | A bug in vecwell |
@@ -398,7 +398,7 @@ HTTP 200
                           "rows_with_vector": {"v1": 2}}}}
 ```
 - If `state` is not `ready`, the key `reason` says why.
-- `folder_gone` means that somebody deleted, moved or replaced the folder of the running database. Its files stay open, so reads still work. The next write is refused with `read_only`. Another open cannot help, because the files are not there. Read the rows that you need, write them to another database, and stop the program.
+- `folder_gone` means that somebody deleted, moved or replaced the folder of the running database. New writes are refused. Reads still answer, but a text that is only in a file gives `io_error`. Stop the program, put the folder back, and start it again.
 - If `dropped_bytes` is not 0, `recovery` also names the place, for example `"dropped_file": "00000007.wal", "dropped_at": 8192`.
 - `job_error` says why the last merge, graph build or step of a purge failed. It is null if it worked. The database tries again by itself.
 - `purge` is the newest purge. It is null if nobody has asked for one since the open.

@@ -462,7 +462,7 @@ What a request does:
 
 - **Put:** each row replaces the whole older row with this id, wherever that is.
 - **Delete:** each id that exists disappears. An id that does not exist is not an error (section 4, marks).
-- **Set schema:** it creates a collection, or it replaces the schema. If a vector field or a text field is no longer in the schema, its values disappear from all rows. A metadata field loses only its declaration: the entries stay in the metadata of the rows.
+- **Set schema:** it creates a collection, or it replaces the schema. If a vector field is no longer in the schema, its values disappear from all rows.
 - **Drop:** the collection and all its rows disappear.
 
 A put, a delete and a drop need a collection that exists. A set schema request has more rules:
@@ -470,11 +470,12 @@ A put, a delete and a drop need a collection that exists. A set schema request h
 | Case | Rule |
 |---|---|
 | always | the version is the seq of this request |
-| new collection | its number is at least the next collection number. Gaps are allowed. The next collection number is then this number + 1 |
+| new collection | its number is the next collection number. That number then grows by 1 |
 | new collection | no other collection has its name now |
 | known collection | the name stays the same |
 | known collection | the next field number does not fall |
 | known collection, a field whose number is below the old next field number | the old schema has the same field with the same content. So the number of a dropped field never comes back |
+| known collection, a new metadata field | each row that is there now has no entry with this name, or one with the type of the field |
 
 The API can only drop vector fields. A reader must still accept a request that drops another field.
 

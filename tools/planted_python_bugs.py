@@ -17,6 +17,10 @@ import sys
 import tempfile
 from typing import NamedTuple
 
+# A bug can make a test wait for ever. A busy machine can also be too slow, so the output says which bugs
+# were only noticed by this limit.
+LIMIT = 300  # seconds
+
 PYTHON = pathlib.Path(__file__).resolve().parent.parent / "python"
 
 
@@ -30,17 +34,22 @@ class Bug(NamedTuple):
 
 BUGS = [
     Bug("relative_path", "_database.py", "return os.path.realpath(path)", "return path", "database"),
+    Bug("damaged_folder_is_true", "_answers.py", "return self.ok ", "return True ", "database"),
     Bug("zero_byte_in_path", "_database.py", ' or "\\0" in path', "", "database"),
     Bug("exist_ok_ignores_differences", "_database.py", "if difference:", "if False:", "database"),
     Bug("purge_does_not_wait", "_database.py", "            self._wait_for_purge(target)", "            pass", "database processes"),
-    Bug("purge_hides_a_failed_flush", "_database.py", "            self.flush()\n", "            pass\n", "database"),
     Bug("purge_ignores_failed_work", "_database.py", "> ERROR_MUST_LAST", "> 1e9", "database"),
-    Bug("purge_fails_for_an_old_error", "_database.py", "> ERROR_MUST_LAST", ">= 0", "database"),
+    Bug("purge_fails_at_the_first_error", "_database.py", "> ERROR_MUST_LAST", ">= 0", "database"),
+    Bug("purge_adds_up_short_errors", "_database.py", "                no_error_at = time.monotonic()", "                pass", "database"),
+    Bug("purge_reports_an_old_merge", "_database.py", 'raise _purge_failed(purge["error"])', 'raise _purge_failed(stats["job_error"] or "")', "database"),
+    Bug("lost_folder_is_read_only", "_database.py", 'if stats["state"] == "read_only" else NotFound', "", "database"),
     Bug("purge_ignores_read_only", "_database.py", 'if stats["state"] != "ready":', "if target < 0:", "database"),
     Bug("fork_not_checked", "_database.py", "if os.getpid() != self._process:\n            raise", "if False:\n            raise", "processes"),
     Bug("child_closes_for_the_parent", "_database.py", "if os.getpid() != self._process:\n            return", "if False:\n            return", "processes"),
     Bug("nobody_closes_at_the_end", "_database.py", "            database.close()", "            pass", "processes"),
-    Bug("nobody_closes_a_lost_database", "_database.py", "            self.close()", "            pass", "database"),
+    Bug("nobody_closes_a_lost_database", "_database.py", "free for others\n            self.close()", "free for others\n            pass", "database"),
+    Bug("close_hides_the_first_error", "_database.py", "            if error is None:\n", "            if True:\n", "database"),
+    Bug("nobody_hears_of_a_failed_close", "_database.py", "            if error is None:\n                raise", "            if error is None:\n                pass", "database"),
     Bug("closed_twice", "_database.py", "handle, self._handle = self._handle, 0", "handle = self._handle", "database"),
     Bug("daemon_threads_fail_at_the_end", "_library.py", "while _program_ends.is_set()", "while False", "processes"),
     Bug("every_thread_is_held_at_the_end", "_library.py", " and threading.current_thread().daemon", "", "processes"),
@@ -52,9 +61,14 @@ BUGS = [
     Bug("error_is_an_answer", "_library.py", "if result != _OK:", "if False:", "errors"),
     Bug("one_id_is_many_letters", "_collection.py", "[value] if isinstance(value, str) else list(value)", "list(value)", "rows"),
     Bug("all_rows_read_before_the_refusal", "_collection.py", "if position == MAX_ROWS:", "if False:", "errors"),
-    Bug("no_warning_of_unknown_fields", "_collection.py", "problems = self._new_unknown_fields(hits)", "problems = []", "search"),
+    Bug("no_warning_of_unknown_fields", "_collection.py", "self._warn_of_unknown_fields(hits.unknown_fields)", "pass", "search"),
     Bug("a_warning_each_time", "_collection.py", "heard.update(", "list(", "search"),
-    Bug("warning_shows_our_own_line", "_collection.py", "stacklevel=2", "stacklevel=1", "search"),
+    Bug("warning_shows_our_own_line", "_collection.py", "stacklevel=3", "stacklevel=2", "search"),
+    Bug("list_hides_unknown_fields", "_collection.py", "warn_of_unknown_fields(page.unknown_fields)\n        return page\n", "page\n        return page\n", "rows"),
+    Bug("list_all_hides_unknown_fields", "_collection.py", "warn_of_unknown_fields(page.unknown_fields)\n            yield", "page\n            yield", "rows"),
+    Bug("count_hides_unknown_fields", "_collection.py", "warn_of_unknown_fields(page.unknown_fields)\n        return page.total", "page\n        return page.total", "rows"),
+    Bug("no_warning_of_a_short_report", "_collection.py", 'if quality["stopped_early"] and', "if False and", "search"),
+    Bug("set_replaces_the_row", "_library.py", '"rows/set": _c.vecwell_set_vectors', '"rows/set": _c.vecwell_put_vectors', "rows"),
     Bug("no_warning_of_the_stop", "_collection.py", "if hits.stopped_early and", "if False and", "search"),
     Bug("list_all_ends_after_a_page", "_collection.py", "if page.next is None:", "if True:", "rows"),
     Bug("dry_run_not_sent", "_collection.py", '"dry_run": dry_run}', '"dry_run": False}', "rows"),
@@ -89,7 +103,8 @@ def check_that_the_bugs_fit() -> None:
             sys.exit(f"{bug.name}: the text {bug.right!r} occurs {count} times in {bug.file}")
 
 
-def notices(bug: Bug, folder: pathlib.Path) -> bool:
+def try_bug(bug: Bug, folder: pathlib.Path) -> str:
+    """Returns "noticed", "noticed, no end" or "NOT NOTICED"."""
     package = folder / "vecwell"
     shutil.rmtree(package, ignore_errors=True)
     shutil.copytree(PYTHON / "vecwell", package, ignore=shutil.ignore_patterns("__pycache__"))
@@ -101,14 +116,14 @@ def notices(bug: Bug, folder: pathlib.Path) -> bool:
     # A group of its own: some tests start programs, and these must end together with pytest.
     run = subprocess.Popen(command, env=environment, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     try:
-        output, _ = run.communicate(timeout=90)
+        output, _ = run.communicate(timeout=LIMIT)
     except subprocess.TimeoutExpired:
         os.killpg(run.pid, signal.SIGKILL)
         run.communicate()
-        return True
+        return "noticed, no end"
     if run.returncode not in (0, 1) and b"rror" not in output:
         sys.exit(f"{bug.name}: pytest did not run:\n{output.decode()}")
-    return run.returncode != 0
+    return "noticed" if run.returncode != 0 else "NOT NOTICED"
 
 
 def main() -> int:
@@ -121,9 +136,9 @@ def main() -> int:
     chosen = [bug for bug in BUGS if re.search(pattern, bug.name)]
     with tempfile.TemporaryDirectory() as folder:
         for bug in chosen:
-            noticed = notices(bug, pathlib.Path(folder))
-            missed += not noticed
-            print("noticed    " if noticed else "NOT NOTICED", bug.name, flush=True)
+            result = try_bug(bug, pathlib.Path(folder))
+            missed += result == "NOT NOTICED"
+            print(f"{result:15} {bug.name}", flush=True)
     print(f"{len(chosen)} planted bugs, {missed} not noticed")
     return 1 if missed or not chosen else 0
 

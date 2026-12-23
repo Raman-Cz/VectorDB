@@ -1,6 +1,5 @@
 // The real heap during a flush and a merge, against the memory that the budget knows about.
 #include <algorithm>
-#include <deque>
 #include <functional>
 #include <random>
 

@@ -78,12 +78,14 @@ TEST_CASE("each section that is damaged alone: the rows stay, without the damage
 }
 
 TEST_CASE("damage in an index, in the header or in the footer loses nothing") {
-  LargeSegment m(kFastBuild ? 30'000 : 1'500);
+  // One checksum covers 64 KiB of the file, whatever is in there. Only in a large index is the damaged
+  // block free of the data of the rows.
+  LargeSegment m(kFastBuild ? 30'000 : 24'000);
   for (const std::string where : {"index", "header", "footer"}) {
     CAPTURE(where);
     const uint64_t size = m.fs.content(m.path)->size();
     const std::string index = vw::store::format::kExtra + sections::words(2);
-    REQUIRE(must(m.reader().length(index)) > static_cast<uint64_t>(m.rows) * 6);
+    REQUIRE(must(m.reader().length(index)) > 2 * vw::store::kChunkSize);
     const auto flip = [&] {
       if (where == "index") m.damage(index);
       if (where == "header") REQUIRE(m.fs.flip_bit(m.path, 100 * 8));
