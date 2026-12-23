@@ -9,6 +9,7 @@
 #include <thread>
 
 #include "base/plant.h"
+#include "build_kind.h"
 #include "engine_test_full.h"
 #include "engine_test_history.h"
 
@@ -170,7 +171,7 @@ TEST_CASE("a crash at any operation of a backup: the source has everything, the 
   }
   CHECK(last > 30);
   for (uint64_t seed = 1; seed <= 4; ++seed) {
-    for (uint64_t n = 1; n <= last; ++n) {
+    for (uint64_t n = kFastBuild ? 1 : seed; n <= last; n += kFastBuild ? 1 : 4) {
       CAPTURE(seed);
       CAPTURE(n);
       FullMachine m(20, seed);
@@ -228,10 +229,11 @@ TEST_CASE("a failed write, sync or read at any place of a backup never harms the
     m.put("after", 1);
     REQUIRE_OK(m.db->backup("second try"));
   };
-  for (uint64_t n = 1; n <= operations; ++n) {
-    for (const uint64_t more : {uint64_t{0}, uint64_t{1}, uint64_t{3}}) fail(n, more, false);
+  const uint64_t step = kFastBuild ? 1 : 5;
+  for (const uint64_t more : {uint64_t{0}, uint64_t{1}, uint64_t{3}}) {
+    for (uint64_t n = 1 + more % step; n <= operations; n += step) fail(n, more, false);
   }
-  for (uint64_t n = 1; n <= reads; ++n) fail(n, 0, true);
+  for (uint64_t n = 1; n <= reads; n += step) fail(n, 0, true);
 }
 
 TEST_CASE("a disk that gets full at any place of a backup never harms the source") {

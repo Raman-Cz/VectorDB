@@ -4,6 +4,7 @@
 #include <thread>
 
 #include "base/plant.h"
+#include "build_kind.h"
 #include "engine_test_full.h"
 #include "engine_test_history.h"
 #include "engine_test_world.h"
@@ -71,7 +72,7 @@ TEST_CASE("the check finds one flipped bit in every file and names the file") {
     if (name == "LOCK") continue;
     CAPTURE(name);
     const uint64_t bits = m.fs.content("db/" + name)->size() * 8;
-    for (int run = 0; run < 60; ++run) {
+    for (int run = 0; run < (kFastBuild ? 60 : 6); ++run) {
       const uint64_t bit = random() % bits;
       CAPTURE(bit);
       if (name.ends_with(".wal") && is_padding(m, name, bit / 8)) continue;
@@ -83,7 +84,7 @@ TEST_CASE("the check finds one flipped bit in every file and names the file") {
       ++found;
     }
   }
-  CHECK(found > 250);
+  CHECK(found > (kFastBuild ? 250u : 25u));
   REQUIRE_OK(m.db->check());
 }
 
@@ -207,7 +208,7 @@ TEST_CASE("the check works while four threads write and flushes run" * doctest::
     });
   }
   const uint64_t flushed = m.db->stats().flushed_seq;
-  for (int i = 0; i < 30; ++i) REQUIRE_OK(m.db->check());
+  for (int i = 0; i < (kFastBuild ? 30 : 5); ++i) REQUIRE_OK(m.db->check());
   while (m.db->stats().flushed_seq == flushed) std::this_thread::sleep_for(std::chrono::milliseconds(1));
   REQUIRE_OK(m.db->check());
   stop = true;

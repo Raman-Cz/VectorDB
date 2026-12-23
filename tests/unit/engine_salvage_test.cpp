@@ -5,6 +5,7 @@
 #include <filesystem>
 
 #include "base/plant.h"
+#include "build_kind.h"
 #include "engine_test_full.h"
 #include "engine_test_salvage.h"
 #include "fs/look_lock.h"
@@ -12,11 +13,7 @@
 namespace vw::test {
 namespace {
 
-#if defined(NDEBUG)
-constexpr uint32_t kLargeRows = 5'000;  // 160 MB
-#else
-constexpr uint32_t kLargeRows = 100;
-#endif
+constexpr uint32_t kLargeRows = kFastBuild ? 5'000 : 100;  // 160 MB, or 3 MB
 
 // Checks that a salvage of the folder "db" gives this content and no problem line.
 void check_good(Machine& m, const std::string& expected, uint64_t rows) {
