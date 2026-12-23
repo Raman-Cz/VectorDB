@@ -268,17 +268,21 @@ void Committer::add_sealed(std::shared_ptr<const SealedSet> sealed) {
 
 Status Committer::publish_manifest(store::Manifest next, bool at_close) {
   Fs& fs = shared_.env.fs;
+  const bool without_names = VW_PLANT("engine.new_files_folder_not_synced");
+  const bool without_log = VW_PLANT("engine.log_not_synced_before_publish");
+  const bool without_group = VW_PLANT("engine.durable_group_not_stored");
+
   // The names of the new files first, then the log: a mark in the manifest can belong to a request
   // that is not synced yet, and a power cut must not keep the mark and lose the request.
-  if (!VW_PLANT("engine.new_files_folder_not_synced")) VW_TRY(stop_on(in_change([&] { return fs.sync_folder(shared_.folder); })));
-  if (!VW_PLANT("engine.log_not_synced_before_publish")) VW_TRY(sync_log());
+  if (!without_names) VW_TRY(stop_on(in_change([&] { return fs.sync_folder(shared_.folder); })));
+  if (!without_log) VW_TRY(sync_log());
   next.generation = manifest_.generation + 1;
   next.next_file_number = shared_.next_file.load();
   // Only a close names a seal here. So an open can tell its seal from one that came after a pause. A
   // seal holds no request, so nothing loses its proof.
   const bool other_seal = !at_close && last_seal_ == log_.durable_group() && !VW_PLANT("engine.every_seal_looks_like_a_close");
   const uint64_t safe_group = log_.durable_group() - (other_seal ? 1 : 0);
-  next.durable_group = VW_PLANT("engine.durable_group_not_stored") ? next.first_group - 1 : std::max(safe_group, next.first_group - 1);
+  next.durable_group = without_group ? next.first_group - 1 : std::max(safe_group, next.first_group - 1);
   const Status published = in_change([&] { return store::publish_manifest(fs, shared_.folder, next); });
   if (published.code() == Code::kResourceExhausted) return published;
   VW_TRY(stop_on(published));
@@ -298,20 +302,26 @@ Status Committer::publish_flush(FlushResult& flush) {
 
 store::Manifest Committer::manifest_after(FlushResult& flush) {
   const SealedSet& sealed = *flush.sealed;
-  if (VW_PLANT("engine.old_logs_deleted_first")) delete_logs_before(sealed.next_log);
   State::copy_new_marks(flush);
   store::Manifest next = manifest_;
-  next.flushed_seq = VW_PLANT("engine.flushed_seq_is_the_newest") ? state_.seq() : sealed.seq;
-  if (VW_PLANT("engine.flushed_seq_plus_one")) ++next.flushed_seq;
-  next.next_collection = VW_PLANT("engine.next_collection_not_stored") ? manifest_.next_collection : sealed.next_collection;
+  next.flushed_seq = sealed.seq;
+  next.next_collection = sealed.next_collection;
   next.oldest_log = sealed.next_log;
   next.first_group = sealed.first_group;
   next.schemas.clear();
-  for (const auto& schema : VW_PLANT("engine.newest_schemas_stored") ? state_.schemas() : sealed.schemas) {
-    next.schemas.push_back(*schema);
-  }
+  for (const auto& schema : sealed.schemas) next.schemas.push_back(*schema);
   next.segments = state_.entries(sealed.seq);
   for (const FlushPart& part : flush.parts) next.segments.push_back(State::entry_with_marks(part.segment));
+
+  // --- Planted bugs only. The function ends here in a normal run. ---
+  if (VW_PLANT("engine.old_logs_deleted_first")) delete_logs_before(sealed.next_log);
+  if (VW_PLANT("engine.flushed_seq_is_the_newest")) next.flushed_seq = state_.seq();
+  if (VW_PLANT("engine.flushed_seq_plus_one")) ++next.flushed_seq;
+  if (VW_PLANT("engine.next_collection_not_stored")) next.next_collection = manifest_.next_collection;
+  if (VW_PLANT("engine.newest_schemas_stored")) {
+    next.schemas.clear();
+    for (const auto& schema : state_.schemas()) next.schemas.push_back(*schema);
+  }
   return next;
 }
 
@@ -322,10 +332,12 @@ Status Committer::install_flush(FlushResult& flush) {
   retire(state_.install(std::move(flush)));
   view_.flushed_seq = manifest_.flushed_seq;
   publish_view();
+  const auto is_old = [&](const LogPart& log) { return log.number < manifest_.oldest_log; };
   for (const LogPart& log : logs_) {
-    if (log.number < manifest_.oldest_log && !VW_PLANT("engine.old_logs_stay")) shared_.unused.add(wal::log_name(log.number));
+    if (VW_PLANT("engine.old_logs_stay")) break;
+    if (is_old(log)) shared_.unused.add(wal::log_name(log.number));
   }
-  std::erase_if(logs_, [&](const LogPart& log) { return log.number < manifest_.oldest_log; });
+  std::erase_if(logs_, is_old);
   return {};
 }
 
