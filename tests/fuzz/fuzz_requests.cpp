@@ -46,13 +46,19 @@ const Base& base() {
   return files;
 }
 
-// Each id comes once, and every number is finite.
+template <class Parts>
+bool fields_rise(const Parts& parts) {
+  return std::ranges::adjacent_find(parts, [](const auto& a, const auto& b) { return a.field >= b.field; }) == parts.end();
+}
+
+// Each id comes once, a row has each field at most once, and every number is finite.
 void check_rows(const Request& request) {
   std::vector<std::string> ids;
   if (const auto* removed = std::get_if<DeleteRows>(&request)) ids = removed->ids;
   if (const auto* put = std::get_if<PutRows>(&request)) {
     for (const StoredRow& row : put->rows) {
       ids.push_back(row.id);
+      VW_CHECK(fields_rise(row.vectors) && fields_rise(row.texts));
       for (const StoredVector& vector : row.vectors) VW_CHECK(std::ranges::all_of(vector.values, [](float x) { return std::isfinite(x); }));
     }
   }
