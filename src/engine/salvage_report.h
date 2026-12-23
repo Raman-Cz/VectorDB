@@ -27,8 +27,15 @@ class Problems {
   void add(const std::string& file, const std::string& text) {
     if (++counts_[file] <= kMaxLines) lines_.push_back(file + ": " + text);
   }
+  bool empty() const { return counts_.empty(); }
   // Something is missing that can hold a newer version of a row, or its delete.
   void newer_data_can_be_missing() { newer_ = true; }
+
+  // The lines of `other`, but not its remark about newer data: that one is about a salvage.
+  void append(Problems other) {
+    other.newer_ = false;
+    for (std::string& line : other.take()) lines_.push_back(std::move(line));
+  }
 
   std::vector<std::string> take() {
     for (const auto& [file, count] : counts_) {

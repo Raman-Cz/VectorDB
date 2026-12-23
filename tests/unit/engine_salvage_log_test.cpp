@@ -137,6 +137,22 @@ TEST_CASE("an empty log of a newer program, and a log with wrong request numbers
   CHECK(m.numbers().at(SalvageMachine::row_name(5)) == 3005);
 }
 
+TEST_CASE("a log that ends in its header: the report does not say that nothing is lost") {
+  for (const uint64_t size : {uint64_t{16}, kBlockSize}) {
+    CAPTURE(size);
+    LogMachine m;
+    Bytes bytes = *m.fs.content("db/" + m.name);
+    bytes.resize(size);
+    bytes[10] ^= 1;
+    REQUIRE_OK(m.fs.remove("db/" + m.name));
+    REQUIRE_OK(must(m.fs.create("db/" + m.name))->write_at(0, bytes));
+    const SalvageReport report = m.salvage_all();
+    CHECK_MESSAGE(has_line(report, m.name, "no group follows. If the file held requests, they are lost"), all_lines(report));
+    CHECK_FALSE(has_line(report, m.name, "Nothing is lost"));
+    CHECK(has_line(report, kOlderRows));
+  }
+}
+
 TEST_CASE("a text that holds a copy of the log does not come back as requests") {
   // The bytes 0 and 0xFF are not possible in a text. So the copy is in the logs as it can be: a
   // forged group made of ASCII and zeros. The proofs are tested in wal_remains_test.cpp.

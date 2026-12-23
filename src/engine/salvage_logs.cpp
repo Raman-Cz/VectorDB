@@ -27,7 +27,10 @@ class GapReport {
   // `next` is the log after this one, or null.
   void take(const LogRemains& log, const LogRemains* next) {
     file_ = wal::log_name(log.number);
-    if (!log.has_header) {
+    if (!log.has_header && log.groups.empty() && !VW_PLANT("engine.cut_log_loses_nothing")) {
+      problems_.add(file_, "the header is damaged or cut, and no group follows. If the file held requests, they are lost");
+      problems_.newer_data_can_be_missing();
+    } else if (!log.has_header) {
       problems_.add(file_, "bytes 0 to 4095 (the header) are damaged. Nothing is lost by that");
     } else {
       if (next_group_.has_value() && log.first_group > *next_group_) {
