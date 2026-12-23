@@ -311,7 +311,7 @@ A filter asks the time limit while it runs. After a stop, only rows that were ch
 5. Check that every data file in the folder is listed in the manifest, or belongs to a flush that is running now. Otherwise wait and check again.
 6. Publish `purge complete` up to the same seq. The stats show it as `purged_seq`.
 
-This means "no file in this folder holds these rows". It says nothing about backups, OS snapshots, synced folders, swap or SSD cells. The purge age counts only while the database is open.
+This means "no file in this folder holds these rows". It says nothing about backups, OS snapshots, synced folders, swap or SSD cells. The purge age is calendar time, so days with a closed database count too. The purge itself runs at the next open.
 
 **Backup**
 1. The committer syncs the log. In the same step it holds the current manifest, its files, its live logs and the length of the newest log. Nothing on hold is deleted.
