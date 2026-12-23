@@ -6,6 +6,7 @@
 // - Its rows can go into a new segment, as a merge does it.
 // The sections "@params" and "@graph.<field>" are not in the segment file.
 #include <cmath>
+#include <cstdio>
 #include <map>
 
 #include "fuzz_chooser.h"
@@ -129,7 +130,14 @@ void merge(const Segment& segment, const store::Schema& schema, const Bitmap& vi
   visible.for_each([&](uint32_t row) { pick.rows.push_back(row); });
   ThreadPool pool(0);
   const auto content = build_content(schema, {pick}, kKey, pool);
-  VW_CHECK(content.ok() || (!is_checked && content.status().code() == Code::kDamaged));
+  // kInternal comes from the test helper: the joined word index does not fit the texts. A file that
+  // check_all() refuses can hold such an index. After a good check, there is no excuse.
+  const Code code = content.status().code();
+  const bool as_promised = content.ok() || (!is_checked && (code == Code::kDamaged || code == Code::kInternal));
+  if (!as_promised) {
+    std::fprintf(stderr, "%s, checked: %d\n", content.status().to_string().c_str(), static_cast<int>(is_checked));
+  }
+  VW_CHECK(as_promised);
   if (content.ok()) VW_CHECK(content->ids.size() == pick.rows.size());
 }
 
