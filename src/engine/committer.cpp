@@ -42,8 +42,8 @@ void Committer::commit(std::deque<Waiting*>& waiting) {
   while (!waiting.empty()) {
     Waiting& next = *waiting.front();
     Result<bool> added = false;
-    if (!is_delete(next.call) && disk_full_) {
-      added = Status(Code::kResourceExhausted, "the last flush met a full disk. Free some space, or delete rows and purge");
+    if (!is_delete(next.call) && flush_needs_space()) {
+      added = Status(Code::kResourceExhausted, "puts are refused until a flush works again. The last one failed: " + flush_error_.message());
     } else if (!is_delete(next.call) && puts_must_wait()) {
       if (!shared_.options.manual && flush_error_.ok()) break;
       // A wait could last for ever.
@@ -179,7 +179,12 @@ bool Committer::wants_flush() const {
   if (!has_unsealed() || sealed_.size() >= kMaxSealed) return false;
   const bool old_removal = first_removal_ms_.has_value() &&
                            shared_.env.clock.steady_ms() >= *first_removal_ms_ + shared_.options.purge_age_ms;
-  return memtable_is_full() || old_removal || (memory_is_short_ && memtable_bytes_ > 0);
+  // Puts are refused until a flush has worked, and a refused put asks for nothing. So the flush must
+  // come by itself. Jobs waits kRetryAfterMs between two tries. A sealed memtable is tried by Jobs.
+  const bool after_full_disk = flush_needs_space() && sealed_.empty() && !VW_PLANT("engine.full_disk_refuses_for_ever");
+  // A smaller gain would only make many small segments.
+  const bool gives_memory = memory_is_short_ && state_.bytes_for_flush() >= shared_.options.memory_budget / 64;
+  return memtable_is_full() || old_removal || after_full_disk || gives_memory;
 }
 
 Status Committer::seal_memtable() {
@@ -188,7 +193,7 @@ Status Committer::seal_memtable() {
   const uint64_t number = shared_.take_file_number();
   auto next = log_.rotate(shared_.env.fs, shared_.folder, number);
   if (next.status().code() == Code::kResourceExhausted) {
-    disk_full_ = true;  // a flush that cannot begin has failed too
+    flush_error_ = next.status();  // a flush that cannot begin has failed too
     return next.status();
   }
   VW_TRY(stop_on(next.status()));
@@ -249,7 +254,6 @@ Status Committer::publish_flush(FlushResult& flush) {
   const Status published = publish_manifest(std::move(next));
   VW_TRY(published);
   // From here on the new files count. Only now may the old ones disappear.
-  disk_full_ = false;
   flush_error_ = {};
   sealed_.pop_front();
   leave_flush(shared_, flush);
@@ -265,7 +269,6 @@ Status Committer::publish_flush(FlushResult& flush) {
 
 Status Committer::note_failed_flush(const Status& error) {
   flush_error_ = error;
-  disk_full_ = error.code() == Code::kResourceExhausted;
   return delete_files();
 }
 

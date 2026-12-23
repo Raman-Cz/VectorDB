@@ -6,6 +6,7 @@
 
 #include "base/plant.h"
 #include "engine/database.h"
+#include "engine/no_throw.h"
 #include "engine/target_folder.h"
 #include "wal/wal.h"
 
@@ -16,7 +17,7 @@ constexpr uint64_t kPiece = uint64_t{1} << 20;
 
 class Backup {
  public:
-  Backup(Shared& shared, TargetFolder& target) : shared_(shared), fs_(shared.env.fs), target_(target) {}
+  Backup(Shared& shared, TargetFolder& target) : shared_(shared), fs_(shared.outside.fs), target_(target) {}
 
   Status copy(const FileHold& hold) {
     if (VW_PLANT("engine.backup_manifest_first")) VW_TRY(store::publish_manifest(fs_, target_.path(), hold.manifest()));
@@ -39,7 +40,7 @@ class Backup {
     options.manual = true;  // no threads
     options.lock_note = "check of a new backup";
     const std::string where = "the check of the copy";
-    auto copy = Database::open(shared_.env, target_.path(), options);
+    auto copy = Database::open(shared_.outside, target_.path(), options);
     if (!copy.ok()) return copy.status().with_context(where);
     const Status checked = check_copy(*copy.value(), seq);
     const Status closed = copy.value()->close();  // also after a fault, because the files go away then
@@ -93,15 +94,16 @@ class Backup {
 }  // namespace
 
 Status backup_files(Shared& shared, std::shared_ptr<const FileHold> hold, const std::string& target) {
-  VW_ASSIGN(TargetFolder folder, TargetFolder::claim(shared.env.fs, shared.folder, target));
+  VW_ASSIGN(TargetFolder folder, TargetFolder::claim(shared.outside.fs, shared.folder, target));
   const uint64_t seq = hold->seq();
   Backup backup(shared, folder);
-  Status status = backup.copy(*hold);
-  hold.reset();  // the check can take long, and it does not read the source
-  if (status.ok()) {
+  const Status status = no_throw([&] {
+    const Status copied = backup.copy(*hold);
+    hold.reset();  // the check can take long, and it does not read the source
+    if (!copied.ok()) return copied;
     folder.release_lock();
-    status = backup.open_and_check(seq);
-  }
+    return backup.open_and_check(seq);
+  });
   if (status.ok()) return status;
   if (VW_PLANT("engine.backup_fault_stops_source")) shared.health.stop_writing(status);
   return folder.give_up(status.with_context("no backup was made"));

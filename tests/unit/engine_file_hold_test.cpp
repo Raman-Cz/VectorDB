@@ -172,13 +172,15 @@ TEST_CASE("holds during writes and flushes are all consistent" * doctest::timeou
   Shared shared(env, "db", options);
   Opened opened = must(open_folder(shared));
   Jobs jobs(shared, std::move(opened.committer));
+  jobs.start();
   must(jobs.write(CreateCall{docs_spec()}, Durability::kDisk));
   std::atomic<bool> stop{false};
   std::thread writer([&] {
     const auto schema = jobs.view().get()->snapshot.collections.at("docs")->schema;
     for (int n = 0; !stop; ++n) {
       // Both rows change in one request, so a consistent copy never shows two different numbers.
-      Call call = must(make_put(*schema, {numbered_row("a", n), numbered_row("b", n), numbered_row("n" + std::to_string(n), n)}));
+      RequestMemory memory(shared);
+      Call call = must(make_put(*schema, {numbered_row("a", n), numbered_row("b", n), numbered_row("n" + std::to_string(n), n)}, memory));
       must(jobs.write(std::move(call), Durability::kOs));
     }
   });

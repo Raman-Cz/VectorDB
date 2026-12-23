@@ -6,6 +6,7 @@
 #include "base/plant.h"
 #include "engine/catalog.h"
 #include "engine/database.h"
+#include "engine/no_throw.h"
 #include "engine/salvage_fs.h"
 #include "engine/salvage_segment.h"
 #include "engine/salvage_source.h"
@@ -126,17 +127,25 @@ Result<uint64_t> write_new_database(Env& env, const std::string& source, TargetF
 
 }  // namespace
 
-Result<SalvageReport> salvage(Env& env, const std::string& source, const std::string& target) {
-  const std::string folder = without_last_slashes(source);
+namespace {
+
+Result<SalvageReport> salvage_folder(Env& env, const std::string& source, const std::string& target) {
+  VW_ASSIGN(const std::string folder, env.fs.full_path(without_last_slashes(source)));
   const auto lock = look_lock(env.fs, folder);  // without a LOCK file, nobody has it open
   if (!lock.ok() && lock.status().code() != Code::kNotFound && !VW_PLANT("engine.salvage_of_open_source")) return lock.status();
   VW_ASSIGN(TargetFolder claimed, TargetFolder::claim(env.fs, folder, target));
   Problems problems;
   SalvageWriter writer(problems);
-  const auto rows = write_new_database(env, folder, claimed, writer, problems);
+  const auto rows = no_throw([&] { return write_new_database(env, folder, claimed, writer, problems); });
   if (rows.ok()) return SalvageReport{rows.value(), problems.take()};
   writer.close();
   return claimed.give_up(rows.status().with_context("nothing was salvaged"));
+}
+
+}  // namespace
+
+Result<SalvageReport> salvage(Env& env, const std::string& source, const std::string& target) {
+  return no_throw([&] { return salvage_folder(env, source, target); });
 }
 
 }  // namespace vw

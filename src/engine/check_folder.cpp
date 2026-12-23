@@ -7,6 +7,7 @@
 #include "base/plant.h"
 #include "engine/check.h"
 #include "engine/database.h"
+#include "engine/no_throw.h"
 #include "engine/read_only_fs.h"
 #include "engine/recovery.h"
 #include "engine/request.h"
@@ -158,10 +159,8 @@ class FolderChecker {
   std::vector<std::string> notes_;
 };
 
-}  // namespace
-
-Result<CheckReport> check_folder(Env& env, const std::string& folder) {
-  const std::string path = without_last_slashes(folder);
+Result<CheckReport> check_closed_folder(Env& env, const std::string& folder) {
+  VW_ASSIGN(const std::string path, env.fs.full_path(without_last_slashes(folder)));
   const auto lock = look_lock(env.fs, path);  // without a LOCK file, nobody has it open
   if (lock.status().code() == Code::kLocked && !VW_PLANT("engine.check_of_open_folder")) {
     return Status(Code::kLocked, lock.status().message() + ". A server that runs checks its own files: POST /v1/admin/check");
@@ -173,6 +172,12 @@ Result<CheckReport> check_folder(Env& env, const std::string& folder) {
   options.manual = true;  // no threads
   Shared shared(view, path, options);
   return FolderChecker(shared).run();
+}
+
+}  // namespace
+
+Result<CheckReport> check_folder(Env& env, const std::string& folder) {
+  return no_throw([&] { return check_closed_folder(env, folder); });
 }
 
 }  // namespace vw

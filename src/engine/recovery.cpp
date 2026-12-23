@@ -200,13 +200,6 @@ class Opening {
     return {};
   }
 
-  static uint64_t stored_bytes(const StoredRow& row) {
-    uint64_t bytes = row.id.size() + row.metadata.size();
-    for (const StoredVector& vector : row.vectors) bytes += vector.values.size() * sizeof(float);
-    for (const StoredText& text : row.texts) bytes += text.text.size();
-    return bytes;
-  }
-
   // A backup has the secret and the file numbers of its original. With steps of 1, both would reach
   // the same epochs, and old groups of the original could look valid in a new log of the backup.
   uint64_t epoch_step() {
