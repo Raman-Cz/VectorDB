@@ -15,25 +15,44 @@ from bench.common.dataset import FILTERS
 from bench.common.scores import rate_at_recall
 
 RECALLS = (0.90, 0.95, 0.99)
-REPEATED = {"again": "at the end of the first stage", "end": "at the end of everything"}
+REPEATED = {"again": "end of the first stage", "end": "end of the last stage"}
 IN_PROCESS = ("vecwell-library", "chroma", "lancedb", "hnswlib-neon")
 
 
 def main() -> None:
     out = pathlib.Path(sys.argv[1])
     lines = [json.loads(line) for line in (out / "raw.jsonl").read_text(encoding="utf-8").splitlines()]
-    text = "\n\n".join(section for section in sections(lines) if section) + "\n"
+    file = out / "corrections.json"
+    corrections = json.loads(file.read_text(encoding="utf-8")) if file.exists() else []
+    text = "\n\n".join(section for section in sections(lines, corrections) if section) + "\n"
     (out / "report.md").write_text(text, encoding="utf-8")
     print(text)
 
 
 def latest(lines: list[dict]) -> list[dict]:
-    """A job that was stopped is measured again from its first part. Only its last line counts."""
-    return list({(l["round"], l["data"], l["part"], l["product"], l["variant"]): l for l in lines}.values())
+    """A job that was stopped is measured again from its first part. Only its last line counts. In the order of time."""
+    found: dict[tuple, dict] = {}
+    for line in lines:
+        found.pop(key(line), None)
+        found[key(line)] = line
+    return list(found.values())
 
 
-def sections(all_lines: list[dict]) -> Iterable[str]:
-    lines = latest(all_lines)
+def key(line: dict) -> tuple:
+    return line["round"], line["data"], line["part"], line["product"], line["variant"]
+
+
+def correct(lines: list[dict], corrections: list[dict]) -> list[dict]:
+    """raw.jsonl keeps what the program wrote, also a value that we later found to be wrong. The right value and
+    the reason are in corrections.json. Each correction must fit exactly one line."""
+    values = {key(c): c["values"] for c in corrections}
+    if len(values) < len(corrections) or not values.keys() <= {key(line) for line in lines}:
+        raise ValueError("corrections.json names a line twice, or a line that does not exist")
+    return [{**line, **values.get(key(line), {})} for line in lines]
+
+
+def sections(all_lines: list[dict], corrections: list[dict]) -> Iterable[str]:
+    lines = correct(latest(all_lines), corrections)
     good = [line for line in lines if "failed" not in line and line["round"] not in REPEATED]
     if any(line["trial"] for line in lines):
         yield "**This is a trial on a busy machine. The numbers mean nothing.**"
@@ -45,8 +64,8 @@ def sections(all_lines: list[dict]) -> Iterable[str]:
     yield resources_table(good)
     yield writes_table(good)
     yield safety_table(good)
-    for when in REPEATED:
-        yield drift(lines, when)
+    yield over_time(lines)
+    yield corrected(corrections)
     yield failures(all_lines)
 
 
@@ -133,21 +152,27 @@ def safety_table(lines: list[dict]) -> str:
     return table("Safety", note, ["Product", "Setting", "What a confirmation means", "Calls for 100 rows"], rows)
 
 
-def drift(lines: list[dict], when: str) -> str:
-    """The first measurement and its repetition."""
-    again = {line["part"]: line for line in lines if line["round"] == when and "failed" not in line}
-    if "search" not in again or "load" not in again:
+def over_time(lines: list[dict]) -> str:
+    """The first product is measured once more at the end of the first stage and at the end of the last one. All its
+    measurements side by side, in the order of time: a repeated round can come after them."""
+    name = next((subject(line) for line in lines if line["round"] in REPEATED), None)
+    loads, searches = ({line["round"]: line for line in lines if line["part"] == part and subject(line) == name and "failed" not in line}
+                       for part in ("load", "search"))
+    times = [when for when in searches if when in loads]
+    if not times:
         return ""
-    name = subject(again["search"])
-    first = {part: next((l for l in lines if l["round"] == 0 and l["part"] == part and subject(l) == name and "failed" not in l), None) for part in again}
-    if first["search"] is None or first["load"] is None:
-        return ""
-    pairs = [("load, seconds until settled", first["load"]["settled_s"], again["load"]["settled_s"])]
-    for before, after in zip(first["search"]["search"], again["search"]["search"]):
-        pairs.append((f"search, {before['clients']} clients, {before['effort']}: queries per second", before["rate"], after["rate"]))
-    rows = [[what, f"{a:,.1f}", f"{b:,.1f}", f"{(b / a - 1) * 100:+.0f}%"] for what, a, b in pairs]
-    return table(f"The first measurement again, {REPEATED[when]}", f"{name}. A large difference means: the machine changed, for example through heat.",
-                 ["What", "At the start", "Later", "Change"], rows)
+    rows = [["load, seconds until settled", *(f"{loads[when]['settled_s']:.1f}" for when in times)],
+            ["rows without an index", *(f"{loads[when]['rows_without_index']:,}" for when in times)]]
+    for i, first in enumerate(searches[times[0]]["search"]):
+        rows.append([f"{first['clients']} clients, {first['effort']}: queries per second", *(f"{searches[when]['search'][i]['rate']:,.0f}" for when in times)])
+    return table("The same measurement at different times", f"{name}, from the first to the last. If the numbers fall from left to right, the machine changed, "
+                 "for example through heat.", ["What", *(REPEATED.get(when, f"round {when}") for when in times)], rows)
+
+
+def corrected(corrections: list[dict]) -> str:
+    rows = [[subject(c), f"{c['part']}, round {c['round']}", ", ".join(f"{name}: {value:,}" for name, value in c["values"].items())] for c in corrections]
+    reasons = " ".join(dict.fromkeys(c["reason"] for c in corrections))
+    return table("Corrected after the run", f"raw.jsonl still has the wrong values. The tables above use these. {reasons}", ["Product", "Part", "Right value"], rows)
 
 
 def failures(lines: list[dict]) -> str:

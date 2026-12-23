@@ -6,7 +6,8 @@ import sys
 import tempfile
 import unittest
 
-from bench.compare.report import failures, latest, recall_cell
+from bench.compare.products.vecwell import share_without_graph
+from bench.compare.report import correct, corrected, failures, latest, over_time, recall_cell
 from bench.compare.run import MAIN_PRODUCTS, STAGES, VARIANTS, Runner, plan
 
 JOB = {"round": 0, "data": "small", "parts": ["load", "search", "write"], "product": "qdrant", "variant": "default"}
@@ -121,6 +122,51 @@ class PrivatePaths(WithFolders):
         self.assertIn("<work>/qdrant", written)
         for private in (str(pathlib.Path.home()), str(self.options.work), sys.prefix):
             self.assertNotIn(private, written)
+
+
+def measured(part: str, round_, rate: float) -> dict:
+    line = {**JOB, "part": part, "round": round_, "settled_s": rate, "rows_without_index": 7}
+    return {**line, "search": [{"clients": 1, "effort": 10, "rate": rate}]}
+
+
+class OverTime(unittest.TestCase):
+    def test_a_repeated_round_stands_where_it_was_measured(self):
+        lines = [measured(part, when, rate) for when, rate in ((0, 1.0), (1, 2.0), ("end", 3.0), (0, 4.0)) for part in ("load", "search")]
+        table = over_time(latest(lines))
+        self.assertIn("| What | round 1 | end of the last stage | round 0 |", table)
+        self.assertIn("queries per second | 2 | 3 | 4 |", table)
+
+    def test_only_rounds_with_a_load_and_a_search_count(self):
+        lines = [measured("load", 0, 1.0), measured("load", "end", 2.0), measured("search", "end", 2.0)]
+        self.assertIn("| What | end of the last stage |", over_time(lines))
+        self.assertEqual(over_time(lines[:2]), "")
+        self.assertEqual(over_time([measured("load", 0, 1.0), measured("search", 0, 1.0)]), "")
+
+
+class Corrections(unittest.TestCase):
+    right = {**JOB, "part": "load", "values": {"rows_without_index": 9001}, "reason": "the estimate forgot a segment"}
+
+    def test_a_correction_changes_one_line_and_is_listed(self):
+        lines = correct([measured("load", 0, 1.0), measured("load", 1, 1.0)], [self.right])
+        self.assertEqual([line["rows_without_index"] for line in lines], [9001, 7])
+        self.assertIn("rows_without_index: 9,001 |", corrected([self.right]))
+        self.assertEqual(corrected([self.right, {**self.right, "round": 1}]).count("the estimate forgot a segment"), 1)
+        self.assertEqual(corrected([]), "")
+
+    def test_a_correction_that_fits_no_line_or_comes_twice_is_an_error(self):
+        for lines, corrections in (([measured("load", 1, 1.0)], [self.right]), ([measured("load", 0, 1.0)], [self.right] * 2)):
+            with self.assertRaises(ValueError):
+                correct(lines, corrections)
+
+
+class RowsWithoutGraph(unittest.TestCase):
+    def test_the_smallest_segments_are_the_ones_without_a_graph(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = pathlib.Path(name)
+            self.assertEqual(share_without_graph(folder, 0), 0.0)
+            for file, size in (("3.seg", 700), ("5.seg", 100), ("7.seg", 200), ("8.graph", 5000)):
+                (folder / file).write_bytes(bytes(size))
+            self.assertEqual([share_without_graph(folder, n) for n in (0, 1, 2, 3)], [0.0, 0.1, 0.3, 1.0])
 
 
 class RecallCell(unittest.TestCase):

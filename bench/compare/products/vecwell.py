@@ -122,6 +122,12 @@ class Library:
         return orjson.loads(text)
 
 
+def share_without_graph(folder: pathlib.Path, without_graph: int) -> float:
+    """The share of the stored rows in the segments without a graph. These are always the smallest ones."""
+    sizes = sorted(file.stat().st_size for file in folder.glob("*.seg"))
+    return sum(sizes[:without_graph]) / sum(sizes) if sizes else 0.0
+
+
 class VecwellProduct(Product):
     safety_levels = SAFETY
     last_stats = None
@@ -146,14 +152,13 @@ class VecwellProduct(Product):
         return before == self.last_stats
 
     def rows_without_index(self) -> int:
-        """An estimate, because the stats do not say it: all requests of a load have the same size, and
-        the newest requests (up to 64 MiB) are only in memory and in the log. After the next open, they
-        become a segment, and a graph if there are 100,000 rows or more."""
+        """An estimate, because the stats do not say it. Two kinds of rows have no graph: the newest ones
+        (up to 64 MiB), which are only in memory and in the log, and those in a segment with less than
+        100,000 rows. All requests of a load have the same size, and so have all rows in a segment."""
         stats = self.admin("stats")
         docs = stats["collections"]["docs"]
-        if docs["graphs"] == 0:
-            return docs["rows"]
-        return round(docs["rows"] * (stats["seq"] - stats["flushed_seq"]) / stats["seq"])
+        stored = docs["rows"] * stats["flushed_seq"] / stats["seq"]
+        return round(docs["rows"] - stored + stored * share_without_graph(self.folder, docs["segments"] - docs["graphs"]))
 
     def describe(self) -> dict:
         commit = subprocess.run(["git", "-C", str(REPOSITORY), "rev-parse", "HEAD"], capture_output=True, text=True, check=True)

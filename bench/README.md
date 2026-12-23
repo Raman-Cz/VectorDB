@@ -36,6 +36,8 @@ $W/venv/bin/python -m bench.crash.report <file.jsonl>... > bench/results/<date>/
   stops if they do not. If they used more than 15% *during* a measurement, it counts as failed, and the same command
   repeats it. The rule never looks at the result. `--trial` skips both rules, and such numbers cannot go into
   `bench/results`.
+- `raw.jsonl` is never edited. If a value in it turns out to be wrong, `corrections.json` beside it names the right one and
+  the reason, and the report lists it.
 - After a stop, start the same command again. It goes on where it ended and repeats what failed. The report lists each
   failure, also a repaired one.
 - The run has stages: `main` (load and search: vecwell, Qdrant, hnswlib), `filter`, `write`, `others` (Chroma, LanceDB),
@@ -80,6 +82,8 @@ None of it is in this repository. FiQA was the other candidate. We took SciFact,
 - **Equal safety.** On macOS, vecwell uses `F_FULLFSYNC` for each write, which empties the cache of the drive. Qdrant uses
   `msync` and Chroma `fsync`, which do not. So single writes are slower in vecwell here, but the promise is stronger.
 - **Large data.** All data fits in memory. Qdrant and LanceDB can work with more data than memory, vecwell cannot.
+- **The layout of the files.** vecwell scans segments below 100,000 rows, and their size depends on the order in which the
+  requests arrive. In the first run, 10,000 more scanned rows cost about 35 microseconds for each query.
 - **Long vectors in the speed test.** GloVe has 50 numbers. With 768 or more, the cost of one comparison dominates.
 - **Correlated filters.** Our filter is random, which is the easy case. A tenant whose rows lie close together is harder.
 - **Changing data.** Searches run alone. We do not measure them while rows are written or deleted.
