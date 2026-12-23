@@ -16,7 +16,7 @@ using nlohmann::json;
 struct World : Machine {
   explicit World(const Options& the_options = manual_options()) : Machine(1, the_options) {
     REQUIRE_OK(open());
-    service.emplace(db);
+    service.emplace(env, db);
   }
   ~World() { service.reset(); }
 
@@ -48,7 +48,7 @@ struct World : Machine {
     service.reset();  // it also owns the database
     process_kill();
     REQUIRE_OK(open());
-    service.emplace(db);
+    service.emplace(env, db);
   }
 
   // The collection of the examples in docs/API.md, with 2 numbers in a vector.
@@ -58,15 +58,6 @@ struct World : Machine {
                                {"default_vector", "v1"},
                                {"text", {"body"}},
                                {"fields", {{"tenant", "string"}, {"year", "int"}}}});
-  }
-
-  // merge, purge, check, backup and salvage are built by other authors. A test that needs one of
-  // them asks here. It starts to work by itself on the day when the engine has the call.
-  bool waits_for_engine(std::string_view name, const json& body = json::object()) {
-    const service::Answer answer = service->call(name, body.dump());
-    if (answer.json.find("is not in this version yet") == std::string::npos) return false;
-    MESSAGE("WAITS FOR THE ENGINE: ", std::string(name));
-    return true;
   }
 
   std::optional<service::Service> service;

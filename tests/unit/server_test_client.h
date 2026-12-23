@@ -39,11 +39,21 @@ inline sockaddr_in local_address(int port) {
   address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   return address;
 }
-inline const sockaddr* as_sockaddr(const sockaddr_in& address) { return static_cast<const sockaddr*>(static_cast<const void*>(&address)); }
+inline sockaddr_in6 local_address_6(int port) {
+  sockaddr_in6 address{};
+  address.sin6_family = AF_INET6;
+  address.sin6_port = htons(static_cast<uint16_t>(port));
+  address.sin6_addr = in6addr_loopback;
+  return address;
+}
+template <typename Address>
+const sockaddr* as_sockaddr(const Address& address) { return static_cast<const sockaddr*>(static_cast<const void*>(&address)); }
+
+enum class Loopback { kIpv4, kIpv6 };
 
 class RawClient {
  public:
-  explicit RawClient(int port) : socket_(::socket(AF_INET, SOCK_STREAM, 0)) {
+  explicit RawClient(int port, Loopback way = Loopback::kIpv4) : socket_(::socket(way == Loopback::kIpv4 ? AF_INET : AF_INET6, SOCK_STREAM, 0)) {
     REQUIRE(socket_ >= 0);
     timeval limit{20, 0};
     ::setsockopt(socket_, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
@@ -52,7 +62,9 @@ class RawClient {
     ::setsockopt(socket_, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
 #endif
     const sockaddr_in address = local_address(port);
-    connected_ = ::connect(socket_, as_sockaddr(address), sizeof address) == 0;
+    const sockaddr_in6 address_6 = local_address_6(port);
+    connected_ = (way == Loopback::kIpv4 ? ::connect(socket_, as_sockaddr(address), sizeof address)
+                                         : ::connect(socket_, as_sockaddr(address_6), sizeof address_6)) == 0;
   }
   ~RawClient() { ::close(socket_); }
   RawClient(const RawClient&) = delete;
@@ -121,12 +133,33 @@ class RawClient {
   std::string buffer_;
 };
 
+// No test may open a server that other machines can reach, also not one with a planted bug. A new
+// file gets the lowest free number, so the first numbers are enough.
+inline void end_if_others_can_reach_us() {
+  for (int file = 0; file < 4096; ++file) {
+    int listens = 0;
+    socklen_t size = sizeof listens;
+    if (::getsockopt(file, SOL_SOCKET, SO_ACCEPTCONN, &listens, &size) != 0 || listens == 0) continue;
+    sockaddr_storage address{};
+    size = sizeof address;
+    if (::getsockname(file, static_cast<sockaddr*>(static_cast<void*>(&address)), &size) != 0) continue;
+    const void* bytes = &address;
+    const bool local = address.ss_family == AF_INET ? static_cast<const sockaddr_in*>(bytes)->sin_addr.s_addr == htonl(INADDR_LOOPBACK)
+                       : address.ss_family == AF_INET6 ? IN6_IS_ADDR_LOOPBACK(&static_cast<const sockaddr_in6*>(bytes)->sin6_addr) != 0
+                                                       : address.ss_family == AF_UNIX;
+    if (local) continue;
+    std::fputs("a server of this test listened on another address than 127.0.0.1 and [::1]\n", stderr);
+    ::_exit(1);
+  }
+}
+
 // A server on a simulated disk and clock, on a free port.
 struct ServerWorld {
   explicit ServerWorld(server::ServerOptions options = {}) {
     options.port = 0;
     options.database = manual_options();
     server = must(server::HttpServer::start(env, "db", options));
+    end_if_others_can_reach_us();
     port = std::stoi(server->address().substr(server->address().rfind(':') + 1));
     host = "127.0.0.1:" + std::to_string(port);
   }

@@ -30,6 +30,7 @@
 //
 // A row is dropped only if the upper end of its range is below the k-th best lower end. Then k
 // rows have a strictly higher float score, so no rule for equal scores can bring it back.
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>

@@ -14,6 +14,10 @@ void add_number(std::set<uint64_t>& numbers, uint64_t number) {
 
 }  // namespace
 
+void SimFs::stop() {
+  std::lock_guard guard(mutex_);
+  stopped_ = true;
+}
 void SimFs::crash_at(uint64_t number) {
   std::lock_guard guard(mutex_);
   add_number(crash_at_, number);

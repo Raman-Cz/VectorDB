@@ -7,8 +7,7 @@
 namespace vw::service {
 namespace {
 
-// One filter within the limits can take 3 s for a single row, and a user forgets to set a limit.
-// So a search always has one.
+// One filter within the limits can take 3 s for a single row.
 constexpr uint32_t kDefaultTimeLimitMs = 10'000;
 
 const char* name_of(Method method) {
@@ -33,15 +32,6 @@ Status read_names(Fields& fields, SearchRequest& request) {
   return {};
 }
 
-Status read_time_limit(Fields& fields, SearchRequest& request) {
-  request.time_limit_ms = VW_PLANT("service.no_default_time_limit") ? 0 : kDefaultTimeLimitMs;
-  const bool given = fields.has("time_limit_ms");
-  VW_TRY(fields.read("time_limit_ms", request.time_limit_ms));
-  // For the engine, 0 means no limit.
-  if (given && request.time_limit_ms == 0) return invalid("'time_limit_ms' must be at least 1");
-  return {};
-}
-
 void write_hit(JsonWriter& out, const SearchHit& hit, Include include) {
   out.begin_object();
   write_row_members(out, hit.row, include);
@@ -53,6 +43,14 @@ void write_hit(JsonWriter& out, const SearchHit& hit, Include include) {
 
 }  // namespace
 
+Status read_time_limit(Fields& fields, uint32_t& limit_ms) {
+  const bool given = fields.has("time_limit_ms");
+  VW_TRY(fields.read("time_limit_ms", limit_ms));
+  // For the engine, 0 means no limit.
+  if (given && limit_ms == 0) return invalid("'time_limit_ms' must be at least 1");
+  return {};
+}
+
 CallResult search(Call& call) {
   SearchRequest request;
   VW_TRY(call.fields.read("vector", request.vector));
@@ -61,14 +59,15 @@ CallResult search(Call& call) {
   VW_TRY(call.fields.read("k", request.k));
   VW_TRY(call.fields.read("exact", request.exact));
   VW_TRY(call.fields.read("effort", request.effort));
-  VW_TRY(read_time_limit(call.fields, request));
+  request.time_limit_ms = VW_PLANT("service.no_default_time_limit") ? 0 : kDefaultTimeLimitMs;
+  VW_TRY(read_time_limit(call.fields, request.time_limit_ms));
   VW_TRY(read_include(call.fields, request.include));
   if (std::optional<Json> json = call.fields.take("filter")) {
     VW_ASSIGN(request.filter, to_filter(std::move(*json)));
   }
   VW_TRY(call.fields.finish());
 
-  JsonWriter out;
+  JsonWriter out(call.memory);
   out.begin_object();
   out.key("results");
   out.begin_list();
@@ -76,10 +75,9 @@ CallResult search(Call& call) {
   const TakeHit take = [&](const SearchHit& hit) {
     write_hit(out, hit, request.include);
     ++returned;
-    return out.size() <= kMaxAnswer;
+    return out.stopped_by() == JsonWriter::Limit::kNone;
   };
   VW_ASSIGN(const SearchResponse response, call.database.search(call.collection, request, take));
-  if (out.size() > kMaxAnswer) return answer_too_large("Use a smaller 'k'");
   out.end_list();
   out.member("returned", returned);
   out.member("expected", response.expected);
@@ -90,7 +88,7 @@ CallResult search(Call& call) {
   out.member("unknown_fields", response.unknown_fields);
   out.member("seq", response.seq);
   out.end_object();
-  return out.take();
+  return finish(out, "Use a smaller 'k', or leave out vectors or text with 'include'");
 }
 
 }  // namespace vw::service

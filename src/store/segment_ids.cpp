@@ -19,7 +19,8 @@ Result<std::vector<uint32_t>> build_id_table(uint32_t rows, const std::function<
         return invalid("the rows " + std::to_string(other) + " and " + std::to_string(row) + " have the same id");
       }
       if (++steps > limit && !VW_PLANT("store.id_steps_not_limited")) {
-        return invalid("the ids collide on purpose: their table needs more than " + std::to_string(limit) + " steps for " +
+        return invalid("the ids collide on purpose: their table needs more than " + std::to_string(limit) +
+                       " steps for " +
                        std::to_string(rows) + " rows");
       }
     }

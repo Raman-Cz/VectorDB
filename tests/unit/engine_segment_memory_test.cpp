@@ -1,4 +1,5 @@
 // What a segment says it holds, against the real heap.
+#include <algorithm>
 #include <random>
 
 #include "engine_test_heap.h"

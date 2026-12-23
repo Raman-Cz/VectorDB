@@ -5,9 +5,10 @@ If the code and this file disagree, one of them has a bug.
 
 ## 1. Rules for every call
 
-- The server listens on `http://127.0.0.1:7431`. `vecwell serve <folder> --port 8000` takes another port.
+- The server listens on `http://127.0.0.1:7431`. `vecwell serve <folder> --port 8000` takes another port. If the machine has IPv6, the server has the same port on `[::1]` too.
 - Bodies are JSON in UTF-8. The path prefix is `/v1`.
-- An empty body means `{}`. An address with a part behind `?` is refused.
+- An empty body means `{}`.
+- An address with a part behind `?`, or with `%`, `\`, `//`, `..` or a byte outside of printable ASCII, is refused. No name of a collection needs one of them. A slash at the end makes another address: `/v1/collections/docs/` is `not_found`.
 - **Verbs:** `put` (add or replace a row), `set` (change parts of a row), `get`, `list`, `delete`, `search`.
 - Unknown keys in a body are refused. A typo must not be ignored.
 - Numbers must be finite. NaN and infinity are refused.
@@ -129,12 +130,13 @@ Answer: `{"seq": 912, "epoch": 3, "durability": "disk", "inserted": 1, "replaced
 ```json
 {"filter": {"eq": ["tenant", "t1"]}, "missing_vector": "v2", "limit": 100, "after": "a", "include": ["text"]}
 ```
-Answer: `{"rows": [], "next": "k", "total": 1200, "seq": 914}`
+Answer: `{"rows": [], "next": "k", "total": 1200, "unknown_fields": [], "seq": 914}`
 
 - Rows come in id order (by bytes). `after` is the last id of the page before. `next` is null if no more row matches.
 - **A page can have fewer rows than `limit`.** It ends after the row that brings the answer to 16 MiB, so it always has at least one. Only `next` says if more rows exist.
 - A `get` or a `search` whose answer passes 64 MiB gives `too_large`. Ask for fewer rows, or leave out vectors or text with `include`.
 - `get` gives one answer for each id of the request, also if an id is repeated. An id that no row can have is an error.
+- `unknown_fields` has the names in the filter that no schema declares and that no stored row has. Look at it if a page is empty: a name can have a typo.
 - A row that exists during the whole listing appears exactly once, also when merges run.
 
 ## 5. Searching
@@ -208,7 +210,7 @@ Answer
 | Call | Body | Answer |
 |---|---|---|
 | `GET /v1/stats` | | see below |
-| `GET /v1/health` | | `{"state": "ready"}` or `{"state": "read_only"}`, both with HTTP 200 |
+| `GET /v1/health` | | `{"state": "ready"}`, `{"state": "read_only"}` or `{"state": "folder_gone"}`, all with HTTP 200 |
 | `POST /v1/collections/docs/quality` | `{"samples": 100, "k": 10, "field": "v1"}` or `{"queries": [[0.1, 0.2]], "k": 10}` | see below |
 | `POST /v1/admin/flush` | `{}` | `{"seq": 914}` |
 | `POST /v1/admin/merge` | `{}` | `{}`. Starts merges and answers at once |
@@ -223,20 +225,26 @@ Answer
  "recovery": {"replayed_requests": 12, "dropped_bytes": 40, "dropped_file": "00000007.wal", "dropped_at": 8192,
               "removed_orphans": 0, "damaged_graphs": 0},
  "memory": {"used": 52428800, "budget": 4294967296, "waiting_memtables": 0},
+ "job_error": null, "old_files": 0,
  "collections": {"docs": {"rows": 1200, "deleted_rows": 30, "segments": 2, "graphs": 1, "untrusted_graphs": 0,
                           "rows_with_vector": {"v1": 1200}}}}
 ```
-- If `state` is `read_only`, the key `reason` says why.
+- If `state` is not `ready`, the key `reason` says why.
+- `folder_gone` means that somebody deleted, moved or replaced the folder of the running database. Its files stay open, so all calls still answer, but new writes are lost when the program ends. Read the rows that you need, write them to another database, and stop the program.
 - `dropped_file` and `dropped_at` are only there if `dropped_bytes` is not 0.
+- `job_error` says why the last merge, graph build or step of a purge failed. It is null if it worked. The database tries again by itself.
+- `old_files` is the number of old files that wait for their removal, because a backup reads them or the disk refused it. They can hold deleted rows.
 
 **Quality** measures the recall of the graph against an exact scan.
 ```json
 {"recall": 0.991, "range": [0.984, 0.995], "lowest_5_percent": 0.9,
- "sample_size": 100, "enough_data": true, "graph_searches": 100,
+ "sample_size": 100, "enough_data": true, "stopped_early": false, "graph_searches": 100,
  "queries_from": "stored_rows", "field": "v1", "k": 10}
 ```
 - `field` is the vector field. Without it, the report takes the default field. `samples` is 1 to 10,000, and 100 if you leave it out.
 - `range` holds the true recall with a probability of 95%. `lowest_5_percent` is the recall that 95% of the queries reach.
+- `time_limit_ms` is at least 1, and 30,000 if you leave it out. When the time is over, the report ends: `stopped_early` is true, and `sample_size` says how many queries it really compared.
+- At most 2 reports run at once. The next one gets `resource_exhausted`.
 - `enough_data` is false below 100 queries. Without any query, `recall`, `range` and `lowest_5_percent` are null.
 - If `graph_searches` is 0, no search used a graph, so the recall of 1 says nothing about graphs.
 - Give your own `queries` if you can (`queries_from` is then `request`). Stored rows are easier to find than real questions.
@@ -287,8 +295,12 @@ The server also has limits for time and for the number of clients.
 | Time to take one answer | 30 s |
 | Requests in work at once | 128. The next one gets `resource_exhausted`. `health` and `stats` always answer |
 | Bodies in memory at once | 256 MiB. The next one gets `resource_exhausted` |
+| Answers in memory at once | 512 MiB. An answer that needs more gets `resource_exhausted` |
+
+Answers with rows or collections count from their first byte until the client has them. The others are small and always come: `health`, `stats`, errors, and the answers of writes. A write has happened when its answer is made, so no limit can refuse this answer.
 
 A request must say its size in `Content-Length`. A chunked body is refused.
+After a refusal, the server closes the connection. Before that, it reads and drops the rest of the body for at most 2 s, so that the client can read the refusal.
 
 A value above a limit gives `too_large`. A value below the lowest one, or an `effort` outside of its range, gives `invalid_argument`.
 Every node of a filter counts as one part, also `and`, `or` and `not`.
@@ -297,12 +309,17 @@ Python's `put_many` splits a large list into several requests. It is not one ato
 
 ## 9. Local server safety
 
-1. The server listens on `127.0.0.1` only. v0.1 has no option for another address.
+1. The server listens on `127.0.0.1` and `[::1]` only. v0.1 has no option for another address. If another program has the port on one of the two, the server does not start. Without this rule, that program would get the requests for `localhost`, and the key in them.
 2. A request whose `Host` is not `127.0.0.1`, `localhost` or `[::1]` with our port is refused.
-3. A request with an `Origin` header that is not our own address is refused.
-4. A request with `Sec-Fetch-Site: cross-site` or `same-site` is refused.
+3. A request from a web page is refused. A browser names the page in `Origin` or in `Sec-Fetch-Site`. Only `Sec-Fetch-Site: none` passes, which means that the user typed the address.
+4. With `--dashboard`, the page of the server itself passes too. Such a request has `Sec-Fetch-Site: same-origin`, and its `Origin` is `http://` and the exact text of `Host`. A read may leave out `Origin`, because browsers do.
 5. A `POST` needs the content type `application/json`. A `DELETE` or `POST` can therefore not come from a plain web form.
 6. No CORS header is ever sent.
 7. If `VECWELL_API_KEY` is set, every call except `health` needs `Authorization: Bearer <key>`.
+
+**Dashboard:** `vecwell serve <folder> --dashboard` shows one page at `GET /`. Without the option, this address is `not_found`.
+- The page needs no key, because it holds no data. It asks the API, and there each call needs the key.
+- The program holds the page. It reads no file for it.
+- The header `Content-Security-Policy` allows only the script and the style of the page, by their hashes, and only calls to this server. No other page can show it in a frame.
 
 **Limit:** without a key, every program and account on this machine can call the server.

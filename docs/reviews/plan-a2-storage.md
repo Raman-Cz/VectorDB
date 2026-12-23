@@ -266,5 +266,5 @@ I removed one rule at a time from the fixed text.
 - **The model shares my understanding of the text.** If I misread a rule, the model has the same error. The second author for the crash checker (stage 2) is therefore important.
 
 The model is in the scratch folder and may be deleted:
-`/private/tmp/claude-501/-Users-mehak-Desktop-Personal/07e53cea-6a35-46aa-98b3-add0fafbfaf9/scratchpad/review-storage/d2/`
+`<scratch>/review-storage/d2/`
 (`m.py` model, `fixed.py` fixes, `off.py` one rule removed, `rot2.py` damage, `script_backup.py`, `script_drop.py`, `lock3.py`).

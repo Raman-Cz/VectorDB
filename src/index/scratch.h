@@ -9,6 +9,8 @@
 #include <mutex>
 #include <vector>
 
+#include "base/plant.h"
+
 namespace vw::index {
 
 struct Near {
@@ -53,7 +55,7 @@ class ScratchPool {
   class Lease {
    public:
     Lease(ScratchPool& pool, std::unique_ptr<Scratch> scratch) : pool_(pool), scratch_(std::move(scratch)) {}
-    ~Lease() {
+    ~Lease() {  // take() has made the room, so this allocates nothing and cannot throw
       std::lock_guard guard(pool_.mutex_);
       pool_.free_.push_back(std::move(scratch_));
     }
@@ -73,6 +75,9 @@ class ScratchPool {
       if (!free_.empty()) {
         scratch = std::move(free_.back());
         free_.pop_back();
+      } else {
+        if (!VW_PLANT("index.no_room_for_the_scratch")) free_.reserve(made_ + 1);
+        ++made_;
       }
     }
     if (scratch == nullptr) scratch = std::make_unique<Scratch>();
@@ -80,8 +85,9 @@ class ScratchPool {
   }
 
  private:
-  std::mutex mutex_;  // protects free_
-  std::vector<std::unique_ptr<Scratch>> free_;
+  std::mutex mutex_;  // protects the members below
+  std::vector<std::unique_ptr<Scratch>> free_;  // has room for all that were made
+  size_t made_ = 0;
 };
 
 }  // namespace vw::index

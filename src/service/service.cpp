@@ -40,9 +40,7 @@ constexpr Entry kCalls[] = {
     {"admin/backup", false, backup},
 };
 
-Answer to_answer(const CallResult& result, std::optional<uint64_t> row) {
-  if (result.ok()) return {200, result.value()};
-  const Status& status = result.status();
+Answer to_answer(const Status& status, std::optional<uint64_t> row) {
   return {http_status(status.code()), error_json(code_name(status.code()), status.message(), row)};
 }
 
@@ -95,15 +93,10 @@ bool Stopper::wait_ms(uint32_t ms) {
   return changed_.wait_for(lock, std::chrono::milliseconds(ms), [&] { return stopped_; });
 }
 
-bool Stopper::take_place() {
-  std::lock_guard lock(mutex_);
-  if (free_places_ == 0 && !VW_PLANT("service.every_purge_may_wait")) return false;
-  --free_places_;
-  return true;
-}
-void Stopper::give_place_back() {
-  std::lock_guard lock(mutex_);
-  ++free_places_;
+bool Places::take() {
+  if (free_.fetch_sub(1) > 0) return true;
+  ++free_;
+  return false;
 }
 
 std::vector<std::string> Service::call_names() {
@@ -115,20 +108,26 @@ std::vector<std::string> Service::call_names() {
 Answer Service::call(std::string_view name, std::string_view json, const std::optional<std::string>& collection,
                      const std::optional<RawVectors>& vectors) {
   std::optional<uint64_t> row;
+  MemoryShare memory(answers_);
   const auto run = [&]() -> CallResult {
     const auto* const entry = std::ranges::find(kCalls, name, &Entry::name);
     if (entry == std::end(kCalls)) return Status(Code::kNotFound, "there is no call " + in_quotes(name));
     VW_ASSIGN(Json body, parse_json(json.empty() ? "{}" : json, row));
     VW_ASSIGN(Fields fields, Fields::of(std::move(body), "the request"));
-    Call call{*database_, stopper_, backup_folder_, std::move(fields), collection.value_or(""), vectors};
+    Call call{env_, *database_, stopper_, backup_folder_, std::move(fields), collection.value_or(""), vectors, memory};
     if (vectors && entry->run != put_rows) return invalid("this call takes no raw vectors");
     if (entry->has_collection && !collection) VW_TRY(call.fields.require("collection", call.collection));
     CallResult result = entry->run(call);
     row = call.row;
+    // Such a request names nothing that could be missing. So a file or a folder of the disk is gone.
+    if (!entry->has_collection && result.status().code() == Code::kNotFound && !VW_PLANT("service.lost_file_is_404")) {
+      return Status(Code::kIoError, result.status().message());
+    }
     return result;
   };
-  const CallResult result = run();
-  return to_answer(result, row);
+  CallResult result = run();
+  if (!result.ok()) return to_answer(result.status(), row);
+  return {200, std::move(result.value()), std::move(memory)};
 }
 
 Status Service::put_lines(const std::string& collection, const std::vector<std::string_view>& lines, std::optional<uint64_t>& wrong_line) {

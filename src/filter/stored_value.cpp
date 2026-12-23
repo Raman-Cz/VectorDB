@@ -1,7 +1,9 @@
 #include "filter/stored_value.h"
 
+#include <algorithm>
 #include <cmath>
 
+#include "base/plant.h"
 #include "base/utf8.h"
 #include "filter/compare.h"
 
@@ -116,6 +118,48 @@ Result<Object> read_object(ByteSpan bytes) {
 }
 
 std::string_view read_key(ByteReader& in) { return as_text(read_content(in)); }
+
+std::optional<StoredValue> find_value(ByteSpan object, std::string_view key, uint32_t& at) {
+  ByteReader in(object.subspan(at));
+  while (!in.at_end()) {
+    at = static_cast<uint32_t>(object.size() - in.remaining());
+    const std::string_view next = read_key(in);
+    if (next > key) return std::nullopt;  // the keys are sorted
+    const StoredValue value = read_value(in);
+    if (!in.ok()) return std::nullopt;
+    if (next == key) return value;
+  }
+  at = static_cast<uint32_t>(object.size());
+  return std::nullopt;
+}
+
+void FieldFinder::look_for(const std::string& name) {
+  const bool rises = name >= name_;
+  if (!rises && !VW_PLANT("filter.finder_never_goes_back")) std::ranges::fill(next_entry_, 0);
+  name_ = name;
+}
+
+StoredValue view_of(const Value& value) {
+  if (std::holds_alternative<List>(value.data)) return {StoredList{}};
+  if (std::holds_alternative<Object>(value.data)) return {StoredObject{}};
+  if (const auto* text = std::get_if<std::string>(&value.data)) return {std::string_view(*text)};
+  if (const auto* flag = std::get_if<bool>(&value.data)) return {*flag};
+  if (const auto* integer = std::get_if<int64_t>(&value.data)) return {*integer};
+  if (const auto* number = std::get_if<double>(&value.data)) return {*number};
+  return {nullptr};
+}
+
+bool accepts(FieldType type, const StoredValue& value) {
+  if (std::holds_alternative<std::nullptr_t>(value.data)) return true;
+  const bool is_integer = std::holds_alternative<int64_t>(value.data);
+  switch (type) {
+    case FieldType::kString: return std::holds_alternative<std::string_view>(value.data);
+    case FieldType::kInt: return is_integer;
+    case FieldType::kFloat: return is_integer || std::holds_alternative<double>(value.data);
+    case FieldType::kBool: return std::holds_alternative<bool>(value.data);
+  }
+  return false;
+}
 
 StoredValue read_value(ByteReader& in) {
   switch (static_cast<Tag>(in.get<uint8_t>())) {

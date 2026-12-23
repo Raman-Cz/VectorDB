@@ -12,6 +12,7 @@
 #include "engine/graph_job.h"
 #include "engine/merge.h"
 #include "engine/recovery.h"
+#include "engine_test_counting_fs.h"
 #include "engine_test_machine.h"
 
 namespace vw::test {
@@ -28,10 +29,17 @@ class Bench {
   std::shared_ptr<const store::Schema> schema(const std::string& name = "docs") { return view()->snapshot.collections.at(name)->schema; }
 
   // --- Calls that are ready to wait. ---
-  Call put(const std::vector<Row>& rows) { return must(make_put(*schema(), rows)); }
+  Call put(const std::vector<Row>& rows) {
+    RequestMemory memory(shared);
+    return must(make_put(*schema(), rows, memory));
+  }
+  Call set(const std::vector<RowChange>& changes) {
+    RequestMemory memory(shared);
+    return must(make_set(*schema(), changes, memory));
+  }
   Call put(const std::string& id, int n) { return put({numbered_row(id, n)}); }
   Call set(const std::string& id, const std::string& key, int n) {
-    return must(make_set(*schema(), {RowChange{id, {}, {}, {{key, value(n)}}}}));
+    return set({RowChange{id, {}, {}, {{key, value(n)}}}});
   }
   Call remove(std::vector<std::string> ids) { return must(make_remove("docs", std::move(ids))); }
 
@@ -94,9 +102,10 @@ class Bench {
   }
 
   SimFs fs;
+  CountingFs watched{fs};  // the engine uses this one
   SimClock clock;
   SimRandom random{1};
-  Env env{fs, clock, random};
+  Env env{watched, clock, random};
   Shared shared;
   Opened opened;
 

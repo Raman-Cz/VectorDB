@@ -44,7 +44,8 @@ class Memtable final : public RowSource {
   ByteSpan metadata(uint32_t row) const override;
   std::span<const float> vector(uint32_t field, uint32_t row) const override;
   Result<std::optional<std::string>> text(uint32_t field, uint32_t row) const override;
-  bool has_text(uint32_t field, uint32_t row) const override;
+  Result<std::unique_ptr<TextReader>> open_texts() const override;
+  std::optional<uint64_t> text_size(uint32_t field, uint32_t row) const override;
   uint64_t written_seq(uint32_t row) const override;
   bool visible(uint32_t row, uint64_t seq) const override;
   Bitmap visible_rows(uint64_t seq, uint32_t rows) const override;
@@ -56,6 +57,7 @@ class Memtable final : public RowSource {
   const text::Source* text_source(uint32_t field) const override;
   std::shared_lock<std::shared_mutex> text_lock() const override;
   uint64_t memory_bytes() const override;
+  uint64_t build_bytes(const store::Schema& schema) const override;  // it looks at each row
 
  private:
   struct Data;

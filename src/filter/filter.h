@@ -75,7 +75,8 @@ const char* field_type_name(FieldType type);
 // A declared field accepts its own type and null. kFloat also accepts an integer.
 bool accepts(FieldType type, const Value& value);
 
-class StopCheck;  // stop_check.h
+class StopCheck;     // stop_check.h
+struct StoredValue;  // stored_value.h
 
 // Finds the rows of a sealed segment for one declared field.
 //
@@ -84,9 +85,14 @@ class StopCheck;  // stop_check.h
 // rows than matches(). The check command of the engine builds the index again and compares.
 class FieldIndex {
  public:
-  // values[row] is empty if the row lacks the field. kDamaged: a value does not pass accepts().
+  // value_of(row) is empty if the row lacks the field. Its bytes must stay valid during the call.
+  // kDamaged: a value does not pass accepts().
+  static Result<FieldIndex> build(FieldType type, uint32_t row_count,
+                                  const std::function<std::optional<StoredValue>(uint32_t)>& value_of);
   static Result<FieldIndex> build(FieldType type, const std::vector<std::optional<Value>>& values);
   void write(ByteWriter& out) const;
+  // `drain` is called often, and it may empty `out`. So a long form needs no second copy in memory.
+  Status write(ByteWriter& out, const std::function<Status(ByteWriter&)>& drain) const;
   static Result<FieldIndex> read(ByteSpan bytes, FieldType type, uint32_t row_count);
   // For every op with a field. The answer equals matches() on each row. The field name of the
   // filter is not looked at.

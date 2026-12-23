@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include <random>
 #include <unordered_map>
 
@@ -113,6 +114,9 @@ TEST_CASE("only the selected planted bug is on") {
   CHECK_FALSE(hooks::plant_is_on("b"));
   hooks::set_plant("");
   CHECK_FALSE(hooks::plant_is_on("a"));
+  // tools/planted_bugs.sh has chosen one for the tests that follow.
+  const char* chosen = std::getenv("VW_PLANT");
+  hooks::set_plant(chosen == nullptr ? "" : chosen);
 }
 
 TEST_CASE("strings can be keys of a hash map in every build") {

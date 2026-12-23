@@ -13,7 +13,7 @@ function(vw_test_program name)
   target_include_directories(${name} PRIVATE ${PROJECT_SOURCE_DIR}/tests)
   target_link_libraries(${name} PRIVATE vw_extern ${ARG_LINK})
   add_test(NAME ${name} COMMAND ${name})
-  set_tests_properties(${name} PROPERTIES LABELS "${ARG_LABELS}" TIMEOUT 600)
+  set_tests_properties(${name} PROPERTIES LABELS "${ARG_LABELS}" TIMEOUT ${VW_TEST_TIMEOUT})
 endfunction()
 
 foreach(module base fs wal store index filter text engine service server)
@@ -73,5 +73,26 @@ if(TARGET vw_engine)
   endif()
 endif()
 
+# The page of the dashboard in a real browser. Without a Chrome, these two are skipped.
+# The second one breaks the page in many ways, and each time a test must fail.
+foreach(mode "" --planted)
+  string(REPLACE "--" "_" suffix "${mode}")
+  add_test(NAME dashboard_page${suffix} COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
+    python3 ${CMAKE_CURRENT_SOURCE_DIR}/page/dashboard_test.py $<TARGET_FILE:vecwell> ${mode})
+  set_tests_properties(dashboard_page${suffix} PROPERTIES LABELS unit TIMEOUT 600 SKIP_RETURN_CODE 77)
+endforeach()
+
 add_test(NAME code_rules COMMAND ${CMAKE_COMMAND} -E env python3 ${PROJECT_SOURCE_DIR}/tools/check_rules.py)
 set_tests_properties(code_rules PROPERTIES LABELS unit)
+
+# The tests of the Python package, if this Python has pytest. For another one: -DVW_PYTHON=/path/to/python.
+# A checked library cannot run inside of a normal Python, so the presets debug and tsan leave them out.
+set(VW_PYTHON python3 CACHE STRING "The Python that runs the tests in python/tests. It needs pytest, and numpy for some tests")
+execute_process(COMMAND ${VW_PYTHON} -c "import pytest" RESULT_VARIABLE vw_no_pytest OUTPUT_QUIET ERROR_QUIET)
+if(vw_no_pytest)
+  message(STATUS "${VW_PYTHON} has no pytest, so the tests of the Python package do not run")
+elseif(NOT VW_SANITIZE)
+  add_test(NAME python COMMAND ${VW_PYTHON} -m pytest -q -p no:cacheprovider ${PROJECT_SOURCE_DIR}/python/tests)
+  set_tests_properties(python PROPERTIES LABELS unit TIMEOUT 600 ENVIRONMENT
+    "VECWELL_LIBRARY=$<TARGET_FILE:vecwell_c>;PYTHONPATH=${PROJECT_SOURCE_DIR}/python;PYTHONDONTWRITEBYTECODE=1")
+endif()

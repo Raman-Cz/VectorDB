@@ -29,6 +29,12 @@ struct Threaded {
     db = must(Database::open(env, "db", options));
     if (db->stats().collections.empty()) must(db->create_collection(docs_spec()));
   }
+  // The machine stops, the old program is gone, and the machine starts again.
+  void power_cut() {
+    fs.stop();
+    db.reset();
+    fs.power_cut();
+  }
   int64_t segments_made() const {
     const std::vector<std::string> trace = fs.trace();
     return std::ranges::count_if(trace, [](const std::string& line) {

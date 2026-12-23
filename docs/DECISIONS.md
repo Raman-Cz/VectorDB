@@ -173,10 +173,11 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 - **Change our mind if** ids no longer fit in memory. Then a table on disk is needed.
 
 ### D29. Memtables and segments look the same to a reader
-- **Choice:** one interface (`RowSource`) for every place that holds rows. A search, a flush, a merge, a purge and `salvage` use only this interface. One function builds the content of every new segment.
+- **Choice:** one interface (`RowSource`) for every place that holds rows. A search, a flush, a merge, a purge and `salvage` use only this interface. One class (`PickedContent`) builds the content of every new segment.
 - **Why:** each rule then exists once. A row that is wrong in a merge would also be wrong in a flush, where the model test finds it sooner.
 - **Rejected: a special path for each case.** It can be faster, for example by copying whole sections in a merge. It doubles the places where a row can get lost.
-- **Cost:** a merge computes codes and keyword lists again.
+- **The keyword index of a new segment** is joined from the indexes of its sources, word by word. Splitting the texts again would be simpler, but the words of 1,000,000 texts need more than 1 GiB of memory. The tests build each index in both ways and compare the bytes.
+- **Cost:** a merge computes codes and field indexes again.
 
 ### D30. Several text fields: the scores are added
 - **Why:** it is the simplest rule that a user can check by hand, and each field keeps its own statistics.
@@ -197,6 +198,14 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
   - a limit on the number of damaged parts, which the running time needs, drops real groups.
 - **Cost:** if the manifest and all log headers are damaged, the logs give no rows. The segments still do.
 - **Limit:** somebody who can read the folder can read the secret, as in D31.
+
+### D33. A segment keeps no file open
+- **Choice:** a segment opens its file to read a text, and closes it again. The committer deletes an old segment only when the last search or job that can read it has ended. Until then the name stays in the list of unused files.
+- **Why:** a shell on macOS allows 256 open files. With one open file for each segment, a flush of 1,000 collections failed at file 254, and after that the database could not be opened.
+- **Why this is safe:** a segment that is in no snapshot can never come back into one, so nobody can begin to use its file later. After a crash, the next open deletes the file. The space on the disk comes back at most 1 second later than before. Before, an open file kept the space for the same time.
+- **Rejected: open the old file just before its name is deleted, and keep it open.** This needs a second way to find a file, a race between the two ways, and a rule for the case that this open fails.
+- **Rejected: a cache of open files.** It is faster, but it needs a size, and several databases in one process share the limit.
+- **Cost:** a `get` with a text of 100 bytes takes 23 microseconds instead of 10 for each row, measured on a busy Mac. A merge opens each file once for all its texts.
 
 ## Process
 

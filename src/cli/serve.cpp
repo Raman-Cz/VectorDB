@@ -11,8 +11,8 @@
 namespace vw::cli {
 namespace {
 
-// macOS allows 256 open files at first. The server gives half of them to connections, and the
-// database can need more than the other half.
+// macOS allows 256 open files at first. The server gives half of them to connections. The database
+// keeps only a few open, but each request that reads a text opens one more for a moment.
 void allow_more_files() {
   constexpr rlim_t kWanted = 4096;
   rlimit limit{};
@@ -42,6 +42,7 @@ Status serve(const Arguments& arguments) {
     VW_TRY(env.fs.list(folder->second).status().with_context("the folder for backups"));
     options.backup_folder = folder->second;
   }
+  options.dashboard = arguments.flags.contains("--dashboard");
   if (const char* key = std::getenv("VECWELL_API_KEY"); key != nullptr) {
     // An empty key is a mistake in a script. The user believes that the server is protected.
     if (*key == '\0') return invalid("VECWELL_API_KEY is empty. Set a key, or remove the variable");

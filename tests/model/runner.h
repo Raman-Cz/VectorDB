@@ -153,6 +153,8 @@ class Runner {
   bool read_only_ = false;     // what the engine says
   bool sync_failed_ = false;
   bool was_full_ = false;      // since the last open or the last kFreeDisk
+  bool no_new_file_ = false;   // a create failed, and no flush has worked since then
+  uint64_t flushed_seq_ = 0;   // what stats() said last
   bool disturbed_ = false;     // something failed since the last open or the last start of background work
   std::set<std::string> broken_logs_;  // their header was never complete
   bool folder_at_risk_ = false;  // its name is not safe, and no later open can see it
@@ -162,6 +164,7 @@ class Runner {
   Fault crash_kind_ = Fault::kPowerCut;
   bool crashed_ = false;       // config_.crash_at was reached
   bool ended_ = false;
+  size_t open_start_ = 0;     // the first disk event of the last open
   size_t session_start_ = 0;  // the first disk event after the last open
   std::optional<Watchdog> watchdog_;  // with threads
 };

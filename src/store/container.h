@@ -35,6 +35,7 @@ struct FileIdentity {
   FileKind kind;
   Id16 database_id;
   uint64_t number;  // 0 for the manifest
+  friend bool operator==(const FileIdentity&, const FileIdentity&) = default;
 };
 
 // "<number>.seg" and "<number>.graph" with at least 8 digits, and back. Each number has exactly
@@ -100,7 +101,15 @@ class ContainerReader {
   // For the manifest only. It is the file that says which database this is, so its id cannot be
   // compared with anything. All other checks are the same.
   static Result<ContainerReader> open_manifest(std::unique_ptr<File> file);
-  const Id16& database_id() const { return identity_.database_id; }
+  const Id16& database_id() const { return layout_->identity.database_id; }
+
+  // A reader without a file knows what is in it, but it cannot read: a process may have only 256
+  // files open. with_file() gives a reader for the same file, opened again. It checks nothing, and
+  // it needs no check: each read compares the bytes with the checksums from the first open. Copies
+  // share the file.
+  bool has_file() const { return file_ != nullptr; }
+  void close_file() { file_ = nullptr; }
+  ContainerReader with_file(std::unique_ptr<File> file) const { return {layout_, std::move(file)}; }
 
   bool has(const std::string& name) const;
   std::vector<std::string> names() const;
@@ -114,7 +123,14 @@ class ContainerReader {
   Result<Bytes> read_part(const std::string& name, uint64_t offset, uint64_t length) const;
   // Reads every byte of the file once and checks it, header, footer and tail included.
   Status check_all() const;
-  uint64_t file_size() const { return file_size_; }
+  uint64_t file_size() const { return layout_->file_size; }
+
+  // The bytes around `offset` that share its chunk: a read of them checks one chunk once.
+  struct Range {
+    uint64_t offset = 0;  // in the section
+    uint64_t bytes = 0;
+  };
+  Result<Range> chunk_around(const std::string& section, uint64_t offset) const;
 
   // --- For salvage only. The code is in container_remains.cpp. ---
   // Opens also if header, tail or footer fail their checks, as long as the list of the sections can
@@ -130,12 +146,6 @@ class ContainerReader {
   };
   // Reads every chunk. Neighbours are one part. The parts rise by position.
   std::vector<BadPart> find_bad_parts() const;
-  // The bytes around `offset` that share its chunk: a read of them checks one chunk once.
-  struct Range {
-    uint64_t offset = 0;  // in the section
-    uint64_t bytes = 0;
-  };
-  Result<Range> chunk_around(const std::string& section, uint64_t offset) const;
   Result<uint64_t> position_of(const std::string& section) const;  // in the file
 
  private:
@@ -145,23 +155,29 @@ class ContainerReader {
     uint64_t length;
     friend bool operator==(const Section&, const Section&) = default;
   };
-  ContainerReader() = default;
-  // Reads and checks header, tail and footer of `file` into `into`.
-  static Status load(File& file, const FileIdentity& expected, ContainerReader& into);
-  static Result<ContainerReader> load_damaged(File& file, const FileIdentity& expected, std::vector<std::string>& faults);
-  Status parse_footer(ByteSpan footer, uint64_t footer_at);
+  // Header, footer and tail. It never changes after the open.
+  struct Layout {
+    FileIdentity identity{};
+    std::vector<Section> sections;           // in the order of the file
+    std::map<std::string, size_t> by_name;  // position in `sections`
+    std::vector<uint32_t> chunk_checksums;
+    uint64_t body_size = 0;
+    uint64_t file_size = 0;
+    Status parse_footer(ByteSpan footer, uint64_t footer_at);
+    friend bool operator==(const Layout&, const Layout&) = default;
+  };
+  ContainerReader(std::shared_ptr<const Layout> layout, std::shared_ptr<File> file)
+      : layout_(std::move(layout)), file_(std::move(file)) {}
+  // Reads and checks header, tail and footer of `file`.
+  static Result<Layout> load(File& file, const FileIdentity& expected);
+  static Result<Layout> load_damaged(File& file, const FileIdentity& expected, std::vector<std::string>& faults);
   Status with_name(const Status& status) const;
   Result<const Section*> find(const std::string& name) const;
   Status read_checked(uint64_t offset, std::span<uint8_t> out) const;
   Status read_chunk(uint64_t index, std::span<uint8_t> out) const;
   uint64_t chunk_length(uint64_t index) const;
-  std::unique_ptr<File> file_;
-  FileIdentity identity_{};
-  std::vector<Section> sections_;           // in the order of the file
-  std::map<std::string, size_t> by_name_;  // position in sections_
-  std::vector<uint32_t> chunk_checksums_;
-  uint64_t body_size_ = 0;
-  uint64_t file_size_ = 0;
+  std::shared_ptr<const Layout> layout_;
+  std::shared_ptr<File> file_;  // null after close_file()
 };
 
 }  // namespace vw::store

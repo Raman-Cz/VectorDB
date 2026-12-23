@@ -1,5 +1,7 @@
 // What salvage can read from damaged logs. A client can store bytes that look like a log group, also
 // a copy of a real one. These bytes must never become a request, whatever happens around them.
+#include <algorithm>
+
 #include "base/plant.h"
 #include "wal/remains.h"
 #include "wal_test_log.h"

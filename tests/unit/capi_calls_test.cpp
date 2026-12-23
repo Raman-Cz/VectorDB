@@ -109,10 +109,17 @@ TEST_CASE("open says why it failed") {
   CHECK(vecwell_open(nullptr, nullptr, 0, &db, nullptr, nullptr) == VECWELL_ERROR);
   CHECK(db == 0);
 
+}
+
+TEST_CASE("a link to the folder opens the same database") {
+  const TempFolder temp;
   const Handle first(temp.path() + "/db");
   REQUIRE(first.db != 0);
   REQUIRE(::symlink((temp.path() + "/db").c_str(), (temp.path() + "/link").c_str()) == 0);
-  CHECK(Handle(temp.path() + "/link").opened.code() == "locked");
+  const Handle second(temp.path() + "/link");
+  REQUIRE(second.db != 0);
+  REQUIRE(first.call("collections/create", kDocs).result == VECWELL_OK);
+  CHECK(second.call("rows/list", {{"collection", "docs"}}).result == VECWELL_OK);
 }
 
 TEST_CASE("NULL pointers and a closed database are errors") {
@@ -200,14 +207,28 @@ TEST_CASE("close while other threads call") {
   CHECK(Handle(temp.path() + "/db").call("stats", json::object()).answer.at("collections").at("docs").at("rows") == 4);
 }
 
+TEST_CASE("open and close of one folder in many threads never show an empty database") {
+  const TempFolder temp;
+  REQUIRE(Handle(temp.path() + "/db").call("collections/create", kDocs).result == VECWELL_OK);
+  std::atomic<int> wrong = 0;
+  std::vector<std::thread> threads;
+  for (int t = 0; t < 4; ++t) {
+    threads.emplace_back([&] {
+      for (int i = 0; i < 300; ++i) {
+        const Handle db(temp.path() + "/db");
+        const json answer = db.call("collections/list", json::object()).answer;
+        if (!answer.contains("collections") || answer["collections"].size() != 1) ++wrong;
+      }
+    });
+  }
+  for (std::thread& thread : threads) thread.join();
+  CHECK(wrong == 0);
+}
+
 TEST_CASE("a backup goes below the folder of the options") {
   const TempFolder temp;
   const Handle db(temp.path() + "/db", json{{"backup_dir", temp.path()}}.dump());
   const Outcome outcome = db.call("admin/backup", {{"name", "copy"}});
-  if (outcome.answer.dump().find("is not in this version yet") != std::string::npos) {
-    MESSAGE("WAITS FOR THE ENGINE: backup");
-    return;
-  }
   CHECK(outcome.result == VECWELL_OK);
   CHECK(Handle(temp.path() + "/copy").opened.result == VECWELL_OK);
 }

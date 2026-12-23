@@ -1,6 +1,7 @@
 // Who may talk to the server.
 // Promise: a web page that the user visits can never read or change the database, although its
-// requests reach this port. A key, if one is set, is needed for every call except health.
+// requests reach this port. Only our own page can, and only if the server shows it. A key, if one is
+// set, is needed for every call except health.
 // Design: docs/API.md section 9.
 #pragma once
 
@@ -27,19 +28,27 @@ struct AccessHeaders {
   std::vector<std::string> authorizations;  // Authorization
 };
 
+// What the request wants.
+struct AccessNeeds {
+  bool key = true;
+  bool only_reads = false;  // GET and HEAD
+};
+
 class AccessRules {
  public:
-  // An empty key means that no key is needed.
-  AccessRules(uint16_t port, std::string key);
+  // An empty key means that no key is needed. `has_page`: the server shows its own web page.
+  AccessRules(uint16_t port, std::string key, bool has_page);
 
   // Nothing means that the request may go on.
-  std::optional<Refusal> check(const AccessHeaders& headers, bool needs_key) const;
+  std::optional<Refusal> check(const AccessHeaders& headers, const AccessNeeds& needs) const;
 
  private:
   bool is_our_host(std::string_view host) const;
+  std::optional<Refusal> check_browser(const AccessHeaders& headers, bool only_reads) const;
 
   std::vector<std::string> hosts_;  // the names of this server, in lower case
   std::string key_;
+  bool has_page_;
 };
 
 // The time depends on the length of `given` only. A normal comparison ends at the first wrong

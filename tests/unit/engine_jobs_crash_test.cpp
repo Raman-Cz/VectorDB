@@ -172,7 +172,8 @@ TEST_CASE("after a failed sync or write of a merge or purge, nothing is written,
         const Known known = history.play(m);
         if (known.failed_action.empty()) continue;
         CAPTURE(known.failed_action);
-        if (m.db != nullptr && m.db->stats().read_only) {
+        const bool is_open = m.db != nullptr && known.failed_action != "close and open";
+        if (is_open && m.db->stats().read_only) {
           ++ended;
           const std::string before = contents(*m.db);
           const uint64_t operations = m.fs.operations();
@@ -181,7 +182,7 @@ TEST_CASE("after a failed sync or write of a merge or purge, nothing is written,
           CHECK_CODE(m.db->run_step(Step::kMergePublish), Code::kReadOnly);
           CHECK(m.db->possible_steps().empty());
           CHECK(contents(*m.db) == before);
-          REQUIRE_OK(m.db->close());
+          CHECK_CODE(m.db->close(), Code::kReadOnly);
           CHECK(m.fs.operations() == operations);
         }
         m.power_cut();

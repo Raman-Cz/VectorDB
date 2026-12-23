@@ -262,7 +262,7 @@ TEST_CASE("API 7: stats, health and flush") {
   world.create_docs();
   world.ask_text("rows/put", kPutExample);
   const json stats = world.ask("stats");
-  check_has(stats, {{"state", "ready"}, {"seq", 2}, {"durable_seq", 2}, {"purged_seq", 0}});
+  check_has(stats, {{"state", "ready"}, {"seq", 2}, {"durable_seq", 2}, {"purged_seq", 0}, {"job_error", nullptr}, {"old_files", 0}});
   CHECK(stats.at("recovery") == json::parse(R"({"replayed_requests": 0, "dropped_bytes": 0, "removed_orphans": 0, "damaged_graphs": 0})"));
   CHECK(stats.at("memory").at("used").get<uint64_t>() > 0);
   CHECK(stats.at("memory").at("budget") == world.options.memory_budget);
@@ -283,15 +283,25 @@ TEST_CASE("API 7: the stats tell what the last open found") {
   CHECK(stats.at("recovery").at("replayed_requests") == 2);
 }
 
+TEST_CASE("API 7: the stats tell which background work failed") {
+  World world;
+  world.create_docs();
+  world.ask("admin/purge");
+  world.ask("admin/flush");
+  REQUIRE_OK(world.db->run_step(Step::kMergePublish));
+  must(world.fs.create("db/00009999.seg"));  // a file that nobody owns stops the end of a purge
+  CHECK_FALSE(world.db->run_step(Step::kMergePublish).ok());
+  CHECK(world.ask("stats").at("job_error").get<std::string>().find("00009999.seg") != std::string::npos);
+  CHECK(world.ask("health") == json{{"state", "ready"}});
+}
+
 TEST_CASE("API 7: merge answers at once") {
   World world;
-  if (world.waits_for_engine("admin/merge")) return;
   CHECK(world.ask("admin/merge") == json::object());
 }
 
 TEST_CASE("API 7: check says ok") {
   World world;
-  if (world.waits_for_engine("admin/check")) return;
   world.create_docs();
   world.ask_text("rows/put", kPutExample);
   world.ask("admin/flush");
@@ -302,14 +312,13 @@ TEST_CASE("API 7: a backup goes below its folder and opens like a database") {
   World world;
   CHECK(world.code("admin/backup", {{"name", "2026-12-22"}}) == "invalid_argument");  // no folder was named
   REQUIRE_OK(world.fs.create_folder("backups"));
-  world.service.emplace(world.db, "backups");
+  world.service.emplace(world.env, world.db, "backups");
   for (const char* name : {"", ".", "..", "../db", "a/b", "/tmp/x", "a.b"}) {
     CAPTURE(name);
     const json error = world.error("admin/backup", {{"name", name}});
     CHECK(error.at("code") == "invalid_argument");
     CHECK(error.at("message").get<std::string>().starts_with("the name of a backup"));
   }
-  if (world.waits_for_engine("admin/backup", {{"name", "2026-12-22"}})) return;
   world.create_docs();
   world.ask_text("rows/put", kPutExample);
   CHECK(world.ask("admin/backup", {{"name", "copy"}}) == json::parse(R"({"name": "copy", "folder": "backups/copy"})"));

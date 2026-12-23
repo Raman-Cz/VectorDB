@@ -3,6 +3,7 @@
 // the reference: what was written where, and what was confirmed.
 #pragma once
 
+#include <algorithm>
 #include <map>
 #include <set>
 
