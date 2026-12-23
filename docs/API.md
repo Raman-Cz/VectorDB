@@ -5,7 +5,7 @@ If the code and this file disagree, one of them has a bug.
 
 ## 1. Rules for every call
 
-- The server listens on `http://127.0.0.1:7431`. `vecwell serve <folder> --port 8000` takes another port.
+- The server listens on `http://127.0.0.1:7431`. `vecwell serve <folder> --port 8000` takes another port. If the machine has IPv6, the server has the same port on `[::1]` too.
 - Bodies are JSON in UTF-8. The path prefix is `/v1`.
 - An empty body means `{}`.
 - An address with a part behind `?`, or with `%`, `\`, `//`, `..` or a byte outside of printable ASCII, is refused. No name of a collection needs one of them. A slash at the end makes another address: `/v1/collections/docs/` is `not_found`.
@@ -296,6 +296,7 @@ The server also has limits for time and for the number of clients.
 Answers with rows or collections count from their first byte until the client has them. The others are small and always come: `health`, `stats`, errors, and the answers of writes. A write has happened when its answer is made, so no limit can refuse this answer.
 
 A request must say its size in `Content-Length`. A chunked body is refused.
+After a refusal, the server closes the connection. Before that, it reads and drops the rest of the body for at most 2 s, so that the client can read the refusal.
 
 A value above a limit gives `too_large`. A value below the lowest one, or an `effort` outside of its range, gives `invalid_argument`.
 Every node of a filter counts as one part, also `and`, `or` and `not`.
@@ -304,7 +305,7 @@ Python's `put_many` splits a large list into several requests. It is not one ato
 
 ## 9. Local server safety
 
-1. The server listens on `127.0.0.1` only. v0.1 has no option for another address.
+1. The server listens on `127.0.0.1` and `[::1]` only. v0.1 has no option for another address. If another program has the port on one of the two, the server does not start. Without this rule, that program would get the requests for `localhost`, and the key in them.
 2. A request whose `Host` is not `127.0.0.1`, `localhost` or `[::1]` with our port is refused.
 3. A request from a web page is refused. A browser names the page in `Origin` or in `Sec-Fetch-Site`. Only `Sec-Fetch-Site: none` passes, which means that the user typed the address.
 4. With `--dashboard`, the page of the server itself passes too. Such a request has `Sec-Fetch-Site: same-origin`, and its `Origin` is `http://` and the exact text of `Host`. A read may leave out `Origin`, because browsers do.
