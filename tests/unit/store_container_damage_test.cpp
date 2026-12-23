@@ -1,4 +1,5 @@
 // Damaged, cut and hostile container files must be refused, and never read outside of memory.
+#include <algorithm>
 #include <functional>
 #include <limits>
 

@@ -1,0 +1,30 @@
+# Do not build this folder directly: tools/build_wheel.sh first adds the library and the licences.
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vecwell"
+description = "One local store for text and vectors: keyword and vector search together, real deletes, honest answers"
+dynamic = ["version"]
+requires-python = ">=3.9"
+license = "Apache-2.0 AND MIT"
+license-files = ["LICENSE*"]
+keywords = ["vector database", "hybrid search", "bm25", "embeddings", "embedded database"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Operating System :: MacOS :: MacOS X",
+  "Programming Language :: Python :: 3",
+  "Topic :: Database",
+  "Typing :: Typed",
+]
+
+[tool.setuptools]
+packages = ["vecwell"]
+package-data = { vecwell = ["py.typed", "libvecwell.*"] }
+
+[tool.setuptools.dynamic]
+version = { attr = "vecwell._library.__version__" }
+
+[tool.mypy]
+strict = true

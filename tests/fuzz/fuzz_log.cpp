@@ -2,6 +2,8 @@
 // proofs and checksums and with hostile numbers, lengths, cuts and damage.
 // src/wal must give the same groups as the second reader of tests/unit, or refuse the same logs.
 // That reader shares no code with src/wal.
+#include <algorithm>
+
 #include "base/check.h"
 #include "fuzz_chooser.h"
 #include "fuzz_files.h"

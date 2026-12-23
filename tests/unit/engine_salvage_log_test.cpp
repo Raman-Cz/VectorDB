@@ -7,6 +7,7 @@
 #include "engine/request.h"
 #include "engine/salvage_fs.h"
 #include "engine_test_salvage.h"
+#include "wal/layout.h"
 #include "wal/remains.h"
 
 namespace vw::test {
@@ -66,6 +67,59 @@ TEST_CASE("the end of the log is damaged") {
   // The bytes look like the unused end of a log. Only the manifest or a later group can know better.
   CHECK(m.manifest.durable_group < m.groups[5].header.group);
   CHECK(report.problems.empty());
+  REQUIRE(report.notes.size() == 1);
+  const auto& last = m.groups[4].header;
+  CHECK(report.notes[0].starts_with(m.name + ": the last log has no clean end. "));
+  CHECK_MESSAGE(report.notes[0].ends_with("requests after seq " + std::to_string(last.first_seq + last.count - 1) + " are lost"), report.notes[0]);
+}
+
+TEST_CASE("the last log is cut at a group border: salvage and the check of the folder have the same note") {
+  for (size_t left = 0; left <= 6; ++left) {  // the requests are in 6 groups, and the seal comes after them
+    CAPTURE(left);
+    LogMachine m;
+    const uint64_t end = left < 6 ? m.groups[left].at : wal::round_up_to_block(m.groups[5].at + m.groups[5].bytes);
+    uint64_t last_seq = m.manifest.flushed_seq;
+    if (left > 0) last_seq = m.groups[left - 1].header.first_seq + m.groups[left - 1].header.count - 1;
+    Bytes bytes = *m.fs.content("db/" + m.name);
+    REQUIRE(bytes.size() > end);
+    bytes.resize(end);
+    REQUIRE_OK(m.fs.remove("db/" + m.name));
+    REQUIRE_OK(must(m.fs.create("db/" + m.name))->write_at(0, bytes));
+    const std::vector<std::string> notes = must(check_folder(m.env, "db")).notes;
+    const SalvageReport report = m.salvage_all();
+    CHECK_MESSAGE(report.problems.empty(), all_lines(report));
+    REQUIRE(report.notes.size() == 1);
+    CHECK(std::ranges::find(notes, report.notes[0]) != notes.end());
+    CHECK_MESSAGE(report.notes[0].ends_with("requests after seq " + std::to_string(last_seq) + " are lost"), report.notes[0]);
+  }
+}
+
+TEST_CASE("a newer log is cut in its header: salvage and the check of the folder say that requests can be lost") {
+  for (const uint64_t size : {uint64_t{0}, uint64_t{1}, uint64_t{1000}, kBlockSize - 1}) {
+    CAPTURE(size);
+    SalvageMachine m;
+    m.options.flush_bytes = 1;  // a new log starts after each put
+    REQUIRE_OK(m.db->close());
+    REQUIRE_OK(m.open());
+    m.write({{"a", 1}});
+    m.write({{"b", 2}});
+    const uint64_t last_seq = m.db->stats().seq;
+    m.erase({"a"});
+    m.process_kill();
+    const std::vector<std::string> logs = m.files_like(".wal");
+    REQUIRE(logs.size() >= 2);
+    const std::string name = logs.back();
+    Bytes bytes = *m.fs.content("db/" + name);
+    REQUIRE(bytes.size() > kBlockSize);  // the delete is in it
+    bytes.resize(size);
+    REQUIRE_OK(m.fs.remove("db/" + name));
+    REQUIRE_OK(must(m.fs.create("db/" + name))->write_at(0, bytes));
+    CHECK(has_line_in(must(check_folder(m.env, "db")).notes, name, "the last log has no clean end"));
+    const SalvageReport report = m.salvage_all();
+    CHECK(m.numbers().contains("a"));  // the delete is lost
+    REQUIRE(report.notes.size() == 1);
+    CHECK(report.notes[0] == name + ": this log cannot be read. Requests after seq " + std::to_string(last_seq) + " are lost if it had any");
+  }
 }
 
 TEST_CASE("the manifest knows that a group was safe, and the log ends before it") {
@@ -122,7 +176,11 @@ TEST_CASE("an empty log of a newer program, and a log with wrong request numbers
   SUBCASE("a header that a crash has cut is no problem") {
     REQUIRE_OK(must(m.fs.create("db/00000090.wal"))->write_at(0, Bytes(100, 1)));
     REQUIRE_OK(open_copy(m.disk()));
-    CHECK(m.salvage_all().problems.empty());
+    const SalvageReport report = m.salvage_all();
+    CHECK(report.problems.empty());
+    // A log that lost everything behind its header looks the same.
+    REQUIRE(report.notes.size() == 1);
+    CHECK(report.notes[0] == "00000090.wal: this log cannot be read. Requests after seq " + std::to_string(next_seq - 1) + " are lost if it had any");
   }
   SUBCASE("wrong request numbers") {
     auto log = must(wal::LogWriter::create(m.fs, "db", identity, 90, 1'000'000'000, next_group));
@@ -147,7 +205,7 @@ TEST_CASE("a log that ends in its header: the report does not say that nothing i
     REQUIRE_OK(m.fs.remove("db/" + m.name));
     REQUIRE_OK(must(m.fs.create("db/" + m.name))->write_at(0, bytes));
     const SalvageReport report = m.salvage_all();
-    CHECK_MESSAGE(has_line(report, m.name, "no group follows. If the file held requests, they are lost"), all_lines(report));
+    CHECK_MESSAGE(has_line(report, m.name, "this log cannot be read. Requests after seq " + std::to_string(m.manifest.flushed_seq) + " are lost if it had any"), all_lines(report));
     CHECK_FALSE(has_line(report, m.name, "Nothing is lost"));
     CHECK(has_line(report, kOlderRows));
   }

@@ -120,7 +120,7 @@ class HttpServer::Impl {
 
     options_.database.lock_note = address_;
     VW_ASSIGN(database_, Database::open(env_, folder, options_.database));
-    service_.emplace(database_, options_.backup_folder, options_.all_answers);
+    service_.emplace(env_, database_, options_.backup_folder, options_.all_answers);
     for (const std::unique_ptr<Listener>& listener : listeners_) add_handlers(*listener);
     for (const std::unique_ptr<Listener>& listener : listeners_) listener->start();
     return {};
@@ -180,7 +180,8 @@ class HttpServer::Impl {
       if (response.body.empty()) refuse(response, refusal_of_library(request, response.status));
     });
     http.set_exception_handler([](const httplib::Request&, httplib::Response& response, const std::exception_ptr&) {
-      response.status = 500;  // the error handler adds the text
+      response.status = 500;
+      if (!VW_PLANT("server.answer_after_exception")) response.body.clear();  // the error handler adds the text
     });
     if (options_.dashboard) {
       http.Get(kPagePath, [this](const httplib::Request&, httplib::Response& response) { show_page(response); });

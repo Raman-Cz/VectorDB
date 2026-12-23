@@ -1,4 +1,8 @@
 // The page of `vecwell serve --dashboard`, and who may use the server while it is on.
+#include <algorithm>
+#include <regex>
+
+#include "server/dashboard.h"
 #include "unit/server_test_client.h"
 
 using namespace vw;
@@ -23,7 +27,51 @@ constexpr std::pair<int, int> kBoth{200, 200};
 constexpr std::pair<int, int> kOnlyReads{200, 403};
 constexpr std::pair<int, int> kNothing{403, 403};
 
+// What the page must not have. A browser finds such a place only when it gets there, so this check
+// reads the text of the whole page.
+std::vector<std::string> problems_of(const std::string& page) {
+  static const std::vector<std::pair<const char*, const char*>> kForbidden = {
+      {"a style in an attribute", R"(<[^>]*\sstyle\s*=)"},
+      {"a script in an attribute", R"(<[^>]*\son[a-z]+\s*=)"},
+      {"an address outside of this server", R"(\b(https?|wss?|ftp|javascript):|["'(=]//|@import|\burl\()"},
+      {"a part from another file", R"(<(link|iframe|img|object|embed|audio|video|base)\b|\bimport\b)"},
+      {"text that becomes HTML", R"(innerHTML|outerHTML|insertAdjacentHTML|setHTML|document\.write|DOMParser|createContextualFragment|srcdoc)"},
+      {"text that becomes a script", R"(\beval\b|\bFunction\(|set(Timeout|Interval)\(\s*["'`])"},
+      {"a storage", R"(localStorage|sessionStorage|indexedDB|document\.cookie|caches\.)"},
+      {"a long dash", "\xe2\x80\x93|\xe2\x80\x94|&[mn]dash;|u201[34]"},
+      {"a button that drops or deletes", R"(rows/delete|"DELETE")"},
+  };
+  std::vector<std::string> problems;
+  if (page.size() >= 60'000) problems.emplace_back("too large");
+  // std::regex needs much stack for a long text, so it gets one line at a time.
+  for (size_t at = 0; at < page.size();) {
+    const size_t end = std::min(page.find('\n', at), page.size());
+    const std::string line = page.substr(at, end - at);
+    for (const auto& [name, pattern] : kForbidden) {
+      if (std::regex_search(line, std::regex(pattern))) problems.push_back(std::string(name) + ": " + line);
+    }
+    at = end + 1;
+  }
+  return problems;
+}
+
 }  // namespace
+
+TEST_CASE("the page holds nothing that is unsafe or that its policy blocks") {
+  const std::string page(server::dashboard_page());
+  for (const std::string& problem : problems_of(page)) FAIL_CHECK(problem);
+
+  // The check itself notices each kind of problem.
+  for (const char* bad : {R"(<p id="a" style="color: red">)", "<button onclick='run()'>", R"(<script src="https://evil.com/a.js">)", "fetch('//evil.com')",
+                          "a { background: url(a.png); }", "new WebSocket('ws:' + place)", "<link rel=stylesheet href=a.css>", "<img src=a.png>", "import x from './a.js'", "box.innerHTML = row.id;",
+                          "box.insertAdjacentHTML('beforeend', id)", "eval(text)", "setTimeout('run()', 1)", "localStorage.setItem('key', key)", "document.cookie = key",
+                          "one \xe2\x80\x94 two", "one \\u2014 two", R"(call("DELETE", path))"}) {
+    CAPTURE(bad);
+    CHECK(problems_of(bad).size() >= 1);
+  }
+  CHECK(problems_of(std::string(60'000, 'a')).size() == 1);
+  CHECK(problems_of(std::string(59'999, 'a')).empty());
+}
 
 TEST_CASE("without the option there is no page") {
   const ServerWorld world;

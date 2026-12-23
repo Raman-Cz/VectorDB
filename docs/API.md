@@ -130,12 +130,13 @@ Answer: `{"seq": 912, "epoch": 3, "durability": "disk", "inserted": 1, "replaced
 ```json
 {"filter": {"eq": ["tenant", "t1"]}, "missing_vector": "v2", "limit": 100, "after": "a", "include": ["text"]}
 ```
-Answer: `{"rows": [], "next": "k", "total": 1200, "seq": 914}`
+Answer: `{"rows": [], "next": "k", "total": 1200, "unknown_fields": [], "seq": 914}`
 
 - Rows come in id order (by bytes). `after` is the last id of the page before. `next` is null if no more row matches.
 - **A page can have fewer rows than `limit`.** It ends after the row that brings the answer to 16 MiB, so it always has at least one. Only `next` says if more rows exist.
 - A `get` or a `search` whose answer passes 64 MiB gives `too_large`. Ask for fewer rows, or leave out vectors or text with `include`.
 - `get` gives one answer for each id of the request, also if an id is repeated. An id that no row can have is an error.
+- `unknown_fields` has the names in the filter that no schema declares and that no stored row has. Look at it if a page is empty: a name can have a typo.
 - A row that exists during the whole listing appears exactly once, also when merges run.
 
 ## 5. Searching
@@ -209,7 +210,7 @@ Answer
 | Call | Body | Answer |
 |---|---|---|
 | `GET /v1/stats` | | see below |
-| `GET /v1/health` | | `{"state": "ready"}` or `{"state": "read_only"}`, both with HTTP 200 |
+| `GET /v1/health` | | `{"state": "ready"}`, `{"state": "read_only"}` or `{"state": "folder_gone"}`, all with HTTP 200 |
 | `POST /v1/collections/docs/quality` | `{"samples": 100, "k": 10, "field": "v1"}` or `{"queries": [[0.1, 0.2]], "k": 10}` | see below |
 | `POST /v1/admin/flush` | `{}` | `{"seq": 914}` |
 | `POST /v1/admin/merge` | `{}` | `{}`. Starts merges and answers at once |
@@ -228,7 +229,8 @@ Answer
  "collections": {"docs": {"rows": 1200, "deleted_rows": 30, "segments": 2, "graphs": 1, "untrusted_graphs": 0,
                           "rows_with_vector": {"v1": 1200}}}}
 ```
-- If `state` is `read_only`, the key `reason` says why.
+- If `state` is not `ready`, the key `reason` says why.
+- `folder_gone` means that somebody deleted, moved or replaced the folder of the running database. Its files stay open, so all calls still answer, but new writes are lost when the program ends. Read the rows that you need, write them to another database, and stop the program.
 - `dropped_file` and `dropped_at` are only there if `dropped_bytes` is not 0.
 - `job_error` says why the last merge, graph build or step of a purge failed. It is null if it worked. The database tries again by itself.
 - `old_files` is the number of old files that wait for their removal, because a backup reads them or the disk refused it. They can hold deleted rows.
@@ -236,11 +238,13 @@ Answer
 **Quality** measures the recall of the graph against an exact scan.
 ```json
 {"recall": 0.991, "range": [0.984, 0.995], "lowest_5_percent": 0.9,
- "sample_size": 100, "enough_data": true, "graph_searches": 100,
+ "sample_size": 100, "enough_data": true, "stopped_early": false, "graph_searches": 100,
  "queries_from": "stored_rows", "field": "v1", "k": 10}
 ```
 - `field` is the vector field. Without it, the report takes the default field. `samples` is 1 to 10,000, and 100 if you leave it out.
 - `range` holds the true recall with a probability of 95%. `lowest_5_percent` is the recall that 95% of the queries reach.
+- `time_limit_ms` is at least 1, and 30,000 if you leave it out. When the time is over, the report ends: `stopped_early` is true, and `sample_size` says how many queries it really compared.
+- At most 2 reports run at once. The next one gets `resource_exhausted`.
 - `enough_data` is false below 100 queries. Without any query, `recall`, `range` and `lowest_5_percent` are null.
 - If `graph_searches` is 0, no search used a graph, so the recall of 1 says nothing about graphs.
 - Give your own `queries` if you can (`queries_from` is then `request`). Stored rows are easier to find than real questions.

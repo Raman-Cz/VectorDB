@@ -1,5 +1,7 @@
 // read_logs: one test for each rule of "Reading at open" and for each case that needed a decision.
 // The files are built by hand, so that a test can hold bytes that our writer never writes.
+#include <algorithm>
+
 #include "wal_test_log.h"
 
 using namespace vw;

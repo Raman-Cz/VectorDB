@@ -1,5 +1,6 @@
 // The index of one field, built from stored metadata without a copy of each value. A flush and a
 // merge build it in this way.
+#include <algorithm>
 #include <random>
 
 #include "filter/filter.h"

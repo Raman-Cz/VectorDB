@@ -59,6 +59,8 @@ class Database {
   Result<ListResult> list(const std::string& collection, const ListRequest& request, const TakeRow& take) const;
   Result<SearchResponse> search(const std::string& collection, const SearchRequest& request, const TakeHit& take) const;
   Stats stats() const;
+  // The full path. It stays right when the program changes its working folder.
+  const std::string& folder() const;
 
   // Returns when every request up to the returned seq is in sealed files.
   Result<uint64_t> flush();
@@ -66,7 +68,8 @@ class Database {
   Status merge();
   // Starts a purge and returns its target. It is done when stats().purged_seq reaches it.
   Result<uint64_t> purge();
-  // Reads and checks every live file. Never writes.
+  // Reads and checks every live file. Then it looks for ids that are visible twice. Never writes.
+  // kResourceExhausted: the files are good, but the memory budget has no room for this search.
   Status check() const;
   // Copies a consistent state to a new folder.
   Status backup(const std::string& target_folder);
@@ -89,19 +92,20 @@ class Database {
 struct SalvageReport {
   uint64_t rows = 0;
   std::vector<std::string> problems;  // one line for each thing that could not be read
+  std::vector<std::string> notes;     // what a crash leaves too, but it can also mean that requests are lost
 };
 Result<SalvageReport> salvage(Env& env, const std::string& source, const std::string& target);
 
 // Checks the files of a folder that nobody has open. Database::check() is for a database that is
 // open. This one lists every fault, not only the first, and it changes nothing on the disk.
 // Another owner has the folder open: kLocked. No such folder: kNotFound. Damage is no error: it is
-// in the report.
+// in the report. If `memory_budget` has no room for a part of the check, a note says so.
 struct CheckReport {
   std::string open_error;             // why Database::open() refuses the folder. Empty: it does not
   std::vector<std::string> problems;  // one line for each fault, also for those that an open does not see
   std::vector<std::string> notes;     // no faults: what an open would write, cut off or delete
   bool ok() const { return problems.empty(); }
 };
-Result<CheckReport> check_folder(Env& env, const std::string& folder);
+Result<CheckReport> check_folder(Env& env, const std::string& folder, uint64_t memory_budget = Options().memory_budget);
 
 }  // namespace vw

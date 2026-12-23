@@ -253,6 +253,18 @@ TEST_CASE("an empty name is no name for the default") {
   CHECK(world.code("collections/fields", {{"collection", "docs"}, {"default_vector", ""}}) == "not_found");
 }
 
+TEST_CASE("a list names the fields of its filter that nobody knows") {
+  World world;
+  world.create_docs();
+  world.ask("rows/put", {{"collection", "docs"}, {"rows", {{{"id", "a"}, {"metadata", {{"tenant", "t1"}, {"extra", nullptr}}}}}}});
+  const auto unknown = [&](const json& filter) { return world.ask("rows/list", {{"collection", "docs"}, {"filter", filter}}).at("unknown_fields"); };
+  CHECK(unknown({{"eq", {"tenent", "t1"}}}) == json{"tenent"});
+  CHECK(unknown({{"not", {{"eq", {"tenent", "t1"}}}}}) == json{"tenent"});  // here the typo lists every row
+  CHECK(unknown({{"eq", {"year", 1}}}) == json::array());                   // declared, although no row has it
+  CHECK(unknown({{"exists", "extra"}}) == json::array());                   // not declared, but a row has it
+  CHECK(world.ask("rows/list", {{"collection", "docs"}}).at("unknown_fields") == json::array());
+}
+
 TEST_CASE("a delete filter knows declared fields only") {
   World world;
   world.create_docs();
@@ -323,4 +335,33 @@ TEST_CASE("a collection from the HTTP path replaces the one in the body") {
   CHECK(call("").http_status == 200);
   CHECK(call(R"({"collection": "docs"})").http_status == 400);
   CHECK(world.service->call("rows/list", "{}", "nope").http_status == 404);
+}
+
+TEST_CASE("after a close, every call is an error, and none shows an empty database") {
+  World world;
+  world.create_docs();
+  world.ask("rows/put", {{"collection", "docs"}, {"rows", {{{"id", "a"}}}}});
+  REQUIRE_OK(world.db->close());
+  // A list without rows, a "no such collection" or "ready" would each be a wrong answer.
+  const std::map<std::string, json> bodies = {
+      {"collections/create", {{"name", "more"}}},
+      {"collections/fields", {{"add_text", "more"}}},
+      {"rows/put", {{"rows", {{{"id", "b"}}}}}},
+      {"rows/set", {{"rows", {{{"id", "a"}, {"metadata", {{"tenant", "x"}}}}}}}},
+      {"rows/delete", {{"ids", {"a"}}}},
+      {"rows/get", {{"ids", {"a"}}}},
+      {"search", {{"vector", {1, 2}}}},
+      {"admin/backup", {{"name", "copy"}}},
+  };
+  world.service.emplace(world.env, world.db, "backups");
+  for (const std::string& name : service::Service::call_names()) {
+    CAPTURE(name);
+    json body = bodies.contains(name) ? bodies.at(name) : json::object();
+    const bool of_collection = name.starts_with("rows/") || name == "search" || name == "quality" ||
+                               (name.starts_with("collections/") && name != "collections/list" && name != "collections/create");
+    if (of_collection) body["collection"] = "docs";
+    const json error = world.error(name, body);
+    CHECK(error.at("code") == "invalid_argument");
+    CHECK(error.at("message") == "the database is closed");
+  }
 }

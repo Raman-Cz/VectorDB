@@ -31,8 +31,10 @@ class Listener final : public httplib::Server {
   struct Connection;
   std::shared_ptr<KeepAliveConnection> new_keep_alive_connection(socket_t socket) override;
 
+  void accept_connections();  // the work of thread_
+
   std::atomic<size_t> drains_ = 0;  // connections that read and drop the rest of a refused body
-  std::thread thread_;              // runs the loop that accepts connections
+  std::thread thread_;
 };
 
 // False if this machine cannot use ::1 at all.
