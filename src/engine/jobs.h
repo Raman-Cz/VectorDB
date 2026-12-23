@@ -72,7 +72,12 @@ class Jobs {
   // answers all of them.
   void take_turn(std::deque<Waiting*>& taken);
   void work(std::deque<Waiting*>& taken);  // publish, commit, timers, seal
-  static void refuse_all(std::deque<Waiting*>& taken, const Status& status);
+  // The last net under each thread. The parts below it handle a failed allocation themselves. If one
+  // gets through, nobody knows what is half done, so the engine only reads from then on.
+  template <typename Work>
+  void or_stop(const Work& work);
+  static void refuse_all(std::deque<Waiting*>& taken, const Status& status) noexcept;
+  Status take_from_queue(std::deque<Waiting*>& taken);  // needs mutex_
   bool must_wake(const std::deque<Waiting*>& taken) const;
   std::chrono::milliseconds wait_time() const;
   bool retry_is_due() const;
@@ -96,7 +101,8 @@ class Jobs {
   void run_worker();
   // These run on the committer's thread, or on the caller's in manual mode. They need turn_.
   std::optional<Job> next_job() const;
-  void look_for_job();  // gives the worker its next job, or runs the next steps of a purge
+  Status look_for_job();  // gives the worker its next job, or runs the next steps of a purge
+  void offer_next_job();
   void offer_job(Job work);
   Status publish_job();
   uint64_t look_at_ms() const;
@@ -149,5 +155,17 @@ class Jobs {
   std::thread flusher_thread_;
   std::thread worker_thread_;
 };
+
+template <typename Work>
+void Jobs::or_stop(const Work& work) {
+  try {
+    work();
+  } catch (const std::exception&) {
+    VW_PROBE("engine.exception_in_the_last_net");
+    shared_.health.stop_writing({Code::kOutcomeUnknown, "out of memory"});
+    wake_committer_.notify_one();
+    wake_flush_callers();
+  }
+}
 
 }  // namespace vw

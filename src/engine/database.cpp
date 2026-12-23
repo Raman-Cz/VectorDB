@@ -317,6 +317,7 @@ Stats Database::stats() const {
   });
   if (told.ok()) return out;
   Stats empty;
+  empty.read_only = impl_->shared.health.read_only();
   empty.job_error = told.message();
   return empty;
 }

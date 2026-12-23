@@ -235,6 +235,12 @@ One flush runs at a time, in order. At most 2 sealed memtables wait. If the curr
 **Memory budget.** One budget covers memtables, segments, graphs and merges. It keeps space for one merge of the largest size, and for deletes, before it accepts other writes.
 **Requests that wait.** The words of a row take up to 24 times the bytes of its text for a moment, and up to 47 times for Chinese signs. So a put or set reserves an estimate (48 times) before it cuts the words of a row, and then keeps only what the row really needs, until its answer. If the budget has no room for that, the request is not refused yet. Only one such request at a time goes on without a reservation, and the committer then asks the budget for its exact size. So all callers together hold at most the budget plus one request.
 
+**No memory.** An allocation can fail at any place. No exception leaves a public call or a thread, and the program goes on.
+- Before the group is written to the log, nothing has changed. Its callers get `resource_exhausted`, and the engine goes on.
+- After that write, the group is a fact, so nobody can refuse it. If the change in memory then fails, log and memory differ. The callers get `outcome_unknown`, nothing of the group is published, and the engine is read-only until it is reopened. The same is true for a publish of the manifest that is cut short.
+- A flush, a merge, a graph build or a purge step without memory counts like a full disk: its new files are deleted, and it runs again later. If even the name of such a file finds no memory, the file stays until the next purge or the next open.
+- An open that fails has changed nothing that the next open cannot finish, so it is always `resource_exhausted`.
+
 In memory: ids, metadata, keyword index, full vectors, codes and graphs. Text is read from the file when needed.
 
 ## 9. Vector search

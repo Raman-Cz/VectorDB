@@ -25,6 +25,12 @@ bool Committer::may_try(uint64_t segment) const {
 
 std::optional<Job> Committer::next_job() {
   if (shared_.health.read_only()) return std::nullopt;
+  // Without memory for the choice there is no job now. Jobs asks again later.
+  auto job = no_throw([&]() -> Result<std::optional<Job>> { return choose_job(); });
+  return job.ok() ? std::move(job).value() : std::nullopt;
+}
+
+std::optional<Job> Committer::choose_job() {
   const uint64_t now = shared_.env.clock.wall_ms();
   if (!VW_PLANT("engine.future_marks_never_age")) state_.bring_mark_times_back(now);
   std::erase_if(failed_, [&](const auto& failed) { return state_.find_segment(failed.first).first == nullptr; });
@@ -52,23 +58,21 @@ std::optional<Job> Committer::next_job() {
 
 Status Committer::publish_job(JobResult result) {
   VW_TRY(check_health());
-  return std::visit([&](auto&& part) { return publish_part(std::move(part)); }, std::move(result));
+  return std::visit([&](auto& part) {
+    const Status published = no_throw([&] { return publish_part(part); });
+    // Without the disk space of the new file, a flush has a better chance.
+    if (!published.ok() && !shared_.health.read_only()) discard(shared_, part);
+    return published.ok() ? delete_files() : published;
+  }, result);
 }
 
-Status Committer::publish_or_discard(store::Manifest next, const std::function<void()>& discard_files) {
-  const Status published = publish_manifest(std::move(next));
-  // Without the disk space of the new file, a flush has a better chance.
-  if (!published.ok() && !shared_.health.read_only()) discard_files();
-  return published;
-}
-
-Status Committer::publish_part(RewriteResult result) {
+Status Committer::publish_part(RewriteResult& result) {
   const std::vector<LiveSegment>& sources = result.work.sources;
   const bool complete = std::ranges::all_of(sources, [&](const LiveSegment& s) { return state_.find_segment(s.entry.number).first != nullptr; });
   if (!complete && !VW_PLANT("engine.merge_of_gone_segments_published")) {
     VW_PROBE("engine.part_discarded");
     discard(shared_, result);
-    return delete_files();
+    return {};
   }
   State::copy_new_marks(result);
   store::Manifest next = manifest_;
@@ -78,14 +82,16 @@ Status Committer::publish_part(RewriteResult result) {
     return std::ranges::any_of(sources, [&](const LiveSegment& s) { return s.entry.number == entry.number; });
   });
   if (result.segment.has_value()) next.segments.push_back(State::entry_with_marks(*result.segment));
-  VW_TRY(publish_or_discard(std::move(next), [&] { discard(shared_, result); }));
-  for (const LiveSegment& source : sources) failed_.erase(source.entry.number);
-  retire(state_.install(std::move(result)));
-  publish_view();
-  return delete_files();
+  VW_TRY(publish_manifest(std::move(next)));
+  return stop_on(in_change([&] {
+    for (const LiveSegment& source : sources) failed_.erase(source.entry.number);
+    retire(state_.install(std::move(result)));
+    publish_view();
+    return Status();
+  }));
 }
 
-Status Committer::publish_part(GraphResult result) {
+Status Committer::publish_part(GraphResult& result) {
   const uint64_t segment = result.segment.entry.number;
   const auto [collection, at] = state_.find_segment(segment);
   // The object must be the same too. Another graph for it would be lost otherwise.
@@ -94,30 +100,36 @@ Status Committer::publish_part(GraphResult result) {
   if (!same && !VW_PLANT("engine.graph_of_gone_segment_published")) {
     VW_PROBE("engine.graph_discarded");
     discard(shared_, result);
-    return delete_files();
+    return {};
   }
   store::Manifest next = manifest_;
   next.segments = state_.entries(manifest_.flushed_seq);
   for (store::SegmentEntry& entry : next.segments) {
     if (entry.number == segment) entry.graphs[result.work.field] = result.number;
   }
-  VW_TRY(publish_or_discard(std::move(next), [&] { discard(shared_, result); }));
-  failed_.erase(segment);
-  const auto old = result.work.segment.entry.graphs.find(result.work.field);
-  if (old != result.work.segment.entry.graphs.end()) shared_.unused.add(store::file_name(store::FileKind::kGraph, old->second));
-  state_.install(std::move(result));
-  publish_view();
-  return delete_files();
+  VW_TRY(publish_manifest(std::move(next)));
+  return stop_on(in_change([&] {
+    failed_.erase(segment);
+    const auto old = result.work.segment.entry.graphs.find(result.work.field);
+    if (old != result.work.segment.entry.graphs.end()) shared_.unused.add(store::file_name(store::FileKind::kGraph, old->second));
+    state_.install(std::move(result));
+    publish_view();
+    return Status();
+  }));
 }
 
 Status Committer::note_failed_job(const std::vector<uint64_t>& sources, const Status& error) {
   // A full disk and full memory can end at any time. Other errors mostly stay.
   const uint64_t longest = error.code() == Code::kResourceExhausted ? 60 * kRetryAfterMs : kLongestWaitMs;
-  for (const uint64_t source : sources) {
-    Failed& failed = failed_[source];
-    failed.wait_ms = std::min(std::max(2 * failed.wait_ms, kRetryAfterMs), longest);
-    failed.again_ms = shared_.env.clock.steady_ms() + failed.wait_ms;
-  }
+  // Without memory for the note, the next try comes with the next look, after kLookAfterMs.
+  static_cast<void>(no_throw([&] {
+    for (const uint64_t source : sources) {
+      Failed& failed = failed_[source];
+      failed.wait_ms = std::min(std::max(2 * failed.wait_ms, kRetryAfterMs), longest);
+      failed.again_ms = shared_.env.clock.steady_ms() + failed.wait_ms;
+    }
+    return Status();
+  }));
   return delete_files();
 }
 
@@ -133,14 +145,16 @@ void Committer::forget_failed_jobs() {
 // later never hold a row that was deleted before. So the list does not grow.
 void Committer::begin_purge() {
   if (manifest_.flushed_seq < purge_target_ && !VW_PLANT("engine.purge_without_flush")) return;
-  Purge& purge = purge_.emplace();
+  Purge purge;  // complete, or not there at all: a list that ends early would break the promise
   purge.seq = VW_PLANT("engine.purge_seq_is_the_newest") ? state_.seq() : manifest_.flushed_seq;
   for (const auto& [number, collection] : state_.collections()) {
     for (const LiveSegment& segment : collection.segments) {
       if (segment.file->marked_count() == 0 && !segment.file->has_dropped_field(*collection.schema)) continue;
+      if (VW_PLANT("engine_memory.half_a_purge_begins")) purge_ = purge;
       purge.todo.push_back(segment.entry.number);
     }
   }
+  purge_ = std::move(purge);
 }
 
 std::optional<Rewrite> Committer::next_purge_part() {
@@ -166,13 +180,20 @@ bool Committer::purge_can_go_on() const {
 
 Status Committer::run_purge_step() {
   VW_TRY(check_health());
-  if (purge_->started) return complete_purge();
+  // The publish is the last step that can fail in both. So the same step can run again.
+  if (purge_->started) return no_throw([&] { return complete_purge(); });
+  VW_TRY(no_throw([&] { return start_purge(); }));
+  return delete_files();
+}
+
+Status Committer::start_purge() {
+  std::vector<std::weak_ptr<const void>> old_files = retired_;
   store::Manifest next = manifest_;
   next.purge_started = purge_->seq;
   VW_TRY(publish_manifest(std::move(next)));
   purge_->started = true;
-  purge_->old_files = retired_;
-  return delete_files();
+  purge_->old_files = std::move(old_files);
+  return {};
 }
 
 Status Committer::complete_purge() {
@@ -188,8 +209,9 @@ Status Committer::complete_purge() {
 }
 
 // Every data file belongs to the manifest, or to a flush that runs now. That flush was sealed after
-// the one of the purge, so its files hold no row that the purge promises to remove.
-Status Committer::check_folder() const {
+// the one of the purge, so its files hold no row that the purge promises to remove. No merge and no
+// graph build runs during a purge step. So any other file is one that has to go.
+Status Committer::check_folder() {
   VW_ASSIGN(const std::vector<std::string> names, shared_.env.fs.list(shared_.folder));
   std::set<std::string> listed;
   for (const store::SegmentEntry& entry : manifest_.segments) {
@@ -201,6 +223,10 @@ Status Committer::check_folder() const {
     const bool is_data = wal::log_number(name) != 0 || store::parse_name(name).number != 0;
     if (!is_data || listed.contains(name) || shared_.in_flush.contains(name)) continue;
     VW_PROBE("engine.purge_found_a_file");
+    // Its name was lost if there was no memory for it. Then the next try deletes it.
+    const std::vector<std::string> unused = shared_.unused.names();
+    const bool lost = std::ranges::find(unused, name) == unused.end();
+    if (lost && !VW_PLANT("engine_memory.lost_name_stays")) shared_.unused.add(name);
     return {Code::kResourceExhausted, "the purge waits, because the file " + name + " is still in the folder"};
   }
   return {};

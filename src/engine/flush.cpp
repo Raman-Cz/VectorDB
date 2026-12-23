@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "base/plant.h"
+#include "engine/no_throw.h"
 
 namespace vw {
 
@@ -21,7 +22,7 @@ Status delete_unused(Shared& shared) {
   }
   if (!tried) return {};
   // Some file systems give the space back only after this.
-  const Status synced = shared.env.fs.sync_folder(shared.folder);
+  Status synced = in_change([&] { return shared.env.fs.sync_folder(shared.folder); });
   if (!synced.ok()) shared.health.stop_writing(synced);
   return synced;
 }
@@ -35,9 +36,7 @@ void give_up(Shared& shared, uint64_t segment) {
   if (!VW_PLANT("engine.failed_file_stays")) shared.unused.add(segment_name(segment));
 }
 
-}  // namespace
-
-Result<LiveSegment> write_new_segment(Shared& shared, const store::Schema& schema, uint64_t number, const std::vector<Pick>& picks) {
+Result<LiveSegment> write_and_open(Shared& shared, const store::Schema& schema, uint64_t number, const std::vector<Pick>& picks, bool& begun) {
   const auto stop = [&](const Status& status) {
     shared.health.stop_writing(status);
     return status;
@@ -49,18 +48,17 @@ Result<LiveSegment> write_new_segment(Shared& shared, const store::Schema& schem
   out.entry.collection = schema.collection;
   out.entry.row_count = static_cast<uint32_t>(content->ids.size());
   if (shared.health.read_only()) return shared.health.error();
+  begun = true;
   const auto written = store::write_segment(shared.env.fs, shared.folder, shared.database_id, number, shared.key, content.value());
   content = Status(Code::kInternal, "written");  // open() makes a second copy, so the first one goes now
   if (written.status().code() == Code::kResourceExhausted) {
     VW_PROBE("engine.flush_disk_full");
-    give_up(shared, number);
     return written.status();
   }
   if (!written.ok()) return stop(written.status());
   out.entry.bytes = written.value();
   auto file = Segment::open(shared.env.fs, shared.folder, shared.database_id, out.entry, schema, shared.key);
   if (!file.ok()) {  // only a read has failed, so the file can go
-    give_up(shared, number);
     return VW_PLANT("engine.failed_read_ends_writing") ? stop(file.status()) : file.status().with_context("read a new segment again");
   }
   out.file = std::move(file).value();
@@ -68,8 +66,18 @@ Result<LiveSegment> write_new_segment(Shared& shared, const store::Schema& schem
   return out;
 }
 
+}  // namespace
+
+Result<LiveSegment> write_new_segment(Shared& shared, const store::Schema& schema, uint64_t number, const std::vector<Pick>& picks) {
+  bool begun = false;
+  auto segment = no_throw([&] { return write_and_open(shared, schema, number, picks, begun); });
+  // After a failed write or sync nothing may be deleted any more.
+  if (!segment.ok() && begun && !shared.health.read_only()) give_up(shared, number);
+  return segment;
+}
+
 void leave_flush(Shared& shared, const FlushResult& flush) {
-  for (const FlushPart& part : flush.parts) shared.in_flush.release({segment_name(part.segment.entry.number)});
+  for (const FlushPart& part : flush.parts) shared.in_flush.release(segment_name(part.segment.entry.number));
 }
 
 void discard(Shared& shared, const FlushResult& flush) {
@@ -77,9 +85,10 @@ void discard(Shared& shared, const FlushResult& flush) {
   leave_flush(shared, flush);
 }
 
-Result<FlushResult> build_flush(Shared& shared, std::shared_ptr<const SealedSet> sealed) {
-  FlushResult out;
-  out.sealed = std::move(sealed);
+namespace {
+
+// Every part in `out` is complete, also after an error.
+Status build_parts(Shared& shared, FlushResult& out) {
   for (const auto& [number, table] : out.sealed->tables) {
     const auto schema = std::ranges::find(out.sealed->schemas, number, [](const auto& s) { return s->collection; });
     // Rows that were deleted or replaced before the seal end here. Marks that come later do not
@@ -89,23 +98,36 @@ Result<FlushResult> build_flush(Shared& shared, std::shared_ptr<const SealedSet>
     const size_t step = std::max<size_t>(shared.options.max_segment_rows, 1);
     for (size_t begin = 0; begin < rows.size(); begin += step) {
       const size_t end = std::min(begin + step, rows.size());
-      FlushPart part;
+      FlushPart& part = out.parts.emplace_back();
       part.collection = number;
       part.table = table;
       part.rows.assign(rows.begin() + static_cast<std::ptrdiff_t>(begin), rows.begin() + static_cast<std::ptrdiff_t>(end));
+      const std::vector<Pick> picks = {{&table->rows, part.rows}};
       const uint64_t file = shared.take_file_number();
-      shared.in_flush.add({segment_name(file)});  // before the file exists: a purge can look at any moment
-      auto segment = write_new_segment(shared, **schema, file, {{&table->rows, part.rows}});
+      const std::string name = segment_name(file);
+      shared.in_flush.add({name});  // before the file exists: a purge can look at any moment
+      auto segment = write_new_segment(shared, **schema, file, picks);
       if (!segment.ok()) {
-        shared.in_flush.release({segment_name(file)});
-        discard(shared, out);
-        return segment.status();
+        shared.in_flush.release(name);
+        return copy_of(segment.status());
       }
       part.segment = std::move(segment).value();
-      out.parts.push_back(std::move(part));
     }
   }
-  return out;
+  return {};
+}
+
+}  // namespace
+
+Result<FlushResult> build_flush(Shared& shared, std::shared_ptr<const SealedSet> sealed) {
+  FlushResult out;
+  out.sealed = std::move(sealed);
+  Status built = no_throw([&] { return build_parts(shared, out); });
+  if (built.ok()) return out;
+  // The last part has no segment if it failed.
+  if (!out.parts.empty() && out.parts.back().segment.file == nullptr) out.parts.pop_back();
+  discard(shared, out);
+  return built;
 }
 
 }  // namespace vw

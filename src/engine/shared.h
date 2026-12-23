@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -13,6 +14,7 @@
 
 #include "base/budget.h"
 #include "base/checksum.h"
+#include "base/plant.h"
 #include "base/thread_pool.h"
 #include "engine/file_hold.h"
 #include "engine/new_file_fs.h"
@@ -28,9 +30,10 @@ namespace vw {
 class Health {
  public:
   bool read_only() const { return read_only_.load(std::memory_order_acquire); }
-  void stop_writing(const Status& cause) {
+  // It works without memory too, but the reason can lose its text then.
+  void stop_writing(const Status& cause) noexcept {
     std::lock_guard guard(mutex_);
-    if (!read_only_.load(std::memory_order_relaxed)) reason_ = cause.to_string();
+    if (!read_only_.load(std::memory_order_relaxed)) keep_reason(cause);
     read_only_.store(true, std::memory_order_release);
   }
   std::string reason() const {
@@ -38,11 +41,23 @@ class Health {
     return reason_;
   }
   // For a request that is surely not in the log.
-  Status error() const {
-    return {Code::kReadOnly, "the database only reads since a disk error. Reopen it. The error was: " + reason()};
+  Status error() const noexcept {
+    try {
+      return {Code::kReadOnly, "the database only reads since an error. Reopen it. The error was: " + reason()};
+    } catch (const std::exception&) {
+      return {Code::kReadOnly, "out of memory"};
+    }
   }
 
  private:
+  void keep_reason(const Status& cause) noexcept {
+    try {
+      reason_ = cause.to_string();
+    } catch (const std::exception&) {
+      reason_ = "out of memory";  // short enough to need no memory
+    }
+  }
+
   std::atomic<bool> read_only_{false};
   mutable std::mutex mutex_;  // protects reason_
   std::string reason_;
@@ -53,9 +68,14 @@ class Health {
 // open deletes such files too.
 class UnusedFiles {
  public:
-  void add(std::string name) {
+  // Without memory, the name is lost. That does no harm either: a purge finds the file in the folder.
+  void add(std::string name) noexcept {
     std::lock_guard guard(mutex_);
-    names_.push_back(std::move(name));
+    try {
+      names_.push_back(std::move(name));
+    } catch (const std::exception&) {
+      VW_PROBE("engine.unused_name_lost");
+    }
   }
   std::vector<std::string> names() const {
     std::lock_guard guard(mutex_);

@@ -51,8 +51,10 @@ class Backup {
  private:
   static Status check_copy(const Database& copy, uint64_t seq) {
     if (VW_PLANT("engine.backup_not_checked")) return {};
-    if (copy.stats().seq != seq) {
-      return damaged("it ends with request " + std::to_string(copy.stats().seq) + ", expected " + std::to_string(seq));
+    const Stats stats = copy.stats();
+    if (stats.epoch == 0) return no_memory();  // every open database has an epoch, so this answer is empty
+    if (stats.seq != seq) {
+      return damaged("it ends with request " + std::to_string(stats.seq) + ", expected " + std::to_string(seq));
     }
     return copy.check();
   }

@@ -13,6 +13,7 @@
 #include "base/plant.h"
 #include "engine/catalog.h"
 #include "engine/flush.h"
+#include "engine/no_throw.h"
 #include "engine/state.h"
 
 namespace vw {
@@ -257,7 +258,6 @@ class Opening {
     return error;
   }
 
-
   Shared& shared_;
   Fs& fs_;
   State state_;
@@ -271,6 +271,11 @@ class Opening {
 
 }  // namespace
 
-Result<Opened> open_folder(Shared& shared) { return Opening(shared).run(); }
+Result<Opened> open_folder(Shared& shared) {
+  auto opened = Opening(shared).run();
+  // The next open starts from the disk again. So a change without memory is only a failed try here.
+  if (opened.status().code() == Code::kOutcomeUnknown) return no_memory();
+  return opened;
+}
 
 }  // namespace vw

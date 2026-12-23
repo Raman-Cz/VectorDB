@@ -5,6 +5,7 @@
 
 #include "base/check.h"
 #include "base/plant.h"
+#include "engine/no_throw.h"
 
 namespace vw {
 namespace {
@@ -22,7 +23,9 @@ void Jobs::start() {
   worker_thread_ = std::thread([this] { run_worker(); });
 }
 
-Jobs::~Jobs() { static_cast<void>(stop()); }
+Jobs::~Jobs() {
+  static_cast<void>(no_throw([&] { return stop(); }));
+}
 
 Status Jobs::stop() {
   if (std::exchange(stopped_, true)) return {};
@@ -60,8 +63,8 @@ Result<WriteResult> Jobs::write(Call call, Durability level) {
     std::unique_lock lock(mutex_);
     room_.wait(lock, [&] { return stopping_ || queued_bytes_ == 0 || queued_bytes_ + waiting.bytes <= kQueueBytes; });
     if (stopping_) return closed();
-    queued_bytes_ += waiting.bytes;
     queue_.push_back(&waiting);
+    queued_bytes_ += waiting.bytes;
   }
   wake_committer_.notify_one();
   return answer.get();
@@ -112,11 +115,10 @@ void Jobs::answer_holds() {
     stopping = stopping_;
   }
   for (HoldCall& call : calls) {
-    if (stopping) {
-      call.answer.set_value(closed());
-    } else {
-      call.answer.set_value(committer_->hold_files(call.log));
-    }
+    call.answer.set_value(no_throw([&]() -> Result<std::shared_ptr<const FileHold>> {
+      if (stopping) return closed();
+      return committer_->hold_files(call.log);
+    }));
   }
 }
 
@@ -134,15 +136,15 @@ Status Jobs::flush_in_steps() {
 
 // --- The committer ---
 
-void Jobs::refuse_all(std::deque<Waiting*>& taken, const Status& status) {
-  for (Waiting* waiting : taken) waiting->finish(status);
+void Jobs::refuse_all(std::deque<Waiting*>& taken, const Status& status) noexcept {
+  for (Waiting* waiting : taken) waiting->refuse(status);
   taken.clear();
 }
 
 void Jobs::take_turn(std::deque<Waiting*>& taken) {
   std::lock_guard turn(turn_);
-  if (!shared_.health.read_only()) work(taken);
-  answer_holds();
+  if (!shared_.health.read_only()) or_stop([&] { work(taken); });
+  or_stop([&] { answer_holds(); });
   if (!shared_.health.read_only()) return;
   // Everybody who still waits gets an answer now. These calls are surely not in the log.
   refuse_all(taken, shared_.health.error());
@@ -163,7 +165,7 @@ void Jobs::work(std::deque<Waiting*>& taken) {
       built = stage_ == Stage::kBuilt && retry_is_due();
     }
     if (built) static_cast<void>(publish_built());  // an error is kept for flush() and the next try
-    if (!shared_.health.read_only()) look_for_job();
+    if (!shared_.health.read_only()) static_cast<void>(no_throw([&] { return look_for_job(); }));
   }
   if (shared_.health.read_only()) return;
   if (!taken.empty()) committer_->commit(taken);
@@ -204,23 +206,29 @@ std::chrono::milliseconds Jobs::wait_time() const {
   return std::chrono::milliseconds(std::clamp<uint64_t>(ms, 1, kIdleMs));
 }
 
+Status Jobs::take_from_queue(std::deque<Waiting*>& taken) {
+  // One by one: if there is no memory for the next one, it stays in the queue for the next turn.
+  for (; !queue_.empty(); queue_.pop_front()) taken.push_back(queue_.front());
+  return {};
+}
+
 void Jobs::run_committer() {
+  const auto bytes_of = [](const std::deque<Waiting*>& calls) {
+    uint64_t bytes = 0;
+    for (const Waiting* waiting : calls) bytes += waiting->bytes;
+    return bytes;
+  };
   std::deque<Waiting*> taken;
-  std::deque<uint64_t> sizes;  // of the calls in `taken`
   while (true) {
     {
       std::unique_lock lock(mutex_);
       wake_committer_.wait_for(lock, wait_time(), [&] { return must_wake(taken); });
-      for (Waiting* waiting : queue_) {
-        taken.push_back(waiting);
-        sizes.push_back(waiting->bytes);
-      }
-      queue_.clear();
-      if (stopping_) break;
+      static_cast<void>(no_throw([&] { return take_from_queue(taken); }));
+      if (stopping_ && queue_.empty()) break;
     }
+    const uint64_t before = bytes_of(taken);
     take_turn(taken);
-    uint64_t answered = 0;
-    for (; sizes.size() > taken.size(); sizes.pop_front()) answered += sizes.front();
+    const uint64_t answered = before - bytes_of(taken);
     if (answered == 0) continue;
     {
       std::lock_guard lock(mutex_);
@@ -240,7 +248,7 @@ Status Jobs::seal_memtable() {
     std::lock_guard lock(mutex_);
     if (!sealed.ok()) {
       retry_at_ms_ = shared_.env.clock.steady_ms() + kRetryAfterMs;
-      last_failure_ = sealed;
+      last_failure_ = copy_of(sealed);
       ++flush_failures_;
     }
   }
@@ -269,7 +277,7 @@ Status Jobs::build_ready() {
     sealed = flushing_;
   }
   auto built = build_flush(shared_, std::move(sealed));
-  const Status status = built.status();
+  const Status status = copy_of(built.status());
   {
     std::lock_guard lock(mutex_);
     built_ = std::move(built);
@@ -291,7 +299,7 @@ Status Jobs::publish_built() {
     built = std::exchange(built_, std::nullopt);
   }
   const bool was_built = built->ok();
-  const Status status = was_built ? committer_->publish_flush(built->value()) : built->status();
+  const Status status = was_built ? committer_->publish_flush(built->value()) : copy_of(built->status());
   // A full disk or a failed read. The engine goes on, and the same step runs again later.
   const bool again = !status.ok() && !shared_.health.read_only();
   if (again) static_cast<void>(committer_->note_failed_flush(status));  // an error of it ends the writing
@@ -308,7 +316,7 @@ Status Jobs::publish_built() {
     }
     if (!status.ok()) {
       retry_at_ms_ = shared_.env.clock.steady_ms() + kRetryAfterMs;
-      last_failure_ = status;
+      last_failure_ = copy_of(status);
       ++flush_failures_;
     }
   }
@@ -333,7 +341,7 @@ void Jobs::run_flusher() {
       }
       if (stopping_) return;
     }
-    static_cast<void>(build_ready());  // the committer gets the result, with its error
+    or_stop([&] { static_cast<void>(build_ready()); });  // the committer gets the result, with its error
   }
 }
 

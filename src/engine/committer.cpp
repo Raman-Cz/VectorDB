@@ -20,77 +20,104 @@ Committer::Committer(Shared& shared, State state, store::Manifest manifest, wal:
   if (manifest_.purge_started > manifest_.purge_completed) purge_target_ = manifest_.purge_started;
 }
 
-Status Committer::stop_on(const Status& error) {
-  if (VW_PLANT("engine.goes_on_after_an_error")) return error;
-  if (!error.ok()) shared_.health.stop_writing(error);
-  return error;
+Status Committer::stop_on(const Status& error) noexcept {
+  if (!error.ok() && !VW_PLANT("engine.goes_on_after_an_error")) shared_.health.stop_writing(error);
+  return copy_of(error);
 }
 
 // --- Groups ---
 
 void Committer::commit(std::deque<Waiting*>& waiting) {
-  const auto free_disk = shared_.env.fs.free_space(shared_.folder);
-  if (!free_disk.ok()) {
-    waiting.front()->finish(free_disk.status());
-    waiting.pop_front();
-    return;
-  }
-  const std::shared_ptr<const Published> view = view_.get();
-  Group group(state_, *view, shared_, free_disk.value());
   std::vector<Waiting*> members;
-  bool sync = false;
+  bool filled = false;
+  const Status done = no_throw([&] {
+    VW_ASSIGN(const uint64_t free_disk, shared_.env.fs.free_space(shared_.folder));
+    const std::shared_ptr<const Published> view = view_.get();
+    Group group(state_, *view, shared_, free_disk);
+    bool sync = false;
+    VW_TRY(fill_group(waiting, group, members, sync));
+    filled = true;
+    return members.empty() ? Status() : write_group(group, members, sync);
+  });
+  if (done.ok()) return;
+  // Nothing of the group is in the log.
+  for (Waiting* member : members) member->refuse(done);
+  if (filled || waiting.empty()) return;
+  // This call was perhaps half evaluated, so it cannot wait for another try. Its answer also makes
+  // sure that the queue gets shorter each time.
+  waiting.front()->refuse(done);
+  waiting.pop_front();
+}
+
+Status Committer::fill_group(std::deque<Waiting*>& waiting, Group& group, std::vector<Waiting*>& members, bool& sync) {
   while (!waiting.empty()) {
     Waiting& next = *waiting.front();
+    // Later, nothing may fail between the queue and the group.
+    if (members.size() == members.capacity()) members.reserve(2 * members.size() + 16);
     Result<bool> added = false;
     if (!is_delete(next.call) && flush_needs_space()) {
       added = Status(Code::kResourceExhausted, "puts are refused until a flush works again. The last one failed: " + flush_error_.message());
     } else if (!is_delete(next.call) && puts_must_wait()) {
       if (!shared_.options.manual && flush_error_.ok()) break;
       // A wait could last for ever.
-      added = Status(Code::kResourceExhausted, "two memtables wait for their flush, and " +
-                                                   (flush_error_.ok() ? "nobody else runs it in manual mode" : "the last one failed: " + flush_error_.to_string()));
+      const std::string why = flush_error_.ok() ? "nobody else runs it in manual mode" : "the last one failed: " + flush_error_.to_string();
+      added = Status(Code::kResourceExhausted, "two memtables wait for their flush, and " + why);
     } else {
       added = group.offer(next.call);
     }
     if (added.ok() && !added.value()) break;
     waiting.pop_front();
-    if (!added.ok()) {
-      next.finish(added.status());
-      continue;
+    if (added.ok()) {
+      members.push_back(&next);
+      sync = sync || next.level == Durability::kDisk;
+    } else {
+      next.refuse(added.status());
     }
-    members.push_back(&next);
-    sync = sync || next.level == Durability::kDisk;
   }
   // The rows of a memtable reserve up to five times their size. A flush gives the rest back.
   memory_is_short_ = group.memory_is_short() && !VW_PLANT("engine.full_memory_starts_no_flush");
-  if (!members.empty()) write_group(group, members, sync);
+  return {};
 }
 
-void Committer::write_group(Group& group, const std::vector<Waiting*>& members, bool sync) {
-  const auto refuse = [&](const Status& status) {
-    for (Waiting* member : members) member->finish(status);
-  };
+// An error is the answer for all members: they are surely not in the log. Otherwise each of them has
+// its answer.
+Status Committer::write_group(Group& group, std::vector<Waiting*>& members, bool sync) {
   // A worker can have failed since the group began. Nothing of it is in the log yet.
-  if (const Status health = check_health(); !health.ok()) return refuse(health);
+  VW_TRY(check_health());
+  std::vector<WriteResult> results;
+  results.reserve(members.size());
+  Status written = in_change([&] { return log_and_apply(group, members, sync, results); });
+  if (written.code() == Code::kResourceExhausted) return written;  // no memory before the write
+  if (!written.ok()) {
+    static_cast<void>(stop_on(written));
+    written = no_throw([&] { return Status(Code::kOutcomeUnknown, "the write may or may not exist after the database is opened again: " + written.to_string()); });
+    if (written.code() != Code::kOutcomeUnknown) written = {Code::kOutcomeUnknown, "out of memory"};
+  }
+  for (size_t i = 0; i < members.size(); ++i) {
+    if (written.ok()) {
+      members[i]->finish(std::move(results[i]));
+    } else {
+      members[i]->refuse(written);
+    }
+  }
+  members.clear();
+  return {};
+}
+
+Status Committer::log_and_apply(Group& group, const std::vector<Waiting*>& members, bool sync, std::vector<WriteResult>& results) {
   const uint64_t time_ms = shared_.env.clock.wall_ms();
   const uint64_t now = VW_PLANT("engine.age_by_the_wall_clock") ? time_ms : shared_.env.clock.steady_ms();
-  Status written;
   if (group.logged() > 0) {
     last_write_ms_ = now;
     if (!log_.has_unsynced()) unsynced_since_ms_ = now;
-    written = log_.append(group.logged(), state_.seq() + 1, time_ms, group.payload()).status();
+    VW_TRY(log_.append(group.logged(), state_.seq() + 1, time_ms, group.payload()).status());
     ++groups_since_seal_;
   }
   // The sync also counts for a request that changes nothing: its answer tells about earlier ones.
   // The flush worker can fail between the write and the sync. No sync may follow then.
   if (group.logged() == 0 && VW_PLANT("engine.empty_write_confirms_too_early")) sync = false;
-  if (written.ok() && sync) written = check_health();
-  if (written.ok() && sync && !VW_PLANT("engine.answers_before_sync")) written = log_.sync();
-  if (!written.ok()) {
-    static_cast<void>(stop_on(written));
-    return refuse({Code::kOutcomeUnknown, "the write may or may not exist after the database is opened again: " + written.to_string()});
-  }
-  std::vector<WriteResult> results;
+  if (sync) VW_TRY(check_health());
+  if (sync && !VW_PLANT("engine.answers_before_sync")) VW_TRY(log_.sync());
   for (Entry& entry : group.entries()) {
     const Applied applied = entry.logged ? state_.apply(std::move(entry.change), time_ms, std::move(entry.memory)) : Applied();
     if (applied.removes() && !first_removal_ms_.has_value()) first_removal_ms_ = now;
@@ -109,7 +136,7 @@ void Committer::write_group(Group& group, const std::vector<Waiting*>& members, 
     memtable_bytes_ = state_.growing_bytes();
     publish_view();
   }
-  for (size_t i = 0; i < members.size(); ++i) members[i]->finish(std::move(results[i]));
+  return {};
 }
 
 void Committer::publish_view() {
@@ -122,7 +149,7 @@ void Committer::publish_view() {
 
 Status Committer::sync_log() {
   VW_TRY(check_health());
-  if (!VW_PLANT("engine.timed_sync_does_nothing")) VW_TRY(stop_on(log_.sync()));
+  if (!VW_PLANT("engine.timed_sync_does_nothing")) VW_TRY(stop_on(in_change([&] { return log_.sync(); })));
   view_.durable_seq = state_.seq();
   return {};
 }
@@ -130,7 +157,9 @@ Status Committer::sync_log() {
 Status Committer::seal_log() {
   VW_TRY(check_health());
   if (!can_seal_log()) return {};
-  VW_TRY(stop_on(log_.seal(state_.seq() + 1, shared_.env.clock.wall_ms())));
+  const Status sealed = in_change([&] { return log_.seal(state_.seq() + 1, shared_.env.clock.wall_ms()); });
+  if (sealed.code() == Code::kResourceExhausted) return sealed;  // no memory, and the log goes on
+  VW_TRY(stop_on(sealed));
   view_.durable_seq = state_.seq();
   groups_since_seal_ = 0;
   return {};
@@ -188,20 +217,20 @@ Status Committer::seal_memtable() {
   VW_TRY(check_health());
   VW_TRY(sync_log());  // rotate() refuses without it
   const uint64_t number = shared_.take_file_number();
-  auto next = log_.rotate(shared_.env.fs, shared_.folder, number);
-  if (next.status().code() == Code::kResourceExhausted) {
-    flush_error_ = next.status();  // a flush that cannot begin has failed too
-    return next.status();
-  }
-  VW_TRY(stop_on(next.status()));
-  logs_.back().bytes = log_.size();
-  log_ = std::move(next).value();
-  logs_.push_back({number, 0});
-  groups_since_seal_ = 0;
-  first_removal_ms_.reset();
-  add_sealed(state_.seal(number, log_.next_group()));
-  publish_view();
-  return {};
+  const Status sealed = in_change([&] {
+    VW_ASSIGN(wal::LogWriter next, log_.rotate(shared_.env.fs, shared_.folder, number));
+    logs_.back().bytes = log_.size();
+    log_ = std::move(next);
+    logs_.push_back({number, 0});
+    groups_since_seal_ = 0;
+    first_removal_ms_.reset();
+    add_sealed(state_.seal(number, log_.next_group()));
+    publish_view();
+    return Status();
+  });
+  if (sealed.code() != Code::kResourceExhausted) return stop_on(sealed);
+  flush_error_ = copy_of(sealed);  // a flush that cannot begin has failed too
+  return sealed;
 }
 
 void Committer::add_sealed(std::shared_ptr<const SealedSet> sealed) {
@@ -214,12 +243,12 @@ Status Committer::publish_manifest(store::Manifest next) {
   Fs& fs = shared_.env.fs;
   // The names of the new files first, then the log: a mark in the manifest can belong to a request
   // that is not synced yet, and a power cut must not keep the mark and lose the request.
-  if (!VW_PLANT("engine.new_files_folder_not_synced")) VW_TRY(stop_on(fs.sync_folder(shared_.folder)));
+  if (!VW_PLANT("engine.new_files_folder_not_synced")) VW_TRY(stop_on(in_change([&] { return fs.sync_folder(shared_.folder); })));
   if (!VW_PLANT("engine.log_not_synced_before_publish")) VW_TRY(sync_log());
   next.generation = manifest_.generation + 1;
   next.next_file_number = shared_.next_file.load();
   next.durable_group = VW_PLANT("engine.durable_group_not_stored") ? next.first_group - 1 : log_.durable_group();
-  const Status published = store::publish_manifest(fs, shared_.folder, next);
+  const Status published = in_change([&] { return store::publish_manifest(fs, shared_.folder, next); });
   if (published.code() == Code::kResourceExhausted) return published;
   VW_TRY(stop_on(published));
   manifest_ = std::move(next);
@@ -229,7 +258,16 @@ Status Committer::publish_manifest(store::Manifest next) {
 Status Committer::publish_flush(FlushResult& flush) {
   VW_TRY(check_health());
   VW_CHECK(!sealed_.empty() && sealed_.front() == flush.sealed);
+  // Nothing has changed if this fails, so the same result can be published later.
+  VW_TRY(no_throw([&] { return publish_manifest(manifest_after(flush)); }));
+  // From here on the new files count. Only now may the old ones disappear.
+  VW_TRY(stop_on(in_change([&] { return install_flush(flush); })));
+  return delete_files();
+}
+
+store::Manifest Committer::manifest_after(FlushResult& flush) {
   const SealedSet& sealed = *flush.sealed;
+  if (VW_PLANT("engine.old_logs_deleted_first")) delete_logs_before(sealed.next_log);
   State::copy_new_marks(flush);
   store::Manifest next = manifest_;
   next.flushed_seq = VW_PLANT("engine.flushed_seq_is_the_newest") ? state_.seq() : sealed.seq;
@@ -243,14 +281,10 @@ Status Committer::publish_flush(FlushResult& flush) {
   }
   next.segments = state_.entries(sealed.seq);
   for (const FlushPart& part : flush.parts) next.segments.push_back(State::entry_with_marks(part.segment));
-  if (VW_PLANT("engine.old_logs_deleted_first")) {
-    for (const LogPart& log : logs_) {
-      if (log.number < sealed.next_log) static_cast<void>(shared_.env.fs.remove(join_path(shared_.folder, wal::log_name(log.number))));
-    }
-  }
-  const Status published = publish_manifest(std::move(next));
-  VW_TRY(published);
-  // From here on the new files count. Only now may the old ones disappear.
+  return next;
+}
+
+Status Committer::install_flush(FlushResult& flush) {
   flush_error_ = {};
   sealed_.pop_front();
   leave_flush(shared_, flush);
@@ -261,11 +295,18 @@ Status Committer::publish_flush(FlushResult& flush) {
     if (log.number < manifest_.oldest_log && !VW_PLANT("engine.old_logs_stay")) shared_.unused.add(wal::log_name(log.number));
   }
   std::erase_if(logs_, [&](const LogPart& log) { return log.number < manifest_.oldest_log; });
-  return delete_files();
+  return {};
+}
+
+// Only for a planted bug.
+void Committer::delete_logs_before(uint64_t number) {
+  for (const LogPart& log : logs_) {
+    if (log.number < number) static_cast<void>(shared_.env.fs.remove(join_path(shared_.folder, wal::log_name(log.number))));
+  }
 }
 
 Status Committer::note_failed_flush(const Status& error) {
-  flush_error_ = error;
+  flush_error_ = copy_of(error);
   return delete_files();
 }
 
@@ -279,11 +320,12 @@ void Committer::retire(std::vector<LiveSegment> gone) {
 }
 
 Status Committer::delete_files() {
-  const Status done = delete_unused(shared_);
+  // Without memory, the files stay for the next try. That is no error, like after a refused delete.
+  const Status done = no_throw([&] { return delete_unused(shared_); });
   const bool refused = shared_.unused.any_free(*shared_.held);
   delete_wait_ms_ = refused ? std::min(std::max(2 * delete_wait_ms_, kRetryAfterMs), kLongestDeleteWaitMs) : 0;
   delete_again_ms_ = shared_.env.clock.steady_ms() + std::max(delete_wait_ms_, kRetryAfterMs);
-  return done;
+  return shared_.health.read_only() ? done : Status();
 }
 
 bool Committer::can_delete_files() const {

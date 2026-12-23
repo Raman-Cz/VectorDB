@@ -5,6 +5,7 @@
 #include "base/check.h"
 #include "base/plant.h"
 #include "engine/jobs.h"
+#include "engine/no_throw.h"
 
 namespace vw {
 
@@ -56,8 +57,8 @@ std::string Jobs::job_error() const {
 
 Status Jobs::note_job(const Status& status) {
   std::lock_guard lock(mutex_);
-  job_status_ = status;
-  return status;
+  job_status_ = copy_of(status);
+  return copy_of(status);
 }
 
 // --- The committer ---
@@ -83,7 +84,7 @@ uint64_t Jobs::look_at_ms() const {
   return looked_at_ms_ + 60 * kLookAfterMs;  // only for the purge age
 }
 
-void Jobs::look_for_job() {
+Status Jobs::look_for_job() {
   bool built = false;
   bool look = false;
   {
@@ -92,11 +93,19 @@ void Jobs::look_for_job() {
     look = built || (job_stage_ == Stage::kNone && look_now_);
     if (!look && job_stage_ != Stage::kNone) {
       look_now_ = false;  // the end of the job looks again
-      return;
+      return {};
     }
   }
   if (built) static_cast<void>(publish_job());  // an error is kept for job_error()
-  if (!look && shared_.env.clock.steady_ms() < look_at_ms()) return;
+  if (!look && shared_.env.clock.steady_ms() < look_at_ms()) return {};
+  // First, so that a look that ends without memory is not repeated at once.
+  looked_at_ms_ = shared_.env.clock.steady_ms();
+  looked_seq_ = view().get()->snapshot.seq;
+  offer_next_job();
+  return {};
+}
+
+void Jobs::offer_next_job() {
   while (!shared_.health.read_only()) {
     if (auto work = next_job()) {
       offer_job(*std::move(work));
@@ -105,8 +114,6 @@ void Jobs::look_for_job() {
     if (!committer_->purge_can_go_on()) break;
     if (!note_job(committer_->run_purge_step()).ok()) break;
   }
-  looked_at_ms_ = shared_.env.clock.steady_ms();
-  looked_seq_ = view().get()->snapshot.seq;
 }
 
 void Jobs::offer_job(Job work) {
@@ -131,9 +138,9 @@ Status Jobs::publish_job() {
     std::lock_guard lock(mutex_);
     VW_CHECK(job_stage_ == Stage::kBuilt);
     built = std::exchange(job_built_, std::nullopt);
-    sources = job_sources_;
+    sources = std::move(job_sources_);
   }
-  const Status status = built->ok() ? committer_->publish_job(std::move(*built).value()) : built->status();
+  const Status status = built->ok() ? committer_->publish_job(std::move(*built).value()) : copy_of(built->status());
   if (!status.ok() && !shared_.health.read_only()) static_cast<void>(committer_->note_failed_job(sources, status));
   {
     std::lock_guard lock(mutex_);
@@ -152,10 +159,10 @@ Status Jobs::build_job() {
     job_stage_ = Stage::kBuilding;
     work = std::exchange(job_, std::nullopt);
   }
-  auto built = run_job(shared_, *std::move(work), stop_graph_);
+  auto built = no_throw([&] { return run_job(shared_, *std::move(work), stop_graph_); });
   // A purge waits until nobody uses the old segments. This must not be the worker itself.
   work.reset();
-  const Status status = built.status();
+  const Status status = copy_of(built.status());
   {
     std::lock_guard lock(mutex_);
     job_built_ = std::move(built);
@@ -172,7 +179,7 @@ void Jobs::run_worker() {
       wake_worker_.wait(lock, [&] { return stopping_ || job_stage_ == Stage::kReady; });
       if (stopping_) return;
     }
-    static_cast<void>(build_job());  // the committer gets the result, with its error
+    or_stop([&] { static_cast<void>(build_job()); });  // the committer gets the result, with its error
   }
 }
 
