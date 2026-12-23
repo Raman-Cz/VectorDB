@@ -174,10 +174,10 @@ def test_a_full_disk_is_resource_exhausted(small_disk):
         assert db.health() == "ready"
 
 
-@pytest.mark.parametrize("free, message", [(30, r"call purge\(\) again"), (12, "disk")])
-def test_a_purge_on_a_full_disk_says_so_and_works_later(small_disk, monkeypatch, free, message):
-    # With 30 MB, the purge can flush, but it cannot write the large segment again. With 12 MB, it
-    # cannot even flush.
+@pytest.mark.parametrize("free", [30, 12])
+def test_a_purge_on_a_full_disk_says_so_and_works_later(small_disk, monkeypatch, free):
+    # With about 30 MB, the purge can flush, but it cannot write the large segment again. With 12 MB, it
+    # cannot even flush. The exact limit moves, so test_database.py checks the two messages.
     monkeypatch.setattr(vecwell._database, "ERROR_MUST_LAST", 1.0)
     disk = small_disk(1500)
     with vecwell.open(disk / "db") as db:
@@ -188,7 +188,7 @@ def test_a_purge_on_a_full_disk_says_so_and_works_later(small_disk, monkeypatch,
         with open(disk / "filler", "wb", buffering=0) as filler, contextlib.suppress(OSError):
             while shutil.disk_usage(disk).free > free * 1_000_000:
                 filler.write(bytes(2_000_000))
-        with pytest.raises(vecwell.ResourceExhausted, match=message):
+        with pytest.raises(vecwell.ResourceExhausted):
             db.purge(wait=True)
         assert db.health() == "ready"
         os.remove(disk / "filler")

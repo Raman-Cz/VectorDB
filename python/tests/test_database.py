@@ -193,6 +193,15 @@ def test_a_purge_that_cannot_finish_does_not_wait_for_ever(db, monkeypatch):
     assert db.purge(wait=True) == 9
 
 
+def test_a_purge_that_cannot_flush_says_so(db, monkeypatch):
+    def flush_fails():
+        raise vecwell.ResourceExhausted("the disk is full")
+
+    monkeypatch.setattr(db, "flush", flush_fails)
+    with pytest.raises(vecwell.ResourceExhausted, match="the disk is full"):
+        db.purge(wait=True)
+
+
 def test_a_purge_whose_background_work_failed_says_so(db, monkeypatch):
     stats = {"state": "ready", "purged_seq": 1, "job_error": "resource_exhausted: write 7.seg: the disk is full"}
     answers = {"admin/flush": {"seq": 9}, "admin/purge": {"target_seq": 9}, "stats": stats}
