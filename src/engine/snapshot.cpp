@@ -86,6 +86,7 @@ Result<ListResult> list_rows(const Snapshot& snapshot, const std::string& collec
 
   ListResult result;
   result.seq = snapshot.seq;
+  if (request.filter && !VW_PLANT("service.list_hides_a_typo")) result.unknown_fields = unknown_fields(*view, rows, *request.filter, {}).names;
   // The first ids of this page and one more, which says if there is a next page. The largest id is
   // in front.
   using Entry = std::pair<std::string_view, RowPlace>;

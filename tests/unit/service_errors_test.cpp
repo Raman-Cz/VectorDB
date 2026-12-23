@@ -253,6 +253,18 @@ TEST_CASE("an empty name is no name for the default") {
   CHECK(world.code("collections/fields", {{"collection", "docs"}, {"default_vector", ""}}) == "not_found");
 }
 
+TEST_CASE("a list names the fields of its filter that nobody knows") {
+  World world;
+  world.create_docs();
+  world.ask("rows/put", {{"collection", "docs"}, {"rows", {{{"id", "a"}, {"metadata", {{"tenant", "t1"}, {"extra", nullptr}}}}}}});
+  const auto unknown = [&](const json& filter) { return world.ask("rows/list", {{"collection", "docs"}, {"filter", filter}}).at("unknown_fields"); };
+  CHECK(unknown({{"eq", {"tenent", "t1"}}}) == json{"tenent"});
+  CHECK(unknown({{"not", {{"eq", {"tenent", "t1"}}}}}) == json{"tenent"});  // here the typo lists every row
+  CHECK(unknown({{"eq", {"year", 1}}}) == json::array());                   // declared, although no row has it
+  CHECK(unknown({{"exists", "extra"}}) == json::array());                   // not declared, but a row has it
+  CHECK(world.ask("rows/list", {{"collection", "docs"}}).at("unknown_fields") == json::array());
+}
+
 TEST_CASE("a delete filter knows declared fields only") {
   World world;
   world.create_docs();

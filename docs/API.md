@@ -130,12 +130,13 @@ Answer: `{"seq": 912, "epoch": 3, "durability": "disk", "inserted": 1, "replaced
 ```json
 {"filter": {"eq": ["tenant", "t1"]}, "missing_vector": "v2", "limit": 100, "after": "a", "include": ["text"]}
 ```
-Answer: `{"rows": [], "next": "k", "total": 1200, "seq": 914}`
+Answer: `{"rows": [], "next": "k", "total": 1200, "unknown_fields": [], "seq": 914}`
 
 - Rows come in id order (by bytes). `after` is the last id of the page before. `next` is null if no more row matches.
 - **A page can have fewer rows than `limit`.** It ends after the row that brings the answer to 16 MiB, so it always has at least one. Only `next` says if more rows exist.
 - A `get` or a `search` whose answer passes 64 MiB gives `too_large`. Ask for fewer rows, or leave out vectors or text with `include`.
 - `get` gives one answer for each id of the request, also if an id is repeated. An id that no row can have is an error.
+- `unknown_fields` has the names in the filter that no schema declares and that no stored row has. Look at it if a page is empty: a name can have a typo.
 - A row that exists during the whole listing appears exactly once, also when merges run.
 
 ## 5. Searching

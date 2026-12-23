@@ -112,6 +112,7 @@ struct ListResult {
   std::vector<Row> rows;  // in id order (bytes); empty if a TakeRow got them
   std::optional<std::string> next;
   uint64_t total = 0;     // all rows that match, over all pages
+  std::vector<std::string> unknown_fields;  // names in the filter that no schema declares and no row has
   uint64_t seq = 0;
 };
 
