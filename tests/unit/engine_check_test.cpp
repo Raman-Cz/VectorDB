@@ -225,6 +225,28 @@ TEST_CASE("the check finds a graph that fits the segment by number, but belongs 
   CHECK_MESSAGE(names(status, "it does not fit the vectors"), status.to_string());
 }
 
+TEST_CASE("the check reads a graph too that no search uses, because its field was dropped") {
+  FullMachine m;
+  SchemaChange add;
+  add.add_vector = VectorFieldSpec{"second", 3, Metric::kDot, ""};
+  must(m.db->change_schema("docs", add));
+  SchemaChange other_default;
+  other_default.default_vector = "second";
+  other_default.force = true;
+  must(m.db->change_schema("docs", other_default));
+  SchemaChange drop;
+  drop.drop_vector = "v";
+  must(m.db->change_schema("docs", drop));
+  must(m.db->flush());
+  REQUIRE_OK(m.db->check());
+  const auto graphs = m.files_like(".graph");
+  REQUIRE(graphs.size() == 1);
+  REQUIRE(m.fs.flip_bit("db/" + graphs[0], 8 * (kBlockSize + 20)));
+  const Status status = m.db->check();
+  CHECK_CODE(status, Code::kDamaged);
+  CHECK_MESSAGE(names(status, graphs[0]), status.to_string());
+}
+
 TEST_CASE("the check works while four threads write and flushes run" * doctest::timeout(120)) {
   Options options = manual_options();
   options.manual = false;

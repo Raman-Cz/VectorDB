@@ -153,6 +153,27 @@ TEST_CASE("a torn end after a crash is reported, because nobody can tell it from
   const SalvageReport report = m.salvage_all();
   CHECK(m.numbers() == m.expected());
   CHECK(has_line(report, name + ": bytes " + std::to_string(size), "a crash has cut a write that was not confirmed"));
+  CHECK(has_line(report, kOlderRows));  // it can also be damage, and then the newest requests are lost
+}
+
+TEST_CASE("the end of a log that an open has dropped is no problem, because the next log goes on after it") {
+  SalvageMachine m;
+  m.write({{"a", 1}});
+  m.process_kill();
+  const std::string name = m.files_like(".wal").at(0);
+  m.fs.overwrite("db/" + name, m.fs.content("db/" + name)->size(), bytes_of("the start of something"));
+  const Bytes torn = *m.fs.content("db/" + name);
+  REQUIRE_OK(m.open());
+  CHECK(m.db->stats().recovery.dropped_file == name);
+  m.write({{"b", 2}});
+  m.close();
+  // As if the disk had refused to delete the old log.
+  REQUIRE_FALSE(m.fs.content("db/" + name).has_value());
+  REQUIRE_OK(must(m.fs.create("db/" + name))->write_at(0, torn));
+  REQUIRE_OK(m.fs.remove("db/MANIFEST"));  // with it, salvage does not read this log
+  const SalvageReport report = m.salvage_all();
+  CHECK(m.numbers() == m.expected());
+  CHECK_MESSAGE(!has_line(report, name), all_lines(report));
 }
 
 TEST_CASE("an empty log of a newer program, and a log with wrong request numbers: an open refuses, and the report says why") {
@@ -291,6 +312,15 @@ TEST_CASE("one bad block costs only what is in it, and many of them do not cost 
   }
   const uint64_t first = m.groups[0].header.group;
   CHECK(numbers == std::vector<uint64_t>{first, first + 1, first + 3, first + 4, first + 5});
+
+  // The read of this part does not start at the border of a block. Still, only the bad block is lost.
+  const uint64_t start = m.groups[2].at - 100;
+  Bytes found_bytes(kBlockSize + 200);
+  CHECK(must(file->read_at(start, found_bytes)) == found_bytes.size());
+  const Bytes stored = *m.fs.content("db/" + m.name);
+  Bytes expected(stored.begin() + static_cast<std::ptrdiff_t>(start), stored.begin() + static_cast<std::ptrdiff_t>(start + found_bytes.size()));
+  std::fill_n(expected.begin() + 100, kBlockSize, uint8_t{0});
+  CHECK(found_bytes == expected);
 
   Bytes large(uint64_t{40} << 20, 1);
   REQUIRE_OK(must(m.fs.create("large"))->write_at(0, large));

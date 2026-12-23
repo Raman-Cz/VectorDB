@@ -62,7 +62,8 @@ class GapReport {
     clean_end_ = !log.groups.empty() && log.groups.back().header.count == 0;  // a seal
     // The next log says with which group it starts. If that is the next one, an open has seen the
     // rest of this file and dropped it: no call for it had returned ok.
-    const bool rest_was_dropped = next != nullptr && next->has_header && next_group_ == next->first_group;
+    const bool rest_was_dropped = next != nullptr && next->has_header && next_group_ == next->first_group &&
+                                  !VW_PLANT("engine.dropped_rest_is_a_problem");
     if (log.too_long) problems_.add(file_, "the file is longer than a log can be. The bytes from " + std::to_string(wal::kMaxLogSize) + " on were not read");
     if (log.used > at && !rest_was_dropped) report_rest(at, log.used, next == nullptr);
   }
@@ -115,7 +116,7 @@ class GapReport {
     if (!is_last || was_safe) return lose(bytes_from(at, end) + " are damaged", nullptr);
     problems_.add(file_, bytes_from(at, end) + " hold no whole group. Either a crash has cut a write that was not confirmed, "
                                                "or the last requests are damaged and lost");
-    problems_.newer_data_can_be_missing();
+    if (!VW_PLANT("engine.cut_end_without_warning")) problems_.newer_data_can_be_missing();
   }
 
   Problems& problems_;
