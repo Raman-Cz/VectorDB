@@ -82,7 +82,7 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 - **Why:** SQLite, RocksDB and PostgreSQL stop at the damage and open with writes missing.
 - **Rejected: open with what is readable.** It is friendlier, but the loss is silent.
 - **Cost:** a refusal feels like total loss, so a `salvage` command ships in the same version.
-- **Limit:** damage in the last group of a busy log cannot be told from a torn write. Each published manifest stores the highest synced group, so the limit covers only what came after it.
+- **Limit:** damage in the last group of a busy log cannot be told from a torn write. If the end of the newest log is missing, for example in an incomplete copy, every request in that end vanishes without an error, also a confirmed one. Each published manifest stores the highest synced group, so both cases cover only what came after it. A closed database ends with a seal, so `check_folder()` gives a note if the seal is missing.
 
 ### D13. No `mmap`
 - **Why:** the OS can write or fail at any time, errors arrive as signals, and a simulated disk cannot replace it.

@@ -18,6 +18,7 @@ class GapReport {
   GapReport(const store::Manifest* manifest, Problems& problems) : problems_(problems) {
     if (manifest == nullptr) return;
     flushed_seq_ = manifest->flushed_seq;
+    last_seq_ = flushed_seq_;
     durable_group_ = manifest->durable_group;
     if (manifest->oldest_log == 0) return;
     next_group_ = manifest->first_group;
@@ -27,7 +28,11 @@ class GapReport {
   // `next` is the log after this one, or null.
   void take(const LogRemains& log, const LogRemains* next) {
     file_ = wal::log_name(log.number);
-    if (!log.has_header) {
+    if (!log.has_header && log.groups.empty() && !VW_PLANT("engine.cut_log_loses_nothing")) {
+      problems_.add(file_, cannot_be_read());
+      problems_.newer_data_can_be_missing();
+      rest_reported_ = next == nullptr;
+    } else if (!log.has_header) {
       problems_.add(file_, "bytes 0 to 4095 (the header) are damaged. Nothing is lost by that");
     } else {
       if (next_group_.has_value() && log.first_group > *next_group_) {
@@ -52,7 +57,9 @@ class GapReport {
       at = wal::round_up_to_block(group.at + group.bytes);
       next_group_ = group.header.group + 1;
       next_seq_ = group.header.first_seq + group.header.count;
+      last_seq_ = std::max(last_seq_, *next_seq_ - 1);
     }
+    clean_end_ = !log.groups.empty() && log.groups.back().header.count == 0;  // a seal
     // The next log says with which group it starts. If that is the next one, an open has seen the
     // rest of this file and dropped it: no call for it had returned ok.
     const bool rest_was_dropped = next != nullptr && next->has_header && next_group_ == next->first_group;
@@ -60,10 +67,15 @@ class GapReport {
     if (log.used > at && !rest_was_dropped) report_rest(at, log.used, next == nullptr);
   }
 
-  // After the last log.
-  void finish() {
-    if (rest_reported_ || !next_group_.has_value() || *next_group_ > durable_group_) return;
-    lose("the log ends before the group " + std::to_string(durable_group_) + ", which was safe on the disk", nullptr);
+  // After the last log. `unused` are the newer ones that look as if a crash had stopped their
+  // creation. An open ignores them, but a log that was cut in its header looks the same.
+  void finish(const std::vector<std::string>& unused, bool last_was_read) {
+    for (const std::string& file : unused) problems_.note(file, cannot_be_read());
+    if (rest_reported_) return;
+    if (next_group_.has_value() && *next_group_ <= durable_group_) {
+      return lose("the log ends before the group " + std::to_string(durable_group_) + ", which was safe on the disk", nullptr);
+    }
+    if (last_was_read && !clean_end_ && !VW_PLANT("engine.salvage_ignores_open_end")) problems_.note(file_, no_clean_end(last_seq_));
   }
 
   void file_is_lost(const std::string& file, const std::string& why) {
@@ -74,6 +86,11 @@ class GapReport {
   }
 
  private:
+  std::string cannot_be_read() const {
+    const std::string lost = last_seq_ == 0 ? "All its requests" : "Requests after seq " + std::to_string(last_seq_);
+    return "this log cannot be read. " + lost + " are lost if it had any";
+  }
+
   std::string groups_until(uint64_t end) const {
     return "the groups " + std::to_string(*next_group_) + " to " + std::to_string(end - 1);
   }
@@ -105,9 +122,11 @@ class GapReport {
   std::string file_ = "MANIFEST";
   uint64_t flushed_seq_ = 0;
   uint64_t durable_group_ = 0;
+  uint64_t last_seq_ = 0;  // the highest one that was found
   std::optional<uint64_t> next_group_;
   std::optional<uint64_t> next_seq_;
-  bool rest_reported_ = false;
+  bool rest_reported_ = false;  // of the last log
+  bool clean_end_ = false;      // of the last log
 };
 
 // A group enters a log only after its header was synced. So a crash can leave a wrong header only in a
@@ -143,9 +162,13 @@ std::vector<GroupSource> find_groups(Fs& fs, const std::string& folder, std::vec
     if (manifest->oldest_log != 0 && !is_there) gaps.file_is_lost(wal::log_name(manifest->oldest_log), "the file is missing");
   }
   std::vector<LogRemains> remains;
+  std::vector<std::string> unused;
   for (const LogSource& log : logs) {
     const std::string name = wal::log_name(log.number);
-    if (manifest != nullptr && log.number != manifest->oldest_log && was_never_used(fs, join_path(folder, name), log)) continue;
+    if (manifest != nullptr && log.number != manifest->oldest_log && was_never_used(fs, join_path(folder, name), log)) {
+      if (!VW_PLANT("engine.unused_log_not_noted")) unused.push_back(name);
+      continue;
+    }
     auto found = read_log(fs, join_path(folder, name), log);
     if (found.ok()) remains.push_back(std::move(found).value());
     else gaps.file_is_lost(name, reason_of(found.status(), name));
@@ -161,7 +184,7 @@ std::vector<GroupSource> find_groups(Fs& fs, const std::string& folder, std::vec
       if (group.header.count > 0 && source.last_seq() > flushed_seq) groups.push_back(source);
     }
   }
-  gaps.finish();
+  gaps.finish(unused, !remains.empty() && remains.back().number == logs.back().number);
   return groups;
 }
 

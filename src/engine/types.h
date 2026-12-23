@@ -112,6 +112,7 @@ struct ListResult {
   std::vector<Row> rows;  // in id order (bytes); empty if a TakeRow got them
   std::optional<std::string> next;
   uint64_t total = 0;     // all rows that match, over all pages
+  std::vector<std::string> unknown_fields;  // names in the filter that no schema declares and no row has
   uint64_t seq = 0;
 };
 
@@ -165,7 +166,10 @@ struct CollectionStats {
   std::map<std::string, uint64_t> rows_with_vector;
 };
 struct Stats {
-  bool read_only = false;
+  // Not ok: the database is closed, this process is a fork of the owner, or there was no memory. Then
+  // the collections and the numbers below are empty and mean nothing.
+  Status error = {};
+  bool read_only = false;  // also after a close
   std::string read_only_reason;
   uint64_t seq = 0;
   uint64_t durable_seq = 0;

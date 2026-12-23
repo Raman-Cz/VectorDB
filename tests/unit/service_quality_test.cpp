@@ -37,6 +37,30 @@ class SlowClock final : public Clock {
   std::atomic<uint64_t> now_{1'800'000'000'000};
 };
 
+// Each look at this clock takes 100 ms.
+class StepClock final : public Clock {
+ public:
+  uint64_t wall_ms() override { return now_ += 100; }
+  uint64_t steady_ms() override { return now_ += 100; }
+
+ private:
+  std::atomic<uint64_t> now_{1'800'000'000'000};
+};
+
+// Whoever asks for the time waits while the gate is closed.
+class GateClock final : public Clock {
+ public:
+  uint64_t wall_ms() override { return 1'800'000'000'000; }
+  uint64_t steady_ms() override {
+    ++waiting;
+    while (closed) std::this_thread::yield();
+    --waiting;
+    return 1000;
+  }
+  std::atomic<bool> closed = false;
+  std::atomic<int> waiting = 0;
+};
+
 }  // namespace
 
 TEST_CASE("a row is correct if its score reaches the last true score") {
@@ -147,7 +171,7 @@ TEST_CASE("a search without a time limit has the default limit") {
   SlowClock clock;
   SimRandom random(1);
   Env env{fs, clock, random};
-  service::Service service(must(Database::open(env, "db", manual_options())));
+  service::Service service(env, must(Database::open(env, "db", manual_options())));
   REQUIRE(service.call("collections/create", R"({"name": "c", "text": ["body"]})").ok());
   REQUIRE(service.call("rows/put", R"({"collection": "c", "rows": [{"id": "a", "text": "x"}]})").ok());
   const auto stopped = [&](const char* rest) {
@@ -157,6 +181,70 @@ TEST_CASE("a search without a time limit has the default limit") {
   };
   CHECK(stopped(""));
   CHECK_FALSE(stopped(R"(, "time_limit_ms": 4000000000)"));
+}
+
+TEST_CASE("a report ends at its time limit and says so") {
+  SimFs fs(1);
+  StepClock clock;
+  SimRandom random(1);
+  Env env{fs, clock, random};
+  service::Service service(env, must(Database::open(env, "db", manual_options())));
+  const auto ask = [&](const std::string& name, const std::string& body) {
+    const service::Answer answer = service.call(name, body);
+    REQUIRE_MESSAGE(answer.ok(), answer.json);
+    return json::parse(answer.json);
+  };
+  ask("collections/create", R"({"name": "c", "vectors": {"v": {"dim": 2, "metric": "dot"}}})");
+  json rows = json::array();
+  for (int i = 0; i < 300; ++i) rows.push_back({{"id", std::to_string(i)}, {"vector", {i, 1}}});
+  ask("rows/put", json{{"collection", "c"}, {"rows", rows}}.dump());
+
+  const json all = ask("quality", R"({"collection": "c", "samples": 200, "time_limit_ms": 4000000000})");
+  CHECK(all.at("sample_size") == 200);
+  CHECK(all.at("stopped_early") == false);
+  // The clock goes on by 100 ms at each look, so the default of 30 s ends after at most 300 looks.
+  const json by_default = ask("quality", R"({"collection": "c", "samples": 200})");
+  CHECK(by_default.at("sample_size") > 0);
+  CHECK(by_default.at("sample_size") < 200);
+  CHECK(by_default.at("stopped_early") == true);
+  json queries = json::array();
+  for (int i = 0; i < 200; ++i) queries.push_back({i, 1});
+  const json own = ask("quality", json{{"collection", "c"}, {"queries", queries}, {"time_limit_ms", 2000}}.dump());
+  CHECK(own.at("sample_size") < 20);
+  CHECK(own.at("stopped_early") == true);
+  const json none = ask("quality", R"({"collection": "c", "time_limit_ms": 1})");
+  CHECK(none.at("sample_size") == 0);
+  CHECK(none.at("recall") == nullptr);
+  CHECK(json::parse(service.call("quality", R"({"collection": "c", "time_limit_ms": 0})").json).at("error").at("code") == "invalid_argument");
+}
+
+TEST_CASE("at most two reports run at once") {
+  SimFs fs(1);
+  GateClock clock;
+  SimRandom random(1);
+  Env env{fs, clock, random};
+  service::Service service(env, must(Database::open(env, "db", manual_options())));
+  REQUIRE(service.call("collections/create", R"({"name": "c", "vectors": {"v": {"dim": 2, "metric": "dot"}}})").ok());
+  REQUIRE(service.call("rows/put", R"({"collection": "c", "rows": [{"id": "a", "vector": [1, 2]}]})").ok());
+  const auto report = [&] { return service.call("quality", R"({"collection": "c"})"); };
+  clock.closed = true;
+  std::vector<std::future<service::Answer>> running;
+  for (int i = 0; i < 2; ++i) running.push_back(std::async(std::launch::async, report));
+  while (clock.waiting < 2) std::this_thread::yield();
+
+  std::future<service::Answer> third = std::async(std::launch::async, report);
+  const bool answered = third.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+  CHECK(answered);
+  if (answered) {
+    const service::Answer refused = third.get();
+    CHECK(refused.http_status == 429);
+    CHECK(refused.json.find("resource_exhausted") != std::string::npos);
+  }
+  clock.closed = false;
+  for (auto& one : running) CHECK(one.get().ok());
+  for (int i = 0; i < 5; ++i) CHECK(report().ok());                                                     // the places are free again
+  for (int i = 0; i < 5; ++i) CHECK_FALSE(service.call("quality", R"({"collection": "nope"})").ok());  // also after an error
+  CHECK(report().ok());
 }
 
 TEST_CASE("stop() ends a report") {

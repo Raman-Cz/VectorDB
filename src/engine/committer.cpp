@@ -128,8 +128,11 @@ Status Committer::sync_log() {
 }
 
 Status Committer::seal_log() {
+  return can_seal_log() ? end_log() : check_health();
+}
+
+Status Committer::end_log() {
   VW_TRY(check_health());
-  if (!can_seal_log()) return {};
   VW_TRY(stop_on(log_.seal(state_.seq() + 1, shared_.env.clock.wall_ms())));
   view_.durable_seq = state_.seq();
   groups_since_seal_ = 0;

@@ -1,5 +1,6 @@
 // "Deleted means gone" also counts if the memory budget is full: a purge goes above the limit, and any
 // other merge waits.
+#include <algorithm>
 #include <utility>
 
 #include "engine_test_bench.h"

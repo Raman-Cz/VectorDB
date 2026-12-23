@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -21,8 +22,8 @@ inline Bytes bytes_of(const std::vector<float>& numbers) {
 inline std::vector<std::string> files_with(SimFs& fs, const Bytes& needle) {
   std::vector<std::string> out;
   for (const std::string& name : must(fs.list("db"))) {
-    const Bytes content = fs.content("db/" + name).value();
-    if (!std::ranges::search(content, needle).empty()) out.push_back(name);
+    const std::optional<Bytes> content = fs.content("db/" + name);  // empty: a thread has just removed the file
+    if (content && !std::ranges::search(*content, needle).empty()) out.push_back(name);
   }
   return out;
 }

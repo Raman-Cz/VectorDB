@@ -34,6 +34,7 @@ TEST_CASE("salvage of a good database gives every row and no problem line") {
   const std::string expected = contents(*m.db);
   const SalvageReport report = m.salvage_all();
   CHECK_MESSAGE(report.problems.empty(), all_lines(report));
+  CHECK(report.notes.empty());  // the database was closed
   CHECK(contents(*m.saved) == expected);
   CHECK(m.numbers() == m.expected());
   // It is a normal database: it takes writes, and everything of it is safe.

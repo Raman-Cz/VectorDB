@@ -1,5 +1,7 @@
 // salvage() without a usable manifest: the segments say themselves what they hold, and the secret of
 // the logs comes from their headers.
+#include <algorithm>
+
 #include "base/plant.h"
 #include "engine/segment_sections.h"
 #include "engine_test_random.h"

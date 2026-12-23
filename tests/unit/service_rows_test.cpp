@@ -1,4 +1,5 @@
 // Random rows come back as they went in, for every kind of value.
+#include <algorithm>
 #include <clocale>
 #include <cmath>
 #include <cstring>

@@ -1,4 +1,6 @@
 // The calls for collections and for the operation of the database (docs/API.md sections 2 and 7).
+#include <algorithm>
+
 #include "base/plant.h"
 #include "engine/catalog.h"
 #include "service/calls.h"
@@ -8,13 +10,16 @@
 namespace vw::service {
 namespace {
 
-// `epoch` stays the same while the database is open, so it belongs to this seq.
-std::string schema_answer(const Call& call, const std::string& name, uint64_t seq) {
+// Changes the schema. We ask for the epoch first: it stays the same while the database is open, and
+// after the change, no error may hide that it happened.
+CallResult change(const Call& call, const std::string& name, const std::function<Result<uint64_t>()>& run) {
+  VW_ASSIGN(const Stats stats, stats_of(call.database));
+  VW_ASSIGN(const uint64_t seq, run());
   JsonWriter out;
   out.begin_object();
   out.member("name", name);
   out.member("seq", seq);
-  out.member("epoch", call.database.stats().epoch);
+  out.member("epoch", stats.epoch);
   out.end_object();
   return out.take();
 }
@@ -54,24 +59,44 @@ void write_numbers(JsonWriter& out, const CollectionStats& stats) {
   out.end_object();
 }
 
-const char* state_of(const Stats& stats) { return stats.read_only ? "read_only" : "ready"; }
+// A process keeps its open files when somebody deletes or replaces their folder. The engine goes on, and
+// confirms rows that no later open finds. Only a look at the folder shows it. Another error, for example
+// too many open files, proves nothing about the folder.
+bool folder_is_gone(const Call& call) {
+  if (VW_PLANT("service.lost_folder_is_ready")) return false;
+  const Result<std::vector<std::string>> names = call.env.fs.list(call.database.folder());
+  if (!names.ok()) return names.status().code() == Code::kNotFound;
+  return std::ranges::find(names.value(), "LOCK") == names->end();
+}
+
+struct State {
+  const char* name;
+  std::string reason;  // empty if all is well
+};
+State state_of(const Call& call, const Stats& stats) {
+  if (folder_is_gone(call)) {
+    return {"folder_gone", "the folder " + call.database.folder() + " was deleted, moved or replaced. The program still has its files open, but new writes are lost when it ends"};
+  }
+  if (stats.read_only) return {"read_only", stats.read_only_reason};
+  return {"ready", ""};
+}
 
 }  // namespace
 
 CallResult create_collection(Call& call) {
   VW_ASSIGN(const CollectionSpec spec, read_spec(call.fields));
   VW_TRY(call.fields.finish());
-  VW_ASSIGN(const uint64_t seq, call.database.create_collection(spec));
-  return schema_answer(call, spec.name, seq);
+  return change(call, spec.name, [&] { return call.database.create_collection(spec); });
 }
 
 CallResult list_collections(Call& call) {
   VW_TRY(call.fields.finish());
+  VW_ASSIGN(const Stats stats, stats_of(call.database));
   JsonWriter out(call.memory);
   out.begin_object();
   out.key("collections");
   out.begin_list();
-  for (const auto& [name, stats] : call.database.stats().collections) write_spec(out, stats.spec);
+  for (const auto& [name, collection] : stats.collections) write_spec(out, collection.spec);
   out.end_list();
   out.end_object();
   return finish(out, "Or ask for one collection");
@@ -87,24 +112,23 @@ CallResult show_collection(Call& call) {
 
 CallResult drop_collection(Call& call) {
   VW_TRY(call.fields.finish());
-  VW_ASSIGN(const uint64_t seq, call.database.drop_collection(call.collection));
-  return schema_answer(call, call.collection, seq);
+  return change(call, call.collection, [&] { return call.database.drop_collection(call.collection); });
 }
 
 CallResult change_fields(Call& call) {
-  VW_ASSIGN(const SchemaChange change, read_change(call.fields));
+  VW_ASSIGN(const SchemaChange wanted, read_change(call.fields));
   VW_TRY(call.fields.finish());
-  VW_ASSIGN(const uint64_t seq, call.database.change_schema(call.collection, change));
-  return schema_answer(call, call.collection, seq);
+  return change(call, call.collection, [&] { return call.database.change_schema(call.collection, wanted); });
 }
 
 CallResult show_stats(Call& call) {
   VW_TRY(call.fields.finish());
-  const Stats stats = call.database.stats();
+  VW_ASSIGN(const Stats stats, stats_of(call.database));
+  const State state = state_of(call, stats);
   JsonWriter out;
   out.begin_object();
-  out.member("state", state_of(stats));
-  if (stats.read_only) out.member("reason", stats.read_only_reason);
+  out.member("state", state.name);
+  if (!state.reason.empty()) out.member("reason", state.reason);
   out.member("seq", stats.seq);
   out.member("durable_seq", stats.durable_seq);
   out.member("flushed_seq", stats.flushed_seq);
@@ -138,9 +162,10 @@ CallResult show_stats(Call& call) {
 
 CallResult show_health(Call& call) {
   VW_TRY(call.fields.finish());
+  VW_ASSIGN(const Stats stats, stats_of(call.database));
   JsonWriter out;
   out.begin_object();
-  out.member("state", state_of(call.database.stats()));
+  out.member("state", state_of(call, stats).name);  // without the reason: nobody needs a key for this call
   out.end_object();
   return out.take();
 }
@@ -178,13 +203,10 @@ CallResult purge_with(const std::function<Result<uint64_t>()>& start, const std:
     return one_number("target_seq", target);
   }
   // We ask for the place first. After an error, no purge has started.
-  if (!stopper.take_place()) {
-    return Status(Code::kResourceExhausted, std::to_string(Stopper::kPlaces) + " purges wait already. Nothing changed. Start this one without 'wait' and ask GET /v1/stats until 'purged_seq' reaches 'target_seq'");
+  const Place place(stopper.waiting_purges);
+  if (!place.taken() && !VW_PLANT("service.every_purge_may_wait")) {
+    return Status(Code::kResourceExhausted, std::to_string(stopper.waiting_purges.count()) + " purges wait already. Nothing changed. Start this one without 'wait' and ask GET /v1/stats until 'purged_seq' reaches 'target_seq'");
   }
-  const struct Place {
-    Stopper& stopper;
-    ~Place() { stopper.give_place_back(); }
-  } place{stopper};
   VW_ASSIGN(const uint64_t target, start());
   VW_TRY(wait_until_purged(stats, target, stopper));
   return one_number("target_seq", target);

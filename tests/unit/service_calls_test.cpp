@@ -312,7 +312,7 @@ TEST_CASE("API 7: a backup goes below its folder and opens like a database") {
   World world;
   CHECK(world.code("admin/backup", {{"name", "2026-12-22"}}) == "invalid_argument");  // no folder was named
   REQUIRE_OK(world.fs.create_folder("backups"));
-  world.service.emplace(world.db, "backups");
+  world.service.emplace(world.env, world.db, "backups");
   for (const char* name : {"", ".", "..", "../db", "a/b", "/tmp/x", "a.b"}) {
     CAPTURE(name);
     const json error = world.error("admin/backup", {{"name", name}});

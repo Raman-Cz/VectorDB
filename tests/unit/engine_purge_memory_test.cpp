@@ -1,4 +1,5 @@
 // The real memory of a purge that goes above a full budget.
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>

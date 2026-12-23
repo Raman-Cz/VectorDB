@@ -122,7 +122,7 @@ TEST_CASE("16 clients that ask for 60 MiB each: 8 answers fit into 512 MiB, and 
 TEST_CASE("when the memory for answers is full, only answers with rows or collections are refused") {
   World world;
   world.create_docs();
-  world.service.emplace(world.db, "", 0);
+  world.service.emplace(world.env, world.db, "", 0);
   for (const char* call : {"rows/get", "rows/list", "search", "collections/list", "collections/show"}) {
     CAPTURE(call);
     json body = {{"collection", "docs"}};

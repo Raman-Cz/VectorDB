@@ -3,6 +3,8 @@
 // - "bits": which rows have a text.
 // - "object": the metadata of one row. An object has exactly one stored form, and a filter gives
 //   the same answer on the stored form and on the object.
+#include <algorithm>
+
 #include "base/check.h"
 #include "engine/segment_sections.h"
 #include "fuzz_chooser.h"

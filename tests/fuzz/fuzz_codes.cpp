@@ -1,6 +1,8 @@
 // Target "codes": the bytes of a code set, and vectors with hostile numbers.
 // - A code set that is read gives the same bytes again, and no code can make a scan leave its rows.
 // - Codes that CodeSet::build() made never hide a row: with and without them, the hits are equal.
+#include <algorithm>
+
 #include "base/thread_pool.h"
 #include "fuzz_vectors.h"
 

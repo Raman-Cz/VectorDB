@@ -32,6 +32,14 @@ BANNED = [
     (r"\bthrow\b", "throw in core code", {"service", "server", "cli", "capi"}),
     (r"\bmmap\(", "mmap", None),
 ]
+# Apple's compiler finds these functions through other headers. The one from Homebrew, which builds
+# debug and tsan, does not.
+ALGORITHM = re.compile(
+    r"std::(?:ranges::)?(?:sort|stable_sort|partial_sort|nth_element|is_sorted|find|find_if|find_if_not|search|equal|mismatch|copy|copy_if|copy_n"
+    r"|fill|fill_n|generate|transform|replace|reverse|rotate|shuffle|unique|remove_if|partition|count|count_if|all_of|any_of|none_of|for_each"
+    r"|lower_bound|upper_bound|equal_range|binary_search|includes|merge|set_union|set_intersection|set_difference|push_heap|pop_heap|make_heap"
+    r"|sort_heap|min|max|minmax|clamp|min_element|max_element|minmax_element|adjacent_find|lexicographical_compare|contains)\s*[({]"
+)
 
 
 def strip_comments(text: str) -> str:
@@ -53,6 +61,9 @@ def main() -> int:
             problems.append(f"{name}: {lines} lines, the limit is {MAX_LINES}")
         if "—" in text or "–" in text:
             problems.append(f"{name}: long dash in text")
+        used = ALGORITHM.search(strip_comments(text))
+        if used and "#include <algorithm>" not in text:
+            problems.append(f"{name}: {used.group(0)[:-1]} needs #include <algorithm>")
         if name.parts[0] != "src":
             continue
         module = name.parts[1]

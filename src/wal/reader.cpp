@@ -73,6 +73,7 @@ class Reading {
     report_.last_number = numbers.back();
     for (const uint64_t number : numbers) {
       const bool oldest = number == oldest_number;
+      report_.clean_end = false;  // until its last group is a seal
       VW_ASSIGN(Log log, open(number));
       if (!log.has_header()) VW_TRY(check_wrong_header(log, oldest));
       if (!log.has_header() || (!oldest && shows_old_header(log))) {
@@ -205,6 +206,7 @@ class Reading {
     }
     if (header.group < report_.next_group) return false;
     VW_TRY(apply_(header, stored.subspan(kGroupHeaderSize)));
+    report_.clean_end = header.count == 0 || VW_PLANT("wal.every_group_is_a_clean_end");
     ++report_.next_group;
     ++report_.groups;
     log.end += round_up_to_block(bytes);
@@ -220,6 +222,7 @@ class Reading {
   Status begin_torn_end(Log& log) {
     VW_PROBE("wal.torn_end");
     torn_ = true;
+    report_.clean_end = false;
     torn_epoch_ = log.epoch();
     report_.dropped_file = log.name;
     report_.dropped_at = log.end;
