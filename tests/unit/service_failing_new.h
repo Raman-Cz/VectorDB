@@ -1,5 +1,7 @@
-// An operator new that fails once, at the moment that a test chooses. It replaces the one of the whole
-// program, so exactly one file of a test program includes it.
+// An operator new that fails once, at the moment and in the threads that a test chooses. The helper
+// tests/failing_new.h counts over all threads. Here the test, the server and the engine share a
+// program, and only one of them may fail. It replaces the operator of the whole program, so exactly
+// one file of a test program includes it.
 #pragma once
 
 #include <atomic>

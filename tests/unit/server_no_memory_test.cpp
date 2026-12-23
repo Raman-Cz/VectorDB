@@ -2,7 +2,7 @@
 // The database runs without its own threads here. They have their own tests.
 #include <chrono>
 
-#include "unit/failing_new.h"
+#include "unit/service_failing_new.h"
 #include "unit/server_test_client.h"
 
 using namespace vw;

@@ -5,7 +5,7 @@
 
 #include "json/json.hpp"
 #include "test_util.h"
-#include "unit/failing_new.h"
+#include "unit/service_failing_new.h"
 #include "vecwell.h"
 
 using namespace vw;
