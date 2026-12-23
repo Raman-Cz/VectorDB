@@ -127,3 +127,25 @@ TEST_CASE("with threads, puts work again by themselves after a full disk") {
   CHECK(becomes_true([&] { return m.db->stats().flushed_seq > 0 && m.db->stats().waiting_memtables == 0 && m.db->stats().collections.at("docs").segments > 0; }));
   REQUIRE_OK(m.db->put("docs", wide_rows(0), Durability::kOs).status());
 }
+
+TEST_CASE("the memory of a dropped collection comes back when puts need it") {
+  for (const bool in_segments : {false, true}) {
+    CAPTURE(in_segments);
+    Options options = small_budget(manual_options());
+    options.flush_bytes = in_segments ? 256 << 10 : 64 << 20;
+    GateMachine m(options, wide_spec());
+    must(m.db->create_collection(wide_spec("other")));
+    CHECK_CODE(fill(*m.db, in_segments), Code::kResourceExhausted);
+    must(m.db->drop_collection("docs"));
+    int refused = 0;
+    for (int part = 0; part < 40; ++part) {  // 1.6 MiB, much more than a full budget has left
+      Status put = m.db->put("other", wide_rows(part), Durability::kOs).status();
+      for (int tries = 0; tries < 3 && !put.ok(); ++tries, ++refused) {
+        run_flushes(*m.db);
+        put = m.db->put("other", wide_rows(part), Durability::kOs).status();
+      }
+      REQUIRE_OK(put);
+    }
+    if (in_segments) CHECK(refused > 0);  // otherwise this test shows nothing
+  }
+}

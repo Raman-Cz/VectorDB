@@ -179,7 +179,9 @@ bool Committer::wants_flush() const {
   // Puts are refused until a flush has worked, and a refused put asks for nothing. So the flush must
   // come by itself. Jobs waits kRetryAfterMs between two tries. A sealed memtable is tried by Jobs.
   const bool after_full_disk = disk_full_ && sealed_.empty() && !VW_PLANT("engine.full_disk_refuses_for_ever");
-  return memtable_is_full() || old_removal || after_full_disk || (memory_is_short_ && memtable_bytes_ > 0);
+  // A smaller gain would only make many small segments.
+  const bool gives_memory = memory_is_short_ && state_.bytes_for_flush() >= shared_.options.memory_budget / 64;
+  return memtable_is_full() || old_removal || after_full_disk || gives_memory;
 }
 
 Status Committer::seal_memtable() {
