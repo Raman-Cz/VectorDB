@@ -34,8 +34,8 @@ $W/venv/bin/python -m bench.crash.report <file.jsonl>... > bench/results/<date>/
 
 - Close all other programs. Before each measurement, `run.py` waits until they use less than 15% of the processor. It
   stops if they do not. If they used more than 15% *during* a measurement, it counts as failed, and the same command
-  repeats it. The rule never looks at the result. `--trial` skips both rules, and such numbers cannot go into
-  `bench/results`.
+  repeats it. The rule never looks at the result. It does not apply to `safety`, which only counts calls. `--trial`
+  skips both rules, and such numbers cannot go into `bench/results`.
 - `raw.jsonl` is never edited. If a value in it turns out to be wrong, `corrections.json` beside it names the right one and
   the reason, and the report lists it.
 - After a stop, start the same command again. It goes on where it ended and repeats what failed. The report lists each

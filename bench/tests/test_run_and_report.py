@@ -61,8 +61,8 @@ class Resume(WithFolders):
 
     def test_a_disturbed_measurement_counts_as_failed(self):
         self.options.trial = False
-        for during, counts in ((14.9, True), (15.1, False)):
-            FakeRunner(self.options).save({**JOB, "part": "load"}, 3.0, during, [], {"attempt": during})
+        for part, during, counts in (("load", 14.9, True), ("load", 15.1, False), ("safety", 99.0, True)):
+            FakeRunner(self.options).save({**JOB, "part": part}, 3.0, during, [], {"attempt": during})
             lines = [json.loads(line) for line in (self.options.out / "raw.jsonl").read_text(encoding="utf-8").splitlines()]
             self.assertEqual("failed" not in lines[-1], counts)
         self.assertIn("other programs used 15% of the processor", failures(lines))

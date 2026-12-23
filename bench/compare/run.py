@@ -225,11 +225,12 @@ class Runner:
         print(f"round {entry['round']}: {entry['data']} {entry['part']} {entry['product']} {entry['variant']}", flush=True)
         return None if self.options.trial else machine.wait_for_quiet()
 
-    def disturbed(self, during: float) -> bool:
-        return not self.options.trial and during > machine.QUIET_PERCENT
+    def disturbed(self, part: str, during: float) -> bool:
+        """"safety" only counts calls, and no other program can change their number."""
+        return not self.options.trial and part != "safety" and during > machine.QUIET_PERCENT
 
     def save(self, entry: dict, use: float | None, during: float, command: list[str], result: dict) -> None:
-        if self.disturbed(during) and "failed" not in result:
+        if self.disturbed(entry["part"], during) and "failed" not in result:
             result = {"failed": f"disturbed: other programs used {during:.0f}% of the processor during this measurement"}
         if "failed" in result:
             print(f"  FAILED: {result['failed'].strip().splitlines()[-1:]}", flush=True)

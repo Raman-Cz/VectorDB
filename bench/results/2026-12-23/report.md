@@ -81,6 +81,29 @@ Rounds: 3. Confirmed rows per second into the full database, one row in each req
 | vecwell (library, tuned) | disk | 477 (475 to 480) | 2,404 (2,378 to 2,431) | 1.72 (1.72 to 1.75) |
 | vecwell (library, tuned) | os | 42,030 (41,864 to 42,501) | 67,047 (66,082 to 69,207) | 0.02 (0.02 to 0.02) |
 
+## Safety
+
+Sync calls that the system got for 100 confirmed rows, counted with `sync_probe.c`. On macOS only F_FULLFSYNC also empties the cache of the drive. On Linux the calls and the speeds would be different.
+
+| Product | Setting | What a confirmation means | Calls for 100 rows |
+|---|---|---|---|
+| qdrant (server, default) | wait=true | msync of the log before the answer. On macOS this does not empty the cache of the drive | 3 F_FULLFSYNC, 100 msync(MS_SYNC) |
+| qdrant (server, default) | wait=false | written to the mapped log, synced within about 5 s. Survives a killed process. This is the default | 6 F_FULLFSYNC |
+| qdrant (server, tuned) | wait=true | msync of the log before the answer. On macOS this does not empty the cache of the drive | 3 F_FULLFSYNC, 100 msync(MS_SYNC) |
+| qdrant (server, tuned) | wait=false | written to the mapped log, synced within about 5 s. Survives a killed process. This is the default | 6 F_FULLFSYNC |
+| vecwell (server, default) | disk | F_FULLFSYNC before the answer. Made to survive a power cut. This is the default | 100 F_FULLFSYNC |
+| vecwell (server, default) | os | written, not synced. Survives a killed process | none |
+| vecwell (server, tuned) | disk | F_FULLFSYNC before the answer. Made to survive a power cut. This is the default | 100 F_FULLFSYNC |
+| vecwell (server, tuned) | os | written, not synced. Survives a killed process | none |
+| chroma (library, default) | default | a commit in SQLite, with fsync. On macOS this does not empty the cache of the drive | 800 fsync |
+| chroma (library, tuned) | default | a commit in SQLite, with fsync. On macOS this does not empty the cache of the drive | 800 fsync |
+| lancedb (library, default) | default | written, not synced. Survives a killed process | none |
+| lancedb (library, tuned) | local_fsync | each new file is synced (storage option local_fsync) | 800 F_FULLFSYNC |
+| vecwell (library, default) | disk | F_FULLFSYNC before the answer. Made to survive a power cut. This is the default | 100 F_FULLFSYNC |
+| vecwell (library, default) | os | written, not synced. Survives a killed process | none |
+| vecwell (library, tuned) | disk | F_FULLFSYNC before the answer. Made to survive a power cut. This is the default | 100 F_FULLFSYNC |
+| vecwell (library, tuned) | os | written, not synced. Survives a killed process | none |
+
 ## The same measurement at different times
 
 vecwell (library, tuned), from the first to the last. If the numbers fall from left to right, the machine changed, for example through heat.
@@ -140,3 +163,9 @@ Also those that worked when they were repeated.
 | vecwell (server, tuned) | filter, round 2 | disturbed: other programs used 17% of the processor during this measurement |
 | qdrant (server, default) | write, round 1 | disturbed: other programs used 17% of the processor during this measurement |
 | qdrant (server, default) | write, round 1 | disturbed: other programs used 18% of the processor during this measurement |
+| qdrant (server, default) | safety, round 0 | disturbed: other programs used 34% of the processor during this measurement |
+| qdrant (server, tuned) | safety, round 0 | disturbed: other programs used 20% of the processor during this measurement |
+| chroma (library, default) | safety, round 0 | disturbed: other programs used 16% of the processor during this measurement |
+| chroma (library, tuned) | safety, round 0 | disturbed: other programs used 18% of the processor during this measurement |
+| lancedb (library, default) | safety, round 0 | disturbed: other programs used 16% of the processor during this measurement |
+| lancedb (library, tuned) | safety, round 0 | disturbed: other programs used 20% of the processor during this measurement |
