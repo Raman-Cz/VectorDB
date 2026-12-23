@@ -16,8 +16,9 @@ Result<std::optional<index::SearchResult>> try_graph(const index::Graph& graph, 
   using Answer = std::optional<index::SearchResult>;
   const GraphPlan plan = plan_graph(vectors.set.count, matches, std::max(query.effort, query.k));
   if (!plan.use_graph) return Answer();
-  VW_ASSIGN(index::SearchResult found, index::search_graph(graph, vectors.set, vectors.codes, query.vector, query.effort,
-                                                           plan.work_limit, options));
+  VW_ASSIGN(index::SearchResult found,
+            index::search_graph(graph, vectors.set, vectors.codes, query.vector, query.effort, plan.work_limit,
+                                options));
   if (found.gave_up) {
     VW_PROBE("engine.graph_gave_up");
     if (!VW_PLANT("engine.empty_graph_answer_accepted")) return Answer();

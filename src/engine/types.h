@@ -176,8 +176,8 @@ struct Stats {
   uint64_t memory_budget = 0;
   uint64_t waiting_memtables = 0;
   std::string job_error;  // of the last merge, graph build or purge step; empty if it worked
-  // Old files that wait for their removal, because a backup holds them or the disk refused it. They
-  // can hold deleted rows.
+  // Old files that wait for their removal: a search with an old snapshot or a backup still reads
+  // them, or the disk refused it. They can hold deleted rows.
   uint64_t old_files = 0;
   RecoveryReport recovery;
   std::map<std::string, CollectionStats> collections;

@@ -31,10 +31,14 @@ inline constexpr uint64_t kQueueBytes = uint64_t{128} << 20;  // of calls that w
 
 class Jobs {
  public:
-  Jobs(Shared& shared, std::unique_ptr<Committer> committer);
+  Jobs(Shared& shared, std::unique_ptr<Committer> committer) : shared_(shared), committer_(std::move(committer)) {}
   ~Jobs();
   Jobs(const Jobs&) = delete;
   Jobs& operator=(const Jobs&) = delete;
+
+  // Starts the threads. In manual mode there are none. It throws if a thread cannot start, and then
+  // stop() ends those that run.
+  void start();
 
   // Returns when the level is reached, or with the error.
   Result<WriteResult> write(Call call, Durability level);
@@ -46,7 +50,8 @@ class Jobs {
   // Starts a purge and returns its target.
   Result<uint64_t> purge();
   std::string job_error() const;
-  // Ends the threads and seals the log. The second call does nothing.
+  // Ends the threads and seals the log. If the engine only reads since an error, this is the answer.
+  // The second call does nothing.
   Status stop();
 
   const View& view() const { return committer_->view(); }

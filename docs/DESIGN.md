@@ -76,6 +76,7 @@ One thread, the **committer**, makes every change to the shared state. Workers d
 - Before each group, the committer checks the free space. Below 256 MiB plus the group, it refuses the request before the log. Deletes need only 32 MiB plus the group. A full disk then rarely reaches the log.
 - A worker's new file: the worker deletes the file, and the engine continues. While the last flush failed this way, writes get `resource_exhausted`, and the engine tries the flush again at most once per second.
 - A new log or `MANIFEST.tmp`: the committer deletes the file and changes nothing in memory. The old snapshot, `flushed_seq` and marks stay. If no new log can be created, the memtable is not sealed.
+- A file that cannot be created, for example because the process has too many open files, is treated like a full disk: nothing was written. The engine deletes the name, goes on and tries again later. If the disk does not confirm that the name is gone, the error counts as a failed write.
 - A full disk can also refuse to delete a file. A left-over `MANIFEST.tmp` or data file does no harm: the committer keeps a list and tries again later. A left-over new log could later hide confirmed groups, so then the engine becomes read-only.
 - A sync that reports "disk full" is a failed sync, not a full disk.
 - A drop may use the space that is kept for deletes. Creating or changing a collection may not.
@@ -108,7 +109,7 @@ File name: `<number>.wal`. Integers are little-endian.
 - A group never shares a block with an earlier group. A torn write then cannot damage confirmed data, if the drive leaves other 4096-byte blocks alone.
 - The secret bytes are in the manifest, and a copy is in the header of every log file. No client ever sees them. Without them, stored data could look like a group. A client could guess the 64 bits of one proof with a chance of 1 in 2^64.
 - The file number and the position are part of the proof but are not stored. A copy of a group in any other place is then never valid, for example inside a row that holds a copy of a log file.
-- **Seal:** after 200 ms without writes, and at close: sync the log, write one empty group with the new `durable_group`, sync again.
+- **Seal:** after 200 ms without writes, and at close: sync the log, write one empty group with the new `durable_group`, sync again. A close also seals a log without any group. So the newest log of a closed database always ends with a seal.
 
 **Rotation** (start of a new file)
 1. If the old file has groups that are not synced, sync it. The log module refuses to start a new file before that, because the header of the new file proves it.
@@ -134,7 +135,10 @@ File name: `<number>.wal`. Integers are little-endian.
 6. Otherwise it is a torn end. Drop `B` and everything after it. Report the file, the position and the size.
 7. Never write to an old log file again.
 
-**Limit:** damage in groups that no later group, seal, header or manifest proves is dropped like a torn end. With `disk` writes, this is the last group of a busy log.
+**Limit:** damage in groups that no later group, seal, header or manifest proves is dropped like a torn end.
+- If a block is damaged, the later groups are still there and prove it. With `disk` writes, only the last group of a busy log has no proof.
+- If the end of the newest log is **missing**, for example in an incomplete copy, the proofs are missing with it. Then every request since the last published manifest can vanish, also a confirmed one, and a deleted row can return. The open works, because a crash looks the same.
+- Only the missing seal shows this. So the check of a closed folder gives a note with the last seq that it found (section 12). It is no fault: a killed process also leaves no seal.
 
 **Why the step of the epoch is random (1 to 1,048,576).** A backup has the same secret and the same file numbers. If somebody deletes the original and opens the backup on the same disk, both reach the same epochs with steps of 1. After a power cut, a new log could then show old groups of the original that look valid.
 
@@ -183,7 +187,7 @@ Marks have no files of their own. They cost at most one bit for each row. A merg
 3. It syncs the folder.
 4. If any log group is not synced, it syncs the log. Then it builds the manifest with **every mark known now**. *Without the sync, a merge could drop an old row because of a newer write that a power cut then removes. Looking at the marks is not enough, because a merge removes a row together with its mark.*
 5. It writes `MANIFEST.tmp`, syncs it, renames it to `MANIFEST` and syncs the folder.
-6. It installs the new snapshot. Only now does it delete files that the manifest no longer lists.
+6. It installs the new snapshot. Only now does it delete files that the manifest no longer lists. A segment that a search, a job or a backup still uses keeps its file until that use ends (D33).
 7. It syncs the folder. Only now may it report them as gone.
 
 Only a flush or a recovery changes `flushed_seq`.
@@ -228,11 +232,17 @@ One flush runs at a time, in order. At most 2 sealed memtables wait. If the curr
 **Merge.** A worker joins segments without the rows that were marked at its start.
 - Level = `floor(log8(bytes / 32 MiB))`, at least 0. Eight segments of one level are merged.
 - A segment is also rewritten at 20% marked rows, when its oldest mark reaches the purge age (**7 days** by default), or when it holds a dropped field.
-- Largest segment: 1 GiB, 1,000,000 rows, or one fifth of the memory budget, whichever is smallest. Larger merges do not happen.
+- Largest segment: 1 GiB, 1,000,000 rows, or one fifth of the memory budget, whichever is smallest. Larger merges do not happen. The same limit in bytes counts for the memory that the merge needs.
 - Merges, graph builds and purges share one queue, one job at a time. Flushes have their own worker.
 
-**Memory budget.** One budget covers memtables, segments, graphs and merges. It keeps space for one merge of the largest size, and for deletes, before it accepts other writes.
-In memory: ids, metadata, keyword index, full vectors, codes and graphs. Text is read from the file when needed.
+**Memory budget.** One budget covers memtables, segments, graphs, merges and flushes. It keeps space for one merge of the largest size, and for deletes, before it accepts other writes.
+- **A new segment is written one part at a time.** The writer asks for a text, a vector field or an index when it needs it. So a build holds one vector field and one text at most, and not the whole segment.
+- **Before a merge starts, it reserves the memory for the new segment and for the work.** Without that memory it does not start. `job_error` in the stats says why, and the merge is tried again later.
+- **A flush counts its memory in the same way, but it never waits.** It is the way to get memory back.
+
+**Requests that wait.** The words of a row take up to 24 times the bytes of its text for a moment, and up to 47 times for Chinese signs. So a put or set reserves an estimate (48 times) before it cuts the words of a row, and then keeps only what the row really needs, until its answer. If the budget has no room for that, the request is not refused yet. Only one such request at a time goes on without a reservation, and the committer then asks the budget for its exact size. So all callers together hold at most the budget plus one request.
+
+In memory: ids, metadata, keyword index, full vectors, codes and graphs. Text is read from the file when needed. The file is open only during that read (D33).
 
 ## 9. Vector search
 
@@ -287,8 +297,8 @@ A filter asks the time limit while it runs. After a stop, only rows that were ch
 **Purge** is a job in the merge queue, so no merge runs at the same time.
 1. Flush.
 2. Rewrite every segment that holds a marked row or a dropped field.
-3. Publish with `purge started` up to the seq **of the flush in step 1**. Delete the old files and logs. Sync the folder.
-4. Wait until no search, backup or waiting sample uses the old files.
+3. Publish with `purge started` up to the seq **of the flush in step 1**.
+4. Wait until no search, backup or waiting sample uses the old files. Delete them and the old logs. Sync the folder.
 5. Check that every data file in the folder is listed in the manifest, or belongs to a flush that is running now. Otherwise wait and check again.
 6. Publish `purge complete` up to the same seq. The stats show it as `purged_seq`.
 
@@ -301,7 +311,12 @@ This means "no file in this folder holds these rows". It says nothing about back
 
 *The logs belong to the copy. The manifest can hold a mark whose new row is only in the log. With an empty log, that row would vanish from the copy.*
 A backup needs no flush. It costs up to 256 MiB of log for each live log.
-**Check** reads every live file and never writes. **Salvage** reads whatever is valid, writes a new folder, and lists what it could not read.
+
+**Check** reads every live file and never writes. There are two:
+- An open database checks the files that are live now, and gives the first fault.
+- `check_folder()` checks a folder that nobody has open. An open would write, so it runs only steps 1 to 4 of section 7, with a lock that changes nothing. Then it reads every live file and lists every fault. Its notes say what an open would do: requests that go from the log into segments, a torn end, files that it deletes, and a newest log without a seal.
+
+**Salvage** reads whatever is valid, writes a new folder, and lists what it could not read.
 
 **Salvage without a manifest** uses every segment, and every log in which a group has a right proof. The secret comes from the log headers (D32). The list of deleted rows is lost, so deleted rows can come back, and the report says so. The order comes from the segments themselves: each one stores the seq of its newest request. If no secret is left, the logs give no rows.
 
@@ -310,9 +325,10 @@ A backup needs no flush. It costs up to 256 MiB of log for each live log.
 - An `fcntl` lock on `LOCK`, plus a table of open folders inside the process. The table uses the device and inode number of `LOCK`, not the path, and the engine asks the table before it opens `LOCK`.
 - The owner opens `LOCK` once and uses this one handle for everything. No other code opens it. *The OS drops the lock when any handle to the file is closed.*
 - Every file has the "close on exec" flag.
-- Opening the same path twice in one process gives the same database. Another path to the same folder, for example through a link, gives `locked`. *The lock file already protects the data, so a name for each folder is not worth a new disk call.*
+- An open turns the path into the full path without links, once. Everything after that uses this name. *With a name like "db", a flush after `chdir()` would write into another folder "db" and destroy the database there. A test found exactly this.*
+- Opening the same folder twice in one process gives the same database, also through another spelling or a link.
 - The process number is stored at open. A call from another process number (after a fork) fails at once.
-- `LOCK` holds the process number and the server address. The error message prints both and names the server option.
+- `LOCK` holds the process number and the server address. The error message prints both.
 
 ## 14. Quality report
 
@@ -344,8 +360,8 @@ A backup needs no flush. It costs up to 256 MiB of log for each live log.
 | Unit | Each part alone, with edge cases and known test values |
 | Model | Random requests against the engine and a simple in-memory copy. Every answer must agree |
 | Simulated disk | Crash before, during and after each disk operation, and again during recovery. Torn writes, lost names, failed syncs, full disk, bit flips |
-| Real process | Hundreds of `kill -9` runs with several writers |
-| Concurrency | Many threads change the same few rows. Each row must then be found by its own vector. Runs under a race detector |
+| Real process | `kill -9` while a client writes, on the real disk: one test in C++, one in Python, and the runs in `bench/crash`. The system keeps its cache, so this is weaker than a power cut |
+| Concurrency | Many threads change the same few rows. Each row must then be found by its own vector. Runs under a race detector. *On our Mac, the detector does not report two threads that copy a whole struct at the same time, only single fields. So "0 warnings" proves less than it seems, and the same tests should run on Linux.* |
 | Quality | Recall against an exact scan for each metric, for copies, uneven lengths and outliers, and against hnswlib |
 | Purge | Insert marked rows, purge, then search every file for the raw, scaled and coded vectors, the text and its words |
 | Fuzz | Change valid files and **write correct checksums again**. Random JSON commands and filters |

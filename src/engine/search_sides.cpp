@@ -64,7 +64,8 @@ class TextSearch {
       parts.push_back({source, visible_[i], allowed_[i]});
       source_of.push_back(i);
     }
-    const auto totals = view_.totals.texts.find(VW_PLANT("engine.fields_share_statistics") ? plan_.text_fields[0] : field);
+    const uint32_t field_of_totals = VW_PLANT("engine.fields_share_statistics") ? plan_.text_fields[0] : field;
+    const auto totals = view_.totals.texts.find(field_of_totals);
     if (parts.empty() || totals == view_.totals.texts.end()) return text::TextResult{};
     const auto id_of = [&](const text::Hit& hit) { return view_.sources[source_of[hit.part]]->id(hit.row); };
     const auto by_id = [&](const text::Hit& a, const text::Hit& b) { return id_of(a) < id_of(b); };

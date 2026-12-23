@@ -1,37 +1,43 @@
 #include "engine/matching.h"
 
+#include <bit>
+#include <set>
+#include <string_view>
+
 #include "base/plant.h"
+#include "filter/stop_check.h"
+#include "filter/stored_value.h"
 
 namespace vw {
 namespace {
 
-constexpr uint32_t kRowsPerQuestion = 1024;  // rows between two calls of should_stop
+constexpr uint64_t kStepsPerRow = 64;  // for a StopCheck
 
-// Reads row by row, because the first row with the field ends the search. For a real field that is
-// almost always one of the first rows. Nothing after a stop.
-std::optional<bool> field_is_unknown(const CollectionView& view, const Matching& rows, const std::string& field,
-                                     const std::function<bool()>& should_stop) {
-  filter::Filter has_field;
-  has_field.op = filter::Op::kOr;
-  has_field.children.resize(2);
-  has_field.children[0].op = filter::Op::kExists;
-  has_field.children[0].field = field;
-  has_field.children[1].op = filter::Op::kEq;
-  has_field.children[1].field = field;
-  has_field.children[1].values = {filter::Value{nullptr}};
-  if (VW_PLANT("engine.null_field_is_unknown")) has_field.children.pop_back();
-  uint32_t looked_at = 0;
-  for (size_t i = 0; i < view.sources.size(); ++i) {
-    const std::vector<uint64_t>& words = rows.sources[i].visible.words();
-    for (size_t w = 0; w < words.size(); ++w) {
-      for (uint64_t bits = words[w]; bits != 0; bits &= bits - 1) {
-        if (should_stop && looked_at++ % kRowsPerQuestion == 0 && should_stop()) return std::nullopt;
-        const auto row = static_cast<uint32_t>(w * 64) + static_cast<uint32_t>(std::countr_zero(bits));
-        if (filter::matches_stored(has_field, view.sources[i]->metadata(row))) return false;
-      }
+// Takes the names that this row has out of `names`. A null counts as "has".
+void remove_names_of(ByteSpan metadata, std::set<std::string_view>& names, bool skip_null) {
+  ByteReader in(metadata);
+  while (in.ok() && !in.at_end()) {
+    const std::string_view name = filter::read_key(in);
+    const filter::StoredValue value = filter::read_value(in);
+    if (skip_null && std::holds_alternative<std::nullptr_t>(value.data)) continue;
+    names.erase(name);
+  }
+}
+
+// The same for all rows of one source. It ends when no name is left, and for real fields that is
+// almost always after one of the first rows.
+void remove_names_of(const RowSource& source, const Bitmap& rows, std::set<std::string_view>& names,
+                     filter::StopCheck& stop) {
+  const bool skip_null = VW_PLANT("engine.null_field_is_unknown");
+  const std::vector<uint64_t>& words = rows.words();
+  for (size_t w = 0; w < words.size(); ++w) {
+    for (uint64_t bits = words[w]; bits != 0; bits &= bits - 1) {
+      const auto row = static_cast<uint32_t>(w * 64) + static_cast<uint32_t>(std::countr_zero(bits));
+      const ByteSpan metadata = source.metadata(row);
+      if (names.empty() || stop.spend(kStepsPerRow + metadata.size())) return;
+      remove_names_of(metadata, names, skip_null);
     }
   }
-  return true;
 }
 
 }  // namespace
@@ -67,13 +73,20 @@ Result<Matching> match_rows(const CollectionView& view, uint64_t seq, const std:
 
 UnknownFields unknown_fields(const CollectionView& view, const Matching& rows, const filter::Filter& filter,
                              const std::function<bool()>& should_stop) {
-  UnknownFields out;
-  for (const std::string& field : filter::fields_of(filter)) {
-    if (field_named(view.schema->fields, field) != nullptr) continue;
-    const std::optional<bool> unknown = field_is_unknown(view, rows, field, should_stop);
-    if (unknown == true) out.names.push_back(field);
-    if (!unknown) out.stopped = true;
+  const std::vector<std::string> fields = filter::fields_of(filter);
+  std::set<std::string_view> names;  // the ones that no row had until now
+  for (const std::string& field : fields) {
+    if (field_named(view.schema->fields, field) == nullptr) names.insert(field);
   }
+  const std::function<bool()> stop_asked = [&] { return should_stop && should_stop(); };
+  filter::StopCheck stop(stop_asked);
+  // One pass over the rows for all names together. A filter can have 10,000 names.
+  for (size_t i = 0; i < view.sources.size(); ++i) {
+    remove_names_of(*view.sources[i], rows.sources[i].visible, names, stop);
+  }
+  UnknownFields out;
+  out.stopped = stop.stopped();
+  if (!out.stopped || VW_PLANT("engine.stopped_name_is_unknown")) out.names.assign(names.begin(), names.end());
   return out;
 }
 

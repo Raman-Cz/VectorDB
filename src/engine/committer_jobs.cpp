@@ -68,6 +68,7 @@ Status Committer::publish_part(RewriteResult result) {
   if (!complete && !VW_PLANT("engine.merge_of_gone_segments_published")) {
     VW_PROBE("engine.part_discarded");
     discard(shared_, result);
+    result = {};  // it was the last user of the sources that are gone, so their files can go now
     return delete_files();
   }
   State::copy_new_marks(result);
@@ -94,6 +95,7 @@ Status Committer::publish_part(GraphResult result) {
   if (!same && !VW_PLANT("engine.graph_of_gone_segment_published")) {
     VW_PROBE("engine.graph_discarded");
     discard(shared_, result);
+    result = {};  // as above
     return delete_files();
   }
   store::Manifest next = manifest_;
@@ -160,8 +162,7 @@ bool Committer::purge_can_go_on() const {
   if (shared_.health.read_only() || !purge_.has_value() || !purge_->todo.empty()) return false;
   if (!shared_.options.manual && shared_.env.clock.steady_ms() < purge_->again_ms) return false;
   if (!purge_->started) return true;
-  const bool used = std::ranges::any_of(purge_->old_files, [](const auto& file) { return !file.expired(); });
-  return (!used || VW_PLANT("engine.purge_ignores_searches")) && !shared_.unused.any_in(*shared_.held);
+  return !shared_.unused.any_in_use(*shared_.held) || VW_PLANT("engine.purge_ignores_searches");
 }
 
 Status Committer::run_purge_step() {
@@ -171,7 +172,6 @@ Status Committer::run_purge_step() {
   next.purge_started = purge_->seq;
   VW_TRY(publish_manifest(std::move(next)));
   purge_->started = true;
-  purge_->old_files = retired_;
   return delete_files();
 }
 

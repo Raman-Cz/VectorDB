@@ -157,14 +157,14 @@ TEST_CASE("a purge waits for a search with an old snapshot") {
   run_parts(bench);
   REQUIRE(committer.purge_can_go_on());
   REQUIRE_OK(committer.run_purge_step());  // started
-  check_gone(bench.fs);
-  CHECK(must(get_rows(old->snapshot, "docs", {"secretid"}, kAll)).rows.size() == 1);  // the file is still open
+  CHECK(must(get_rows(old->snapshot, "docs", {"secretid"}, kAll)).rows.size() == 1);  // so the file is still there
   CHECK_FALSE(committer.purge_can_go_on());
   CHECK(committer.view().purged_seq == 0);
   CHECK(committer.has_purge());
   old.reset();
   REQUIRE(committer.purge_can_go_on());
   REQUIRE_OK(committer.run_purge_step());
+  check_gone(bench.fs);
   CHECK(committer.view().purged_seq == bench.view()->snapshot.seq);
   CHECK_FALSE(committer.has_purge());
 }
@@ -181,7 +181,9 @@ TEST_CASE("a purge also waits for a search whose segment was replaced before the
   REQUIRE_OK(bench.committer().run_purge_step());
   CHECK_FALSE(bench.committer().purge_can_go_on());
   old.reset();
-  CHECK(bench.committer().purge_can_go_on());
+  REQUIRE(bench.committer().purge_can_go_on());
+  REQUIRE_OK(bench.committer().run_purge_step());
+  check_gone(bench.fs);
 }
 
 TEST_CASE("a purge waits for files on hold") {
@@ -215,7 +217,7 @@ TEST_CASE("a purge part is discarded when a flush drops its collection, and the 
   REQUIRE_OK(m.db->run_step(Step::kMergeBuild));  // docs has the lower number, so it comes first
   must(m.db->drop_collection("docs"));
   must(m.db->flush());
-  CHECK(m.files_like(".seg").size() == 2);
+  CHECK(m.files_like(".seg").size() == 3);  // the new file of the part, "other", and "docs", which the part has read
   REQUIRE_OK(m.db->run_step(Step::kMergePublish));
   CHECK(m.files_like(".seg").size() == 1);
   run_purge(m, target);

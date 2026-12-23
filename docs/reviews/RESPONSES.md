@@ -77,3 +77,18 @@ The lead ran the reviewer's model again with other seeds: 0 failures in 268,594 
 | 10 | Damage in the last log group removes an old row | Design 5 and 6: `durable_group` in the manifest |
 
 **Unclear rules:** 1 to 5 use the proposed wording. 6 is solved another way: a flush leaves out dropped collections (D27). 7 is a known limit (design 15).
+
+## Reviews of the code
+
+Agents who had not written the code reviewed each part. Their reports are stored as they were written, so line numbers and faults belong to the named commit. Folder names like `build/wt-...` and `<scratch>` were temporary.
+
+| Report | Part | Most serious finding |
+|---|---|---|
+| [code-store.md](code-store.md) | Data files, disk, simulated disk | The simulated disk was kinder than a real one |
+| [code-wal.md](code-wal.md) | Log | A damaged newer log could hide confirmed groups without a word |
+| [code-index.md](code-index.md) | Vector search | A graph said "0.99, trusted" while half of the rows in small groups could not be found |
+| [code-filter-text.md](code-filter-text.md) | Filters, words | A legal filter could run for 20 seconds, and nothing could stop it |
+| [code-engine.md](code-engine.md) | Engine without merge, purge, backup, check, salvage | 1,000 collections used up all open files, and the database could not be opened again |
+| [code-service.md](code-service.md) | HTTP server, command line, C interface | `DELETE .../docs%2F` dropped the collection `docs` |
+
+The commits after each report hold the fixes. A finding that was not fixed is a limit in [DESIGN.md](../DESIGN.md) section 15.

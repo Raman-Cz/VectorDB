@@ -158,6 +158,18 @@ uint64_t State::growing_bytes() const {
   return total;
 }
 
+uint64_t State::bytes_for_flush() const {
+  uint64_t total = 0;
+  for (const auto& [number, collection] : collections_) {
+    if (collection.growing != nullptr) total += collection.growing->memory.bytes.bytes();
+    if (collection.dropped_at == 0 || VW_PLANT("engine.dropped_memory_not_counted")) continue;
+    for (const LiveSegment& segment : collection.segments) {
+      total += segment.memory->bytes.bytes() + (segment.graph_memory == nullptr ? 0 : segment.graph_memory->bytes.bytes());
+    }
+  }
+  return total;
+}
+
 // --- Changing ---
 
 Applied State::apply(Change change, uint64_t time_ms, Reservation memory) {

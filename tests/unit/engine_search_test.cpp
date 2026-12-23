@@ -1,5 +1,6 @@
 // The parts of a search answer that a random history does not reach: wrong requests, long lists,
 // time limits, and rows that come during the search. docs/API.md section 5.
+#include "engine/matching.h"
 #include "engine_test_random.h"
 
 using namespace vw;
@@ -153,6 +154,31 @@ TEST_CASE("a name is unknown only if no visible row has it; null counts, a delet
   }
   request.filter = any;
   CHECK(search(world, request).unknown_fields == std::vector<std::string>{"Year", "gone", "zz"});
+}
+
+TEST_CASE("1,000 unknown names cost one look at each row, and a stop names nobody") {
+  World world(test_schema());
+  std::vector<TestRow> rows;
+  for (int i = 0; i < 400; ++i) {
+    rows.push_back({"r" + std::to_string(i), {}, {}, {{"real", value(i)}, {"text", value(std::string(1000, 'x'))}}});
+  }
+  world.put(rows);
+  world.flush();
+  const auto look = [&](int names, int stop_at) {
+    filter::Filter any{filter::Op::kOr, "", {}, {}};
+    any.children.push_back({filter::Op::kExists, "real", {}, {}});
+    for (int i = 0; i < names; ++i) any.children.push_back({filter::Op::kExists, "none" + std::to_string(i), {}, {}});
+    const Matching matching = must(match_rows(world.view(), world.seq(), {}, {}));
+    int questions = 0;
+    const UnknownFields found = unknown_fields(world.view(), matching, any, [&] { return ++questions == stop_at; });
+    CHECK(found.stopped == (stop_at > 0));
+    CHECK(found.names.size() == (stop_at > 0 ? 0U : static_cast<size_t>(names)));
+    return questions;
+  };
+  const int for_one = look(1, 0);
+  CHECK(for_one > 3);
+  CHECK(look(1000, 0) == for_one);
+  for (int stop_at = 1; stop_at <= for_one; ++stop_at) look(3, stop_at);
 }
 
 TEST_CASE("rows without the vector are counted, and `expected` says how many could be hits") {

@@ -7,6 +7,7 @@
 #include <memory>
 
 #include "engine/segment.h"
+#include "engine_test_content.h"
 #include "engine_test_reference.h"
 #include "fs/sim_fs.h"
 

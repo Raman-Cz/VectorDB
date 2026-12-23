@@ -68,6 +68,8 @@ class LogWriter {
 
   // Writes one group on a block boundary. It is safe only after sync(). Returns its number.
   // `count` is at least 1. A full disk gives kIoError, because a part of the group can be written.
+  // kResourceExhausted: there was no memory for a copy of the group. Nothing has changed, and the log
+  // goes on. seal() can give this too, after its first sync.
   // A group that does not fit below kMaxLogSize is kInternal: the engine must rotate before that.
   Result<uint64_t> append(uint32_t count, uint64_t first_seq, uint64_t time_ms, ByteSpan payload);
   // Makes every appended group safe. Does nothing if all of them are safe.
@@ -86,6 +88,7 @@ class LogWriter {
  private:
   LogWriter() = default;
   Status usable() const;
+  Status refuse(Status mistake);
   Result<uint64_t> write_group(GroupHeader header, ByteSpan payload);
   std::unique_ptr<File> file_;
   Identity identity_{};
@@ -108,6 +111,9 @@ struct LogReport {
   std::string dropped_file;
   uint64_t dropped_at = 0;
   uint64_t dropped_bytes = 0;  // in this file and all later ones, without zeros at the end
+  // The newest file ends with a seal, as a close leaves it. If not, nothing can show whether the end
+  // of the file is missing. False also if the newest file was ignored because of its header.
+  bool clean_end = false;
 };
 
 // Reads all logs from `oldest_number` on, in order, and calls `apply` for each valid group.

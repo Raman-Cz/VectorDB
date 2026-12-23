@@ -33,7 +33,8 @@ std::string without_last_slashes(std::string folder) {
 
 Result<TargetFolder> TargetFolder::claim(Fs& fs, const std::string& source, const std::string& target) {
   if (target.empty()) return invalid("the new folder needs a name");
-  TargetFolder folder(fs, without_last_slashes(target));
+  VW_ASSIGN(std::string full_target, fs.full_path(without_last_slashes(target)));
+  TargetFolder folder(fs, std::move(full_target));
   const std::string& path = folder.path_;
   if ((path + "/").starts_with(without_last_slashes(source) + "/")) return invalid(path + " lies inside of the database folder");
   const auto check_empty = [&]() -> Status {

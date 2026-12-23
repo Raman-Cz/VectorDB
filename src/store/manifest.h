@@ -58,6 +58,7 @@ struct Manifest {
 // - first_group is above 0 and at most durable_group + 1, because a log is synced before the next
 //   one starts.
 // - purge_completed <= purge_started <= flushed_seq.
+// - No number is above 2^62, so there always is a next one.
 Status check_manifest(const Manifest& manifest);
 
 // kNotFound if there is no manifest, kDamaged if it fails any check, also if it is empty or cut.

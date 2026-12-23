@@ -1,4 +1,5 @@
 // Merges and purges in normal mode, next to writers, flushes and searches.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <ctime>
@@ -129,7 +130,7 @@ TEST_CASE("a power cut or a failed sync while threads write, merge and purge") {
       }
     });
     for (std::thread& thread : threads) thread.join();
-    t.fs.power_cut();
+    t.power_cut();
     if (seen >= deleted) {
       ++purges;
       check_gone(t.fs);

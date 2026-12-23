@@ -4,6 +4,7 @@
 #include <algorithm>
 
 #include "base/plant.h"
+#include "fs/look_lock.h"
 #include "fs/sim_file.h"
 
 namespace vw {
@@ -251,7 +252,7 @@ Result<std::unique_ptr<FolderLock>> SimFs::lock(const std::string& folder, const
     const std::string owner(as_text(names_now_.at(path)->cache));
     return Status(Code::kLocked, folder + " is open in another process (" + owner + ")");
   }
-  if (note.empty() && !VW_PLANT("fs.look_lock_writes")) {  // see posix_fs.cpp: it changes nothing
+  if ((note == kLookNote && !VW_PLANT("fs.look_lock_writes")) || (note.empty() && VW_PLANT("fs.empty_note_only_looks"))) {
     if (!names_now_.contains(path)) return Status(Code::kNotFound, path + " does not exist");
     const NodePtr node = names_now_.at(path);
     locks_.insert(node);
