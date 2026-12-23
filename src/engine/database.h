@@ -81,4 +81,16 @@ struct SalvageReport {
 };
 Result<SalvageReport> salvage(Env& env, const std::string& source, const std::string& target);
 
+// Checks the files of a folder that nobody has open. Database::check() is for a database that is
+// open. This one lists every fault, not only the first, and it changes nothing on the disk.
+// Another owner has the folder open: kLocked. No such folder: kNotFound. Damage is no error: it is
+// in the report.
+struct CheckReport {
+  std::string open_error;             // why Database::open() refuses the folder. Empty: it does not
+  std::vector<std::string> problems;  // one line for each fault, also for those that an open does not see
+  std::vector<std::string> notes;     // no faults: what an open would write, cut off or delete
+  bool ok() const { return problems.empty(); }
+};
+Result<CheckReport> check_folder(Env& env, const std::string& folder);
+
 }  // namespace vw

@@ -108,7 +108,7 @@ File name: `<number>.wal`. Integers are little-endian.
 - A group never shares a block with an earlier group. A torn write then cannot damage confirmed data, if the drive leaves other 4096-byte blocks alone.
 - The secret bytes are in the manifest, and a copy is in the header of every log file. No client ever sees them. Without them, stored data could look like a group. A client could guess the 64 bits of one proof with a chance of 1 in 2^64.
 - The file number and the position are part of the proof but are not stored. A copy of a group in any other place is then never valid, for example inside a row that holds a copy of a log file.
-- **Seal:** after 200 ms without writes, and at close: sync the log, write one empty group with the new `durable_group`, sync again.
+- **Seal:** after 200 ms without writes, and at close: sync the log, write one empty group with the new `durable_group`, sync again. A close also seals a log without any group. So the newest log of a closed database always ends with a seal.
 
 **Rotation** (start of a new file)
 1. If the old file has groups that are not synced, sync it. The log module refuses to start a new file before that, because the header of the new file proves it.
@@ -134,7 +134,10 @@ File name: `<number>.wal`. Integers are little-endian.
 6. Otherwise it is a torn end. Drop `B` and everything after it. Report the file, the position and the size.
 7. Never write to an old log file again.
 
-**Limit:** damage in groups that no later group, seal, header or manifest proves is dropped like a torn end. With `disk` writes, this is the last group of a busy log.
+**Limit:** damage in groups that no later group, seal, header or manifest proves is dropped like a torn end.
+- If a block is damaged, the later groups are still there and prove it. With `disk` writes, only the last group of a busy log has no proof.
+- If the end of the newest log is **missing**, for example in an incomplete copy, the proofs are missing with it. Then every request since the last published manifest can vanish, also a confirmed one, and a deleted row can return. The open works, because a crash looks the same.
+- Only the missing seal shows this. So the check of a closed folder gives a note with the last seq that it found (section 12). It is no fault: a killed process also leaves no seal.
 
 **Why the step of the epoch is random (1 to 1,048,576).** A backup has the same secret and the same file numbers. If somebody deletes the original and opens the backup on the same disk, both reach the same epochs with steps of 1. After a power cut, a new log could then show old groups of the original that look valid.
 
@@ -301,7 +304,12 @@ This means "no file in this folder holds these rows". It says nothing about back
 
 *The logs belong to the copy. The manifest can hold a mark whose new row is only in the log. With an empty log, that row would vanish from the copy.*
 A backup needs no flush. It costs up to 256 MiB of log for each live log.
-**Check** reads every live file and never writes. **Salvage** reads whatever is valid, writes a new folder, and lists what it could not read.
+
+**Check** reads every live file and never writes. There are two:
+- An open database checks the files that are live now, and gives the first fault.
+- `check_folder()` checks a folder that nobody has open. An open would write, so it runs only steps 1 to 4 of section 7, with a lock that changes nothing. Then it reads every live file and lists every fault. Its notes say what an open would do: requests that go from the log into segments, a torn end, files that it deletes, and a newest log without a seal.
+
+**Salvage** reads whatever is valid, writes a new folder, and lists what it could not read.
 
 **Salvage without a manifest** uses every segment, and every log in which a group has a right proof. The secret comes from the log headers (D32). The list of deleted rows is lost, so deleted rows can come back, and the report says so. The order comes from the segments themselves: each one stores the seq of its newest request. If no secret is left, the logs give no rows.
 

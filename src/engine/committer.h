@@ -88,6 +88,9 @@ class Committer {
   bool can_seal_log() const { return groups_since_seal_ > 0; }
   Status sync_log();
   Status seal_log();
+  // For a close. It seals also a log without any group: a header alone looks the same as a log that
+  // has lost its groups.
+  Status end_log();
   // Runs the timed sync, the seal and the deletes that were refused, if their time has come.
   Status run_timers();
   std::optional<uint64_t> ms_until_timer() const;

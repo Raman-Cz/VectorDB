@@ -42,7 +42,7 @@ Status Jobs::stop() {
   std::lock_guard turn(turn_);
   // Files that were built and not published are orphans. The next open deletes them.
   if (shared_.health.read_only()) return {};
-  return committer_->seal_log();
+  return VW_PLANT("engine.close_leaves_a_log_without_seal") ? committer_->seal_log() : committer_->end_log();
 }
 
 // --- Callers ---
