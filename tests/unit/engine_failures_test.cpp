@@ -1,11 +1,13 @@
 // Failures of the disk and of the memory, and what the caller learns about them (docs/DESIGN.md
 // sections 4, 7 and 8).
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <new>
 #include <optional>
 #include <thread>
 
+#include "engine/committer.h"
 #include "engine_test_gate.h"
 #include "engine_test_secret.h"
 #include "engine_test_threaded.h"
@@ -85,7 +87,11 @@ TEST_CASE("flush() returns at once when the flush worker fails") {
   GateMachine m(threaded(64 << 20));
   must(m.db->put("docs", {numbered_row("a", 1)}));
   m.fs.set([](const std::string& what, const std::string& path) {
-    return what == "sync" && path.ends_with(".seg") ? Status(Code::kIoError, "the test fails this sync") : Status();
+    if (what != "sync" || !path.ends_with(".seg")) return Status();
+    // All timers of the committer end within one second. After that it sleeps for one minute, and
+    // only the flush worker can wake the caller.
+    std::this_thread::sleep_for(std::chrono::milliseconds(2 * kSyncAfterMs));
+    return Status(Code::kIoError, "the test fails this sync");
   });
   std::atomic<bool> returned{false};
   Status flushed;
