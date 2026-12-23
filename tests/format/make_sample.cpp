@@ -5,7 +5,11 @@
 //   make_sample <new folder> large    every kind of file, section, value and request
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <optional>
+#include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "engine/database.h"
@@ -119,6 +123,14 @@ std::vector<std::string> ids_from(int first, int end, int step) {
   return ids;
 }
 
+// A change has one member for each action, and exactly one of them is set.
+template <class T>
+SchemaChange change(std::optional<T> SchemaChange::* action, T value) {
+  SchemaChange change;
+  change.*action = std::move(value);
+  return change;
+}
+
 void make_large(Database& database) {
   must(database.create_collection(large_spec("many-marks")));
   must(database.create_collection(large_spec("few_marks")));
@@ -141,15 +153,15 @@ void make_large(Database& database) {
   // The rest stays in the log. It has two files, because the memtable is sealed in the middle.
   must(database.put("many-marks", rows_from(150, 220)));  // new rows, replaced rows and deleted rows
   must(database.remove("few_marks", ids_from(0, 20, 4)));
-  must(database.change_schema("many-marks", {.add_vector = VectorFieldSpec{"v3", 2, Metric::kDot, "new"}}));
-  must(database.change_schema("many-marks", {.drop_vector = "v2"}));
+  must(database.change_schema("many-marks", change(&SchemaChange::add_vector, VectorFieldSpec{"v3", 2, Metric::kDot, "new"})));
+  must(database.change_schema("many-marks", change(&SchemaChange::drop_vector, std::string("v2"))));
   must(database.purge());                       // asks for a flush
   must(database.run_step(Step::kFlushBuild));   // nobody publishes it, so its segment is an orphan
   Row row = row_of(5);
   row.vectors = {{"v3", {1e18F, 0.0F}}};
   must(database.put("many-marks", {row}));
-  must(database.change_schema("few_marks", {.add_field = IndexedFieldSpec{"late", filter::FieldType::kString}}));
-  must(database.change_schema("few_marks", {.add_text = "late"}));
+  must(database.change_schema("few_marks", change(&SchemaChange::add_field, IndexedFieldSpec{"late", filter::FieldType::kString})));
+  must(database.change_schema("few_marks", change(&SchemaChange::add_text, std::string("late"))));
   must(database.put("few_marks", {{"late", {}, {{"late", "word"}}, {{"late", Value{"value"}}}}}));
   must(database.drop_collection("gone"));
   must(database.create_collection(large_spec("gone")));  // the same name, but another number
