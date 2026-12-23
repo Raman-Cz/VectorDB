@@ -475,8 +475,9 @@ A put, a delete and a drop need a collection that exists. A set schema request h
 | known collection | the name stays the same |
 | known collection | the next field number does not fall |
 | known collection, a field whose number is below the old next field number | the old schema has the same field with the same content. So the number of a dropped field never comes back |
-| known collection | only vector fields can be dropped. Each text field and each metadata field of the old schema is still there |
-| known collection, a new metadata field | each live row has no entry with its name, or a value that fits its type (section 5) |
+| known collection, a new metadata field | each row that is there now has no entry with this name, or one with the type of the field |
+
+The API can only drop vector fields. A reader must still accept a request that drops another field.
 
 ## 9. How to read a database
 

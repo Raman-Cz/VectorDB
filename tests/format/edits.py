@@ -199,11 +199,12 @@ REQUESTS = [
     Case("a delete with a control character in the id", request(delete("a\n")), REFUSED),
     Case("a delete in a collection that does not exist", request(delete("a", collection=2)), REFUSED),
     Case("the vector field is dropped", request(set_schema(default=0, vectors=[])), "a c"),
-    Case("the text field is dropped", request(set_schema(texts=[])), REFUSED),
-    Case("the metadata field is dropped", request(set_schema(fields=[])), REFUSED),
-    Case("a new metadata field", request(set_schema(next_field=5, fields=NEW_FIELD)), "a c"),
-    Case("a new metadata field that fits a row", steps(request(put("d", title="x")), group(7, 6, 5, set_schema(version=6, next_field=5, fields=NEW_FIELD))), "a c d"),
-    Case("a new metadata field that does not fit a row",
+    Case("the text field is dropped", request(set_schema(texts=[])), "a c"),
+    Case("the metadata field is dropped: the entries stay", request(set_schema(fields=[])), "a c"),
+    Case("a new metadata field that fits the rows", request(set_schema(next_field=5, fields=[(4, "year", 2)])), "a c"),
+    Case("a new metadata field that does not fit a row", request(set_schema(next_field=5, fields=[(4, "year", 1)])), REFUSED),
+    Case("a new metadata field that fits the rows of the log", steps(request(put("d", title="x")), group(7, 6, 5, set_schema(version=6, next_field=5, fields=NEW_FIELD))), "a c d"),
+    Case("a new metadata field that does not fit a row of the log",
          steps(request(put("d", title="x")), group(7, 6, 5, set_schema(version=6, next_field=5, fields=[(3, "year", 2), (4, "title", 2)]))), REFUSED),
     Case("a new text field", request(set_schema(next_field=5, texts=NEW_TEXT)), "a c"),
     Case("a new collection", request(set_schema(collection=2, name="new")), "a c"),
@@ -226,7 +227,6 @@ REQUESTS = [
 
 # A planted bug of the engine, and the case that must notice it.
 PLANTS = {
-    "engine.logged_schema_can_drop_any_field": "the text field is dropped",
     "wal.every_wrong_header_refused": "a later log full of zeros",
     "wal.group_epoch_not_compared": "a group has the epoch of another file",
     "wal.header_of_another_epoch_is_proof": "the header of a later log has another epoch",
