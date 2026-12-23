@@ -1,11 +1,13 @@
 // Somebody moves the folder of an open database, and perhaps puts another database in its place.
 // Files that are open stay ours, but every name leads to the files of somebody else then.
 // Design: docs/DESIGN.md section 6.
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <functional>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "engine_test_gate.h"
@@ -153,8 +155,18 @@ TEST_CASE("real disk: a restored copy in the place of an open database stays who
         }
         const Status put = db->put("docs", {numbered_row("late", 1)}).status();
         CHECK_CODE(put, Code::kReadOnly);
-        CHECK(put.message().find("another folder is now at " + here) != std::string::npos);
-        CHECK(contents(*db) == ours);  // reads go on
+        // A worker can ask between the two renames. Then there is no folder at all.
+        const auto says_why = [&](const Status& status) {
+          const bool moved = status.message().find("the folder " + db->folder() + " was moved or deleted") != std::string::npos;
+          return status.message().find("another folder is now at " + db->folder()) != std::string::npos || (!manual && moved);
+        };
+        CHECK_MESSAGE(says_why(put), put.message());
+        // Reads go on, but a text of a segment comes from the file, and its name leads to the copy now.
+        CHECK(must(db->get("docs", {"ours1"}, {.vectors = true, .metadata = true})).rows.size() == 1);
+        CHECK(must(db->get("docs", {"restored1"}, {})).rows.empty());
+        const Status text = db->get("docs", {"ours1"}, kAll).status();
+        CHECK_CODE(text, Code::kIoError);
+        CHECK_MESSAGE(says_why(text), text.message());
       }
       const Status closed = db->close();
       if (!only_close) CHECK_CODE(closed, Code::kReadOnly);
@@ -166,6 +178,36 @@ TEST_CASE("real disk: a restored copy in the place of an open database stays who
       std::filesystem::remove_all(here);
       std::filesystem::remove_all(old);
     }
+  }
+}
+
+TEST_CASE("a close can come in the middle of a read that asks about the folder") {
+  const TempFolder temp;
+  const std::string folder = temp.path() + "/db";
+  Options options = manual_options();
+  options.manual = false;
+  for (int round = 0; round < 10; ++round) {
+    fill(folder, "row", options);
+    auto db = must(Database::open(real_env(), folder, options));
+    std::atomic<int> reads{0};
+    std::atomic<int> wrong{0};
+    std::vector<std::thread> readers;
+    for (int i = 0; i < 4; ++i) {
+      readers.emplace_back([&] {
+        for (;;) {
+          const auto got = db->get("docs", {"row1", "row2"}, kAll);
+          if (got.status().code() == Code::kInvalidArgument) return;  // the database is closed
+          if (!got.ok() || got->rows.size() != 2) ++wrong;
+          ++reads;
+        }
+      });
+    }
+    while (reads < 100) std::this_thread::yield();
+    CHECK(db->close().ok());
+    for (std::thread& reader : readers) reader.join();
+    CHECK(wrong == 0);
+    db.reset();
+    std::filesystem::remove_all(folder);
   }
 }
 

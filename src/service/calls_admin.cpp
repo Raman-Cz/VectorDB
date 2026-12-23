@@ -59,9 +59,8 @@ void write_numbers(JsonWriter& out, const CollectionStats& stats) {
   out.end_object();
 }
 
-// A process keeps its open files when somebody deletes or replaces their folder. The engine goes on, and
-// confirms rows that no later open finds. Only a look at the folder shows it. Another error, for example
-// too many open files, proves nothing about the folder.
+// The engine notices this only with its next write or read of a file. A look at the folder shows it at
+// once. Another error, for example too many open files, proves nothing about the folder.
 bool folder_is_gone(const Call& call) {
   if (VW_PLANT("service.lost_folder_is_ready")) return false;
   const Result<std::vector<std::string>> names = call.env.fs.list(call.database.folder());
@@ -75,7 +74,7 @@ struct State {
 };
 State state_of(const Call& call, const Stats& stats) {
   if (folder_is_gone(call)) {
-    return {"folder_gone", "the folder " + call.database.folder() + " was deleted, moved or replaced. The program still has its files open, but new writes are lost when it ends"};
+    return {"folder_gone", "the folder " + call.database.folder() + " was deleted, moved or replaced. New writes are refused, and texts cannot be read. Stop the program and put the folder back"};
   }
   if (stats.read_only) return {"read_only", stats.read_only_reason};
   return {"ready", ""};

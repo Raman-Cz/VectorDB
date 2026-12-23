@@ -230,7 +230,7 @@ Answer
                           "rows_with_vector": {"v1": 1200}}}}
 ```
 - If `state` is not `ready`, the key `reason` says why.
-- `folder_gone` means that somebody deleted, moved or replaced the folder of the running database. Its files stay open, so all calls still answer, but new writes are lost when the program ends. Read the rows that you need, write them to another database, and stop the program.
+- `folder_gone` means that somebody deleted, moved or replaced the folder of the running database. New writes are refused. Reads still answer, but a text that is only in a file gives `io_error`. Stop the program, put the folder back, and start it again.
 - `dropped_file` and `dropped_at` are only there if `dropped_bytes` is not 0.
 - `job_error` says why the last merge, graph build or step of a purge failed. It is null if it worked. The database tries again by itself.
 - `old_files` is the number of old files that wait for their removal, because a backup reads them or the disk refused it. They can hold deleted rows.

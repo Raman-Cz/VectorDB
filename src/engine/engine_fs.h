@@ -4,12 +4,14 @@
 // the callers go on and try again later. A typical cause is "too many open files".
 // Promise 2: no name is changed in another folder. Open files stay the same when somebody moves the
 // folder of the database, but names lead to whatever is at the path now. So each change of a name
-// first asks whether our LOCK file is still there. If not, the engine only reads from then on.
+// first asks whether our LOCK file is still there. If not, the engine only reads from then on. A segment
+// opens its file again for each text, so this read asks too: the name can lead to a file of somebody else.
 // Design: docs/DESIGN.md sections 4 and 6.
 #pragma once
 
-#include <atomic>
 #include <memory>
+#include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <vector>
 
@@ -24,7 +26,11 @@ class EngineFs : public Fs {
   EngineFs(Fs& disk, Health& health) : disk_(disk), health_(health) {}
 
   // `lock` is the lock of the database folder. nullptr: nobody asks (before the lock, after a close).
-  void watch(const FolderLock* lock) { lock_ = lock; }
+  // After this call, nobody uses the lock before it any more.
+  void watch(const FolderLock* lock) {
+    std::lock_guard guard(mutex_);
+    lock_ = lock;
+  }
 
   Result<std::unique_ptr<File>> create(const std::string& path) override {
     if (!VW_PLANT("engine.create_in_another_folder")) VW_TRY(still_here());
@@ -54,8 +60,13 @@ class EngineFs : public Fs {
     return disk_.free_space(folder);
   }
 
+  Result<std::unique_ptr<File>> open_read(const std::string& path) override {
+    if (VW_PLANT("engine.read_from_another_folder")) return disk_.open_read(path);
+    const Status here = still_here();
+    return here.ok() ? disk_.open_read(path) : Status(Code::kIoError, here.message());
+  }
+
   // These change nothing, or they run only during the open.
-  Result<std::unique_ptr<File>> open_read(const std::string& path) override { return disk_.open_read(path); }
   Result<std::vector<std::string>> list(const std::string& folder) override { return disk_.list(folder); }
   Status create_folder(const std::string& folder) override { return disk_.create_folder(folder); }
   Status remove_folder(const std::string& folder) override { return disk_.remove_folder(folder); }
@@ -66,9 +77,11 @@ class EngineFs : public Fs {
  private:
   // Between this answer and the change after it, a small gap stays (docs/DESIGN.md section 15).
   Status still_here() {
-    const FolderLock* const lock = lock_;
-    if (lock == nullptr) return {};
-    const Status answer = lock->still_here();
+    Status answer;
+    {
+      std::shared_lock guard(mutex_);  // a search can ask while another thread closes the database
+      if (lock_ != nullptr) answer = lock_->still_here();
+    }
     if (answer.ok()) return {};
     health_.stop_writing(answer);
     return health_.error();
@@ -84,7 +97,8 @@ class EngineFs : public Fs {
 
   Fs& disk_;
   Health& health_;
-  std::atomic<const FolderLock*> lock_{nullptr};
+  std::shared_mutex mutex_;  // protects lock_, and what it points to while somebody asks
+  const FolderLock* lock_ = nullptr;
 };
 
 }  // namespace vw
