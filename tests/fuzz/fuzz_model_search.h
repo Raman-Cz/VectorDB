@@ -137,6 +137,10 @@ inline void compare_search(const Collection& collection, const SearchRequest& re
   VW_CHECK(found.hits.size() <= found.expected && (!found.exact || found.hits.size() == found.expected));
   VW_CHECK(found.exact || !request.exact);
   for (const SearchHit& hit : found.hits) VW_CHECK(possible.contains(hit.row.id) && std::isfinite(hit.score));
+  const auto wrong_order = [](const SearchHit& a, const SearchHit& b) {
+    return a.score < b.score || (a.score == b.score && a.row.id >= b.row.id);
+  };
+  VW_CHECK(std::ranges::adjacent_find(found.hits, wrong_order) == found.hits.end());
   VW_CHECK(found.unknown_fields == (request.filter ? unknown_names(collection, *request.filter) : std::vector<std::string>()));
   if (field != nullptr) compare_vector_scores(*field, stored_vector(*field, *request.vector), possible, request, found);
 }
