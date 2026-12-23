@@ -80,7 +80,9 @@ def fuse(sides: list[list[int]], constant: float, depth: int) -> list[int]:
     for side in sides:
         for rank, row in enumerate(side[:depth], start=1):
             scores[row] += 1.0 / (constant + rank)
-    return sorted(scores, key=lambda row: (-np.float32(scores[row]), f"r{row}"))
+    rounded = np.fromiter(scores.values(), dtype=np.float32, count=len(scores)).tolist()
+    best = sorted(zip([-score for score in rounded], [f"r{row}" for row in scores], scores))
+    return [row for _, _, row in best]
 
 
 class Questions:
@@ -201,6 +203,29 @@ def compare(name: str, part: str, asked: Questions, lists: dict[str, list]) -> l
     return lines
 
 
+def table(lines: list[dict]) -> str:
+    """The most useful lines. The output file has all of them."""
+    sets = list(dict.fromkeys((line["set"], line["questions"], line["count"]) for line in lines))
+    found = {(line["set"], line["questions"], line["kind"], line["words"], line["constant"], line["depth"]): line for line in lines}
+
+    def row(title: str, kind: str, words: str = "", constant: int | None = None, depth: int | None = None) -> str:
+        cells = []
+        for name, part, _ in sets:
+            line = found[(name, part, kind, words, constant, depth)]
+            sure = "**" if line["low"] > 0 or line["high"] < 0 else ""
+            cells.append(f"{line['ndcg']:.3f} ({sure}{line['change']:+.3f}{sure})")
+        return f"| {title} | " + " | ".join(cells) + " |"
+
+    now, best = NOW, (10, NOW[1])
+    rows = [row("Vector alone", "vector")]
+    rows += [row(f"Words alone: {form}", "words", form) for form in [*FORMS, "qdrant"]]
+    rows += [row(f"Both: constant {c}, depth {d}", "both", "as now", c, d) for c in CONSTANTS for d in DEPTHS]
+    rows += [row(f"Both: {form}, constant {c}, depth {d}", "both", form, c, d)
+             for form in ("stems", "stems, long stop list", "qdrant") for c, d in (now, best)]
+    head = "| | " + " | ".join(f"{name}, {count} {part} questions" for name, part, count in sets) + " |"
+    return "\n".join([head, "|---|" + "---|" * len(sets), *rows])
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--data", type=pathlib.Path, required=True)
@@ -217,6 +242,7 @@ def main() -> None:
         for part, asked in questions.items():
             lines += compare(name, part, asked, lists[part])
     options.out.write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
+    print(table(lines))
 
 
 if __name__ == "__main__":

@@ -184,7 +184,9 @@ class Runner:
             calls.unlink(missing_ok=True)
             environment |= {"SYNC_PROBE_OUT": str(calls), "DYLD_INSERT_LIBRARIES": str(self.options.probe.resolve())}
         use = self.wait(entry)
+        start = time.monotonic()
         ended = subprocess.run(command, env=environment, capture_output=True, text=True, check=False)
+        entry = {**entry, "wall_s": round(time.monotonic() - start, 1)}  # to plan the next run, not a result
         result = json.loads(answer.read_text(encoding="utf-8")) if answer.exists() else {"failed": ended.stderr[-3000:]}
         if keep:
             self.save(entry, use, command, result)
@@ -198,7 +200,9 @@ class Runner:
         command = [str(self.options.hnswlib), str(paths["rows"]), str(paths["queries"]), str(paths["found"]), str(data.dim),
                    str(self.options.seconds), *map(str, HNSWLIB_EFFORTS)]
         use = self.wait(entry)
+        start = time.monotonic()
         ended = subprocess.run(command, capture_output=True, text=True, check=False)
+        entry = {**entry, "wall_s": round(time.monotonic() - start, 1)}
         if ended.returncode != 0:
             self.save(entry, use, command, {"failed": ended.stderr[-3000:]})
             return
