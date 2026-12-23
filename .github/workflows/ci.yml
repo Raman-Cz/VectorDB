@@ -1,0 +1,100 @@
+# Builds and tests vecwell on macOS (ARM64) and on Ubuntu.
+#
+# THIS FILE WAS NEVER RUN. The project is not on GitHub yet.
+# Checked on 2026-12-23: actionlint finds nothing, and docs/README.md says which commands ran by hand on
+# one Mac. Nothing has ever run on Linux, or with gcc, so expect faults there at first.
+# The versions of the actions and the systems were written without a look at GitHub.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JOBS: 4
+  HOMEBREW_NO_AUTO_UPDATE: 1
+
+jobs:
+  rules:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 tools/check_rules.py
+      - run: shellcheck tools/*.sh
+
+  tests:
+    name: ${{ matrix.preset }}, ${{ matrix.os }}, ${{ matrix.cxx || 'the compiler that tools/build.sh takes' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # fast: optimized, with planted bugs. debug: memory checker. tsan: race detector. release: what users get.
+          - {os: macos-15, preset: fast}
+          - {os: macos-15, preset: debug}
+          - {os: macos-15, preset: release}
+          - {os: ubuntu-24.04, preset: fast, cc: clang, cxx: clang++}
+          - {os: ubuntu-24.04, preset: debug, cc: clang, cxx: clang++}
+          - {os: ubuntu-24.04, preset: tsan, cc: clang, cxx: clang++}
+          - {os: ubuntu-24.04, preset: fast, cc: gcc-14, cxx: g++-14}
+          - {os: ubuntu-24.04, preset: debug, cc: gcc-14, cxx: g++-14}
+    steps:
+      - uses: actions/checkout@v5
+      - if: runner.os == 'macOS'  # tools/build.sh needs the clang of Homebrew for the checked builds
+        run: brew install ninja llvm
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+          echo "CC=${{ matrix.cc }}" >> "$GITHUB_ENV"
+          echo "CXX=${{ matrix.cxx }}" >> "$GITHUB_ENV"
+      - run: tools/build.sh ${{ matrix.preset }}
+
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env: {CC: clang, CXX: clang++}
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - run: tools/fuzz.sh 1  # one minute for each target
+      - if: failure()  # the inputs that show a fault
+        uses: actions/upload-artifact@v4
+        with: {name: fuzz-found, path: build/fuzz/found}
+
+  python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.9"}  # the oldest one that the package supports
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - run: python -m pip install pytest numpy
+      - run: cmake --preset fast -DVW_PYTHON=python
+      - run: cmake --build build/fast --target vecwell_c
+      - run: ctest --test-dir build/fast -R '^python$' --no-tests=error --output-on-failure
+
+  wheel:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: "3.13"}
+      - run: brew install ninja
+      - run: python -m pip install pytest numpy build "setuptools>=77"
+      - run: PYTHON=python tools/build_wheel.sh  # also runs the example with the wheel
+      - run: python -m pip install --no-index build/wheel/dist/*.whl
+      - run: python -m pytest -q python/tests
+      - run: tools/try_quickstart.py  # the commands of README.md, in an empty folder
