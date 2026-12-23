@@ -234,7 +234,7 @@ Checks for the rows:
 - In a row without a mark, this value has the declared type. A `float` field also takes integers. Every type also takes null.
 
 A vector field or text field that is in the segment but not in the schema was dropped. Ignore its values.
-Two segments of a collection can hold the same id. At most one of the two rows has no mark. **The engine does not check this.** `tools/read_format.py` does.
+Two segments of a collection can hold the same id. At most one of the two rows has no mark. The engine does not look for this at an open, but `vecwell check` and `tools/read_format.py` do.
 
 **Limit of the work:** the engine finds a row by its id with a hash table that it builds at the open. If the ids of a segment need more than 16 * R + 1024 steps in it, the engine refuses the segment. Normal ids need about 1.5 * R steps.
 
@@ -566,6 +566,7 @@ The engine opens a database completely or not at all. Before all checks have pas
 | A group is lost, and there is a proof that it was safe on the disk | refused |
 | A group is lost, and there is no proof | the engine drops it and everything behind it. `vecwell serve` reports the position. **`vecwell check` and `vecwell export` do not say it** |
 | A request in a good group breaks a rule | refused |
+| One id has a row without a mark in two segments | an open accepts it, and an export then has the row twice. `vecwell check` finds it |
 | A graph is damaged or missing | the graph is ignored and built again |
 
 **Known limit: a log that was cut off.** An incomplete copy of a folder can lose the end of the last log. The engine cannot tell this from a crash:

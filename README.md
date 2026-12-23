@@ -117,7 +117,7 @@ More limits: [docs/DESIGN.md](docs/DESIGN.md) section 15 and [docs/API.md](docs/
 - **A second, simple model** of the database gets the same random requests, and every answer must agree. Its author worked from the documents, not from the engine's code.
 - **Planted bugs:** the engine holds more than 250 known mistakes that a test can switch on. For each one, a test must fail.
 - **Fuzzing** changes files and requests at random and repairs the checksums. Checked builds look for memory errors and for races between threads.
-- **A second reader** of the files, [tools/read_format.py](tools/read_format.py), follows [docs/FORMAT.md](docs/FORMAT.md) and must print the same rows as the engine, also after a kill in the middle of a write.
+- **A second reader** of the files, [tools/read_format.py](tools/read_format.py), follows [docs/FORMAT.md](docs/FORMAT.md). It must print the same rows as the engine, also after a kill in the middle of a write.
 
 These tests found many faults, and they can miss others. [CONTRIBUTING.md](CONTRIBUTING.md) shows how to run them.
 
