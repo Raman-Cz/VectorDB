@@ -122,3 +122,39 @@ TEST_CASE("without memory, every call is an error, and the database goes on") {
   CHECK_MESSAGE(found.at("missing").empty(), found.dump());
   CHECK(vecwell_close(db, nullptr, nullptr) == VECWELL_OK);
 }
+
+TEST_CASE("an open without memory is an error, and the next open works") {
+  const TempFolder temp;
+  int errors = 0;
+  for (int number = 1;; ++number) {
+    CAPTURE(number);
+    const std::string folder = temp.path() + "/" + std::to_string(number);
+    vecwell_db db = 0;
+    const Tried tried = try_with(number, [&](char** answer, size_t* length) { return vecwell_open(folder.c_str(), nullptr, 0, &db, answer, length); });
+    CHECK((db != 0) == (tried.result == VECWELL_OK));
+    if (tried.result == VECWELL_ERROR) {
+      ++errors;
+      char* answer = nullptr;
+      const int result = vecwell_open(folder.c_str(), nullptr, 0, &db, &answer, nullptr);
+      const std::string text = answer;
+      vecwell_free(answer);
+      CHECK_MESSAGE(result == VECWELL_OK, text);
+    }
+    if (db != 0) CHECK(vecwell_close(db, nullptr, nullptr) == VECWELL_OK);
+    if (!tried.failed) break;
+  }
+  CHECK(errors > 50);
+}
+
+TEST_CASE("without memory during a close, the folder is free afterwards") {
+  const TempFolder temp;
+  const std::string folder = temp.path() + "/db";
+  for (int number = 1;; ++number) {
+    CAPTURE(number);
+    vecwell_db db = 0;
+    REQUIRE(vecwell_open(folder.c_str(), nullptr, 0, &db, nullptr, nullptr) == VECWELL_OK);
+    const Tried tried = try_with(number, [&](char** answer, size_t* length) { return vecwell_close(db, answer, length); });
+    if (!tried.failed) break;
+    vecwell_close(db, nullptr, nullptr);
+  }
+}

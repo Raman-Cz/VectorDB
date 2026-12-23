@@ -10,17 +10,22 @@ using namespace vw::test;
 
 namespace {
 
-// Another program that already listens on [::1]. It never answers.
+// Another program that already listens on [::1], at a port that was free. It never answers.
 class Stranger {
  public:
-  explicit Stranger(int port) : socket_(::socket(AF_INET6, SOCK_STREAM, 0)) {
-    const sockaddr_in6 address = local_address_6(port);
+  Stranger() : socket_(::socket(AF_INET6, SOCK_STREAM, 0)) {
+    sockaddr_in6 address = local_address_6(0);
     REQUIRE(::bind(socket_, as_sockaddr(address), sizeof address) == 0);
     REQUIRE(::listen(socket_, 1) == 0);
+    socklen_t length = sizeof address;
+    REQUIRE(::getsockname(socket_, static_cast<sockaddr*>(static_cast<void*>(&address)), &length) == 0);
+    port = ntohs(address.sin6_port);
   }
   ~Stranger() { ::close(socket_); }
   Stranger(const Stranger&) = delete;
   Stranger& operator=(const Stranger&) = delete;
+
+  int port = 0;
 
  private:
   int socket_;
@@ -61,12 +66,8 @@ TEST_CASE("the server answers on 127.0.0.1 and on [::1], with the same rules and
 
 TEST_CASE("the server does not start if somebody else has the port on [::1]") {
   // A client that asks for localhost tries [::1] first. The stranger would get its key.
-  int port = 0;
-  {
-    const ServerWorld world;
-    port = world.port;
-  }
-  const Stranger stranger(port);
+  const Stranger stranger;
+  const int port = stranger.port;
   SmallMachine machine;
   server::ServerOptions options;
   options.port = static_cast<uint16_t>(port);

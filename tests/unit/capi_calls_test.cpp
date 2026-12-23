@@ -109,10 +109,17 @@ TEST_CASE("open says why it failed") {
   CHECK(vecwell_open(nullptr, nullptr, 0, &db, nullptr, nullptr) == VECWELL_ERROR);
   CHECK(db == 0);
 
+}
+
+TEST_CASE("a link to the folder opens the same database") {
+  const TempFolder temp;
   const Handle first(temp.path() + "/db");
   REQUIRE(first.db != 0);
   REQUIRE(::symlink((temp.path() + "/db").c_str(), (temp.path() + "/link").c_str()) == 0);
-  CHECK(Handle(temp.path() + "/link").opened.code() == "locked");
+  const Handle second(temp.path() + "/link");
+  REQUIRE(second.db != 0);
+  REQUIRE(first.call("collections/create", kDocs).result == VECWELL_OK);
+  CHECK(second.call("rows/list", {{"collection", "docs"}}).result == VECWELL_OK);
 }
 
 TEST_CASE("NULL pointers and a closed database are errors") {
