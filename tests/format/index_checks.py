@@ -2,7 +2,8 @@
 import math
 import struct
 
-from read_format import Reader, crc32c, need, read_container, read_schema, rises
+from format_basics import Reader, crc32c, need, read_container, rises
+from read_format import read_schema
 
 SMALLEST_FLOAT = 2**-149  # 0 rounded up
 

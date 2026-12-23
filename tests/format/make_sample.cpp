@@ -3,6 +3,7 @@
 //
 //   make_sample <new folder> small    3 rows, for a reader with a pencil
 //   make_sample <new folder> large    every kind of file, section, value and request
+//   make_sample <new folder> killed   the same, but the process ends without closing the database
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -172,8 +173,8 @@ void make_large(Database& database) {
 
 int main(int argc, char** argv) {
   const std::string size = argc == 3 ? argv[2] : "";
-  if (size != "small" && size != "large") {
-    static_cast<void>(std::fprintf(stderr, "usage: make_sample <new folder> small|large\n"));
+  if (size != "small" && size != "large" && size != "killed") {
+    static_cast<void>(std::fprintf(stderr, "usage: make_sample <new folder> small|large|killed\n"));
     return 2;
   }
   FixedClock clock;
@@ -185,6 +186,7 @@ int main(int argc, char** argv) {
   options.graph_min_rows = 60;
   const std::shared_ptr<Database> database = must(Database::open(env, argv[1], options));
   size == "small" ? make_small(*database) : make_large(*database);
+  if (size == "killed") std::_Exit(0);  // no destructor runs, as after a kill
   must(database->close());
   return 0;
 }

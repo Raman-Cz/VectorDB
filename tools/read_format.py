@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Reads a closed database without the engine. Its only source is docs/FORMAT.md.
+"""Reads a database without the engine. Its only source is docs/FORMAT.md.
 
     python3 tools/read_format.py <folder> [collection]
 
 It checks every checksum, every proof and the rules of the format. Then it prints what `vecwell export`
 prints: one line with the schema, and one line for each row. It never changes the folder. It is slow, and
 it holds everything in memory. Exit code 0: all is correct. 1: something is wrong. 2: wrong usage.
+format_basics.py has the frame of a file, and format_log.py has the rules for the log.
 """
+import contextlib
+import fcntl
 import json
 import math
 import pathlib
@@ -14,136 +17,12 @@ import re
 import struct
 import sys
 
+from format_basics import Reader, Refused, need, read_container, rises
+from format_log import LogReader
+
 METRICS = {1: "cosine", 2: "dot", 3: "l2"}
 TYPES = {1: "string", 2: "int", 3: "float", 4: "bool"}
 PYTHON_TYPES = {1: (str,), 2: (int,), 3: (float, int), 4: (bool,)}
-
-
-class Refused(Exception):
-    """The database is damaged, not closed, or newer than this program."""
-
-
-def need(condition, message):
-    if not condition:
-        raise Refused(message)
-
-
-# --- Section 1: basics ---
-CRC_TABLE = list(range(256))
-for _ in range(8):
-    CRC_TABLE = [value >> 1 ^ (0x82F63B78 if value & 1 else 0) for value in CRC_TABLE]
-
-
-def crc32c(data):
-    crc = 0xFFFFFFFF
-    for byte in data:
-        crc = CRC_TABLE[(crc ^ byte) & 255] ^ crc >> 8
-    return crc ^ 0xFFFFFFFF
-
-
-def siphash(key, data):
-    """SipHash-2-4: 2 rounds for each 8 bytes, and 4 rounds at the end."""
-    mask = (1 << 64) - 1
-    k0, k1 = struct.unpack("<QQ", key)
-    v = [k0 ^ 0x736F6D6570736575, k1 ^ 0x646F72616E646F6D, k0 ^ 0x6C7967656E657261, k1 ^ 0x7465646279746573]
-
-    def mix(a, b, bits, swap_halves):
-        v[a] = v[a] + v[b] & mask
-        v[b] = (v[b] << bits | v[b] >> 64 - bits) & mask ^ v[a]
-        if swap_halves:
-            v[a] = (v[a] << 32 | v[a] >> 32) & mask
-
-    def rounds(count):
-        for _ in range(count):
-            mix(0, 1, 13, True)
-            mix(2, 3, 16, False)
-            mix(0, 3, 21, False)
-            mix(2, 1, 17, True)
-
-    for (word,) in struct.iter_unpack("<Q", data + bytes(7 - len(data) % 8) + bytes([len(data) & 255])):
-        v[3] ^= word
-        rounds(2)
-        v[0] ^= word
-    v[2] ^= 255
-    rounds(4)
-    return v[0] ^ v[1] ^ v[2] ^ v[3]
-
-
-class Reader:
-    """Takes values from the front of some bytes. `code` is a letter of Python's struct: B u8, I u32, Q u64, q i64, f f32, d f64."""
-
-    def __init__(self, data, name):
-        self.data, self.name, self.at = data, name, 0
-
-    def take(self, count):
-        need(count <= len(self.data) - self.at, f"{self.name}: too short")
-        self.at += count
-        return self.data[self.at - count:self.at]
-
-    def numbers(self, code, count):
-        return list(struct.unpack(f"<{count}{code}", self.take(count * struct.calcsize("<" + code))))
-
-    def number(self, code):
-        return self.numbers(code, 1)[0]
-
-    def string(self, longest=1 << 32):
-        length = self.number("I")
-        need(length <= longest, f"{self.name}: a string has {length} bytes")
-        return self.take(length).decode("utf-8")
-
-    def list(self, read_item):
-        return [read_item() for _ in range(self.number("Q"))]
-
-    def rows_of_bits(self, count):
-        value = int.from_bytes(self.take((count + 7) // 8), "little")
-        need(value >> count == 0, f"{self.name}: a bit behind the last row is set")
-        return [row for row in range(count) if value >> row & 1]
-
-    def end(self):
-        need(self.at == len(self.data), f"{self.name}: bytes behind the end")
-
-
-def rises(values, below=None):
-    return all(a < b for a, b in zip(values, values[1:])) and (below is None or not values or values[-1] < below)
-
-
-# --- Section 3: container ---
-def check_header(data, magic, name):
-    """The part that containers and logs have in common, and that no later version may move."""
-    need(len(data) >= 4096 and data[:8] == magic, f"{name}: wrong magic")
-    need(crc32c(data[:4092]) == struct.unpack_from("<I", data, 4092)[0], f"{name}: the header fails its checksum")
-    version, reader_flags = struct.unpack_from("<II", data, 8)
-    need(version == 1 and reader_flags == 0, f"{name}: version {version}, reader flags {reader_flags}. This program is too old")
-
-
-def read_container(path, kind, number, database_id=None):
-    """Returns the database id and a reader for each section."""
-    data, name = path.read_bytes(), path.name
-    check_header(data, b"vecwellF", name)
-    need(len(data) >= 4096 + 4 + 28 and data[-8:] == b"vecwellE", f"{name}: the tail is missing")
-    found_kind, found_id, found_number, key_id = struct.unpack_from("<I16sQI", data, 20)
-    need((found_kind, found_number, key_id) == (kind, number, 0), f"{name}: wrong kind, number or key id")
-    need(database_id in (None, found_id), f"{name}: it belongs to another database")
-    footer_at, footer_length, checksum = struct.unpack("<QQI", data[-28:-8])
-    need(footer_at >= 4096 and footer_at + footer_length + 28 == len(data), f"{name}: the footer has a wrong place")
-    footer = Reader(data[footer_at:-28], f"{name} footer")
-    need(crc32c(footer.data) == checksum, f"{name}: the footer fails its checksum")
-    sections, end = {}, 4096
-    for _ in range(footer.number("I")):
-        section, at, length = footer.string(128), footer.number("Q"), footer.number("Q")
-        need(section and section not in sections, f"{name}: a section name is empty or there twice")
-        need(at == round_up(end, 64) and at + length <= footer_at, f"{name}: section {section} has a wrong place")
-        end = at + length
-        sections[section] = Reader(data[at:end], f"{name} {section}")
-    need(round_up(end, 64) == footer_at, f"{name}: the footer has a wrong place")
-    for at in range(4096, footer_at, 65536):
-        need(crc32c(data[at:min(at + 65536, footer_at)]) == footer.number("I"), f"{name}: the chunk at {at} fails its checksum")
-    footer.end()
-    return found_id, sections
-
-
-def round_up(value, step):
-    return (value + step - 1) // step * step
 
 
 # --- Section 4: MANIFEST ---
@@ -196,6 +75,7 @@ def read_manifest(folder):
         need(entry["collection"] in collections, "MANIFEST: a segment has no collection")
     need(rises(sorted(files), m["next_file"]), "MANIFEST: a file number is wrong")
     need(rises(sorted([0, *collections]), m["next_collection"]), "MANIFEST: a collection number is wrong")
+    need(max(m[name] for name in STATE) <= 2**62, "MANIFEST: a number is too high")
     return manifest
 
 
@@ -231,9 +111,13 @@ def read_entries(data, level=1):
     return entries
 
 
+def check_id(row_id, name):
+    need(1 <= len(row_id.encode()) <= 512, f"{name}: an id has a wrong length")
+    need(not re.search("[\x00-\x1f\x7f-\x9f]", row_id), f"{name}: an id has a control character")
+
+
 def check_row(row, schema, name):
-    need(1 <= len(row["id"].encode()) <= 512, f"{name}: an id has a wrong length")
-    need(not re.search("[\x00-\x1f\x7f-\x9f]", row["id"]), f"{name}: an id has a control character")
+    check_id(row["id"], name)
     for field in row["vectors"].keys() & schema["vectors"].keys():  # the other fields were dropped
         vector, (_, dim, metric, _) = row["vectors"][field], schema["vectors"][field]
         squares = math.fsum(x * x for x in vector)
@@ -280,33 +164,7 @@ def read_segment(folder, database_id, entry):
     return rows, sections
 
 
-# --- Section 8: log ---
-def replay_log(path, number, manifest, state):
-    data, name = path.read_bytes(), path.name
-    check_header(data, b"vecwellL", name)
-    database_id, found, epoch, first_group, secret = struct.unpack_from("<16sQQQ16s", data, 24)
-    need((database_id, found, secret) == (manifest["id"], number, manifest["secret"]), f"{name}: it belongs to another database")
-    need(first_group == state["next_group"], f"{name}: it starts with group {first_group}, expected {state['next_group']}")
-    at = 4096
-    while at < len(data):
-        where = f"{name} at byte {at}"
-        need(len(data) - at >= 64 and data[at:at + 4] == b"vwlg", f"{where}: there is no group. Was the database closed?")
-        checksum, length, count, group_epoch, group, first_seq, _, _, proof = struct.unpack_from("<IIIQQQQQQ", data, at + 4)
-        end = at + 64 + length
-        need(length <= 68157440 and end <= len(data), f"{where}: the group is too long")
-        need(crc32c(data[at + 8:end]) == checksum, f"{where}: the group fails its checksum")
-        need(siphash(secret, data[at + 8:at + 56] + struct.pack("<QQ", number, at)) == proof, f"{where}: the proof is wrong")
-        need((group_epoch, group, first_seq) == (epoch, state["next_group"], state["seq"] + 1), f"{where}: wrong epoch, group or seq")
-        payload = Reader(data[at + 64:end], where)
-        for _ in range(count):
-            state["seq"] += 1
-            apply_request(payload, state)
-        payload.end()
-        state["next_group"] += 1
-        state["sealed"] = count == 0
-        at = round_up(end, 4096)
-
-
+# --- Section 8: the requests in a group ---
 def read_logged_row(data):
     row_id = data.string(512)
     vectors = data.list(lambda: (data.number("I"), data.numbers("f", data.number("Q"))))
@@ -316,12 +174,29 @@ def read_logged_row(data):
     return {"id": row_id, "vectors": dict(vectors), "texts": dict(texts), "metadata": metadata}
 
 
+def check_next_schema(schema, state, name):
+    """A request sets this schema: for a new collection, or as the next one of a known collection."""
+    need(schema["version"] == state["seq"], f"{name}: the version of the schema is not its seq")
+    known = state["collections"].get(schema["collection"])
+    if known is None:
+        need(schema["collection"] >= state["next_collection"], f"{name}: the collection number was used before")
+        need(schema["name"] not in [c["schema"]["name"] for c in state["collections"].values()], f"{name}: the collection exists")
+        state["next_collection"] = schema["collection"] + 1
+        return
+    old = known["schema"]
+    need(schema["name"] == old["name"], f"{name}: the collection has another name")
+    need(schema["next_field"] >= old["next_field"], f"{name}: the next field number falls")
+    for part in ("vectors", "texts", "fields"):
+        need(all(old[part].get(number) == field for number, field in schema[part].items() if number < old["next_field"]),
+             f"{name}: a field changes, or the number of a dropped field is used again")
+
+
 def apply_request(data, state):
     kind = data.number("B")
     need(1 <= kind <= 4, f"{data.name}: unknown request {kind}")
     if kind == 3:
         schema = read_schema(data)
-        need(schema["version"] == state["seq"], f"{data.name}: the schema has a wrong version")
+        check_next_schema(schema, state, data.name)
         state["collections"].setdefault(schema["collection"], {"rows": {}})["schema"] = schema
         return
     number = data.number("Q")
@@ -336,18 +211,30 @@ def apply_request(data, state):
                 need(row[part].keys() <= collection["schema"][part].keys(), f"{data.name}: unknown field in {part}")
             collection["rows"][row["id"]] = row
     elif kind == 2:
-        for row_id in data.list(lambda: data.string(512)):
+        ids = data.list(lambda: data.string(512))
+        need(len(set(ids)) == len(ids), f"{data.name}: an id is there twice")
+        for row_id in ids:
+            check_id(row_id, data.name)
             collection["rows"].pop(row_id, None)  # its mark can already be in MANIFEST
     else:
         del state["collections"][number]
 
 
 # --- Section 9: the whole database ---
-def read_database(folder):
-    """Returns the collections: name -> (schema, rows by id)."""
-    manifest = read_manifest(folder)
-    collections = {schema["collection"]: {"schema": schema, "rows": {}} for schema in manifest["schemas"]}
-    state = {"collections": collections, "seq": manifest["flushed_seq"], "next_group": manifest["first_group"], "sealed": not manifest["oldest_log"]}
+def lock(folder):
+    """Refuses a database that is open. The lock ends when the result is closed."""
+    if not (folder / "LOCK").exists():
+        return contextlib.nullcontext()  # a program that has the folder open has this file
+    file = open(folder / "LOCK", "rb")
+    try:
+        fcntl.lockf(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError:
+        file.close()
+        raise Refused("the database is open in another process") from None
+    return file
+
+
+def read_segments(folder, manifest, collections):
     for entry in manifest["segments"]:
         collection, marks = collections[entry["collection"]], set(entry["marks"])
         rows, _ = read_segment(folder, manifest["id"], entry)
@@ -355,14 +242,37 @@ def read_database(folder):
             check_row(row, collection["schema"], f"segment {entry['number']}")
             need(row["id"] not in collection["rows"], f"segment {entry['number']}: {row['id']} is live in two segments")
             collection["rows"][row["id"]] = row
-    logs = {int(path.stem): path for path in folder.glob("*.wal") if re.fullmatch(r"\d{8}|[1-9]\d{8,}", path.stem)}
-    need(manifest["oldest_log"] in [0, *logs], "the oldest live log is missing")
-    need(manifest["oldest_log"] or all(p.stat().st_size <= 4096 for p in logs.values()), "MANIFEST names no log, but there is one")
-    for number in sorted(n for n in logs if n >= manifest["oldest_log"] > 0):
-        replay_log(logs[number], number, manifest, state)
-    need(state["next_group"] > manifest["durable_group"], "the log ends before the durable group")
-    need(state["sealed"], "the log does not end with a seal. The database was not closed, or the log was cut off")
-    return {c["schema"]["name"]: (c["schema"], c["rows"]) for c in collections.values()}
+
+
+def read_logs(folder, manifest, state):
+    """Returns a note if the log does not end with a seal."""
+    def apply(group, where):
+        need(group["first_seq"] == state["seq"] + 1, f"{where}: wrong first seq")
+        payload = Reader(group["payload"], where)
+        for _ in range(group["count"]):
+            state["seq"] += 1
+            apply_request(payload, state)
+        payload.end()
+
+    if manifest["oldest_log"] == 0:
+        need(all(path.stat().st_size <= 4096 for path in folder.glob("*.wal")), "MANIFEST names no log, but there is one")
+        return None
+    log = LogReader(manifest, apply)
+    log.read(folder)
+    torn = f" The bytes from {log.torn_at} on are not a complete group." if log.torn_at else ""
+    return None if log.sealed else (f"the log has no clean end. The process was killed, or a part of the log is missing. "
+                                    f"The last request that is there has seq {state['seq']}.{torn}")
+
+
+def read_database(folder):
+    """Returns the collections: name -> (schema, rows by id). And a note, or None."""
+    with lock(folder):
+        manifest = read_manifest(folder)
+        collections = {schema["collection"]: {"schema": schema, "rows": {}} for schema in manifest["schemas"]}
+        read_segments(folder, manifest, collections)
+        state = {"collections": collections, "next_collection": manifest["next_collection"], "seq": manifest["flushed_seq"]}
+        note = read_logs(folder, manifest, state)
+    return {c["schema"]["name"]: (c["schema"], c["rows"]) for c in collections.values()}, note
 
 
 def export_lines(schema, rows):
@@ -385,11 +295,13 @@ def main(arguments):
         print(__doc__, file=sys.stderr)
         return 2
     try:
-        collections = read_database(pathlib.Path(arguments[0]))
+        collections, note = read_database(pathlib.Path(arguments[0]))
         lines = [line for name in arguments[1:] or sorted(collections) for line in export_lines(*collections[name])]
     except (Refused, OSError, UnicodeDecodeError, KeyError) as problem:  # KeyError: no such section or collection
         print(f"refused: {type(problem).__name__}: {problem}", file=sys.stderr)
         return 1
+    if note:
+        print(f"note: {note}", file=sys.stderr)
     sys.stdout.writelines(line + "\n" for line in lines)
     return 0
 

@@ -1,7 +1,7 @@
 # The format on the disk, version 1
 
 This document describes every byte in a database folder. With it, you can write a program that reads a database without our code.
-`tools/read_format.py` is such a program. Its only source is this document, and a test compares its output with `vecwell export`.
+`tools/read_format.py` is such a program, with `format_basics.py` and `format_log.py` in the same folder. Its only source is this document, and a test compares its output with `vecwell export`.
 
 **If the code and this document differ, one of them has a bug.** Please report it.
 
@@ -15,7 +15,7 @@ This document describes every byte in a database folder. With it, you can write 
 | [6. Indexes in a segment](#6-indexes-in-a-segment) | How are the codes, the keyword index and the field index stored? |
 | [7. Graph](#7-graph-file) | How is the search graph stored? |
 | [8. Log](#8-log) | How are the newest requests stored? |
-| [9. Reading a database](#9-how-to-read-a-closed-database) | In which order must a program read all this? |
+| [9. Reading a database](#9-how-to-read-a-database) | In which order must a program read all this? Where does the log end after a crash? |
 | [10. Refusal](#10-what-makes-a-file-refused) | When must a program refuse a file? |
 | [11. Example](#11-example-every-used-byte-of-a-small-database) | How do the real bytes of a small database look? |
 | [12. New versions](#12-what-a-new-version-must-do) | What must somebody do who changes the format? |
@@ -32,7 +32,7 @@ This document describes every byte in a database folder. With it, you can write 
 | `f32`, `f64` | 4, 8 | IEEE 754 float |
 | string | 4 + n | `u32` length in bytes, then the bytes. All text is UTF-8 |
 | list | 8 + ... | `u64` count, then the items one after the other |
-| varint | 1 to 10 | integer without a sign, 7 bits in each byte, lowest bits first. The highest bit is 1 in every byte except the last. 300 is `ac 02` |
+| varint | 1 to 10 | integer without a sign, 7 bits in each byte, lowest bits first. The highest bit is 1 in every byte except the last. 300 is `ac 02`. A reader also accepts a longer form than necessary, for example `82 00` for 2. The value is below 2^64 |
 | bits | ceil(n / 8) | one bit for each of n rows. Row 0 is the lowest bit of the first byte. Bits behind row n - 1 are 0 |
 
 **CRC32C** is a checksum that finds accidental damage. It misses random damage with a chance of 1 in 2^32. Polynomial `0x82F63B78` (reflected), start value and final XOR `0xFFFFFFFF`.
@@ -51,7 +51,7 @@ All files are in one folder without subfolders.
 
 | Name | Kind | Content |
 |---|---|---|
-| `LOCK` | text | Who opened the database last, for example `process 4711`. Only for people. It stays when the database is closed |
+| `LOCK` | text | The lock on this file says whether the database is open now. The text says who opened it last, for example `process 4711`, and is only for people. The file stays when the database is closed |
 | `MANIFEST` | container, kind 1 | The list of the files that count. There is one |
 | `MANIFEST.tmp` | container, kind 1 | A new `MANIFEST` that is not finished. Ignore it |
 | `<number>.wal` | log | The newest requests |
@@ -62,7 +62,13 @@ All files are in one folder without subfolders.
 - Each number has exactly one spelling. A file with another spelling, for example `12.wal`, is not a file of the database.
 - Two files never share a number, also if their kinds differ. A number is not used again.
 - A `.seg` or `.graph` file that `MANIFEST` does not name is a leftover of unfinished work. Ignore it. So is a `.wal` file with a lower number than the oldest live log.
-- **If data files exist but `MANIFEST` is missing, refuse the folder.** It is damaged, and it is not a new database.
+- The number of a `.wal` file can be the next file number of `MANIFEST` or a higher one: the engine starts a new log before it writes the next `MANIFEST`.
+- **If `MANIFEST` is missing but a `.wal`, `.seg` or `.graph` file exists, refuse the folder.** It is a damaged database, not a new one. Without such a file there is no database yet, also if there is a `MANIFEST.tmp`.
+
+**Take a lock before you read.** A program that has the folder open holds an exclusive record lock on the whole file `LOCK`: `fcntl` with `F_SETLK` and `F_WRLCK`.
+A reader takes a shared one (`F_RDLCK`). If it does not get the lock, the database is open, and its files can change while you read them.
+A lock with `flock()` is another kind of lock. On Linux, the two kinds do not see each other. In Python, `fcntl.lockf` is the right function.
+A seal at the end of the log (section 8) does not say that the database is closed: a running server also writes one.
 
 ## 3. Container: the frame of MANIFEST, segment and graph
 
@@ -95,7 +101,7 @@ The whole file has at most 16 GiB, and `MANIFEST` at most 64 MiB. The checksums 
 ### Body
 
 - The sections follow each other in the order of the footer. The first one starts at 4096.
-- Each next one starts at the first multiple of 64 at or behind the end of the one before. Zeros fill the gaps, also behind the last section.
+- Each next one starts at the first multiple of 64 at or behind the end of the one before. Zeros fill the gaps, also behind the last section. A reader ignores the values there, but the checksums cover them.
 - Chunk `i` of the body starts at 4096 + `i` * 65536 and has 65536 bytes. The last chunk can be shorter.
 
 ### Footer
@@ -134,16 +140,18 @@ The engine replaces the whole file for each change: it writes `MANIFEST.tmp`, sy
 | Position | Bytes | Type | Meaning | Check |
 |---|---|---|---|---|
 | 0 | 16 | bytes | secret, the key for the proofs in the log | equal in the header of each log |
-| 16 | 8 | `u64` | generation: how often `MANIFEST` was written | |
-| 24 | 8 | `u64` | epoch: goes up by a random step at each open | |
-| 32 | 8 | `u64` | next file number | above 0 |
-| 40 | 8 | `u64` | next collection number | above 0 |
-| 48 | 8 | `u64` | flushed seq: the requests up to this one are in the segments | |
+| 16 | 8 | `u64` | generation: how often `MANIFEST` was written | at most 2^62 |
+| 24 | 8 | `u64` | epoch: goes up by a random step at each open. A log can have another epoch (section 8), so do not compare them | at most 2^62 |
+| 32 | 8 | `u64` | next file number | above 0, at most 2^62 |
+| 40 | 8 | `u64` | next collection number | above 0, at most 2^62 |
+| 48 | 8 | `u64` | flushed seq: the requests up to this one are in the segments | at most 2^62 |
 | 56 | 8 | `u64` | number of the oldest live log. 0: there is no log yet | below the next file number |
 | 64 | 8 | `u64` | first group: the number of the first group in that log | at least 1, and at most durable group + 1 |
-| 72 | 8 | `u64` | durable group: every group up to this one was synced | the log must have it |
+| 72 | 8 | `u64` | durable group: every group up to this one was synced | at most 2^62. The log must have it (section 9) |
 | 80 | 8 | `u64` | purge started, up to this seq | at most flushed seq |
 | 88 | 8 | `u64` | purge completed, up to this seq | at most purge started |
+
+*Why 2^62?* These numbers only rise. No real database gets there, and the next number must never wrap to 0.
 
 **The secret is not encrypted.** Whoever can read the folder can read the secret and make valid proofs. The proofs protect against bytes that come from clients, not against the owner of the folder.
 
@@ -173,7 +181,7 @@ A field name has 1 to 512 bytes and is unique in its list.
 
 ### Section `segments`
 
-A list with one item for each segment that counts:
+A list with one item for each segment that counts. The order of the items has no meaning.
 
 | Bytes | Type | Meaning | Check |
 |---|---|---|---|
@@ -196,7 +204,8 @@ A **mark** says that a row of the segment is deleted or replaced. The bytes of t
 
 ## 5. Segment
 
-A segment is a container of kind 2. It holds R rows of one collection, numbered from 0. Inside a segment, a field has only its number. The sections come in this order:
+A segment is a container of kind 2. It holds R rows of one collection, numbered from 0. The order of the rows has no meaning. Inside a segment, a field has only its number.
+The engine writes the sections in this order. A reader finds each one by its name:
 
 | Section | Content |
 |---|---|
@@ -210,7 +219,7 @@ A segment is a container of kind 2. It holds R rows of one collection, numbered 
 | `text.<f>.bytes` | the texts of all rows |
 | `vectors.<f>.rows` | for each vector field `f` of the list: the numbers (`u32`) of the rows that have a vector, rising. **Empty means that every row has one** |
 | `vectors.<f>.data` | for each of these rows: as many `f32` as the dimension says |
-| `extra.*` | the indexes, in the order of their names (section 6) |
+| `extra.*` | the indexes (section 6) |
 
 `<f>` is the field number in decimal, for example `text.2.bytes`.
 A column exists only if at least one row has a value. The numbers in the lists follow the fields of the schema when the segment was made.
@@ -218,12 +227,14 @@ A column exists only if at least one row has a value. The numbers in the lists f
 Checks for the rows:
 
 - An id has 1 to 512 bytes of UTF-8 without control characters (U+0000 to U+001F, U+007F to U+009F). No two rows of a segment have the same id.
-- Every number of a vector is finite. For cosine, the length is 1: the sum of the squares differs from 1 by at most 2^-22. For dot and l2, the length is at most 1e18.
+- Every number of a vector is finite. For dot and l2, the length is at most 1e18.
+- For cosine, the length is 1: the sum of the squares differs from 1 by at most 2^-22. The engine divides a vector by its length before it stores it: [3, 4] becomes [0.6, 0.8]. The old length is lost.
 - The dimension is the one in the schema.
-- A row without a mark has only values of the declared type in a declared metadata field. A `float` field also takes integers. Every type also takes null.
+- The value of a declared metadata field is the entry whose key is the **name** of the field. Only an entry of the row itself counts, not one inside an object.
+- In a row without a mark, this value has the declared type. A `float` field also takes integers. Every type also takes null.
 
-A field that is in the segment but not in the schema was dropped. Ignore its values.
-Two segments of a collection can hold the same id. At most one of the two rows has no mark.
+A vector field or text field that is in the segment but not in the schema was dropped. Ignore its values.
+Two segments of a collection can hold the same id. At most one of the two rows has no mark. **The engine does not check this.** `tools/read_format.py` does.
 
 **Limit of the work:** the engine finds a row by its id with a hash table that it builds at the open. If the ids of a segment need more than 16 * R + 1024 steps in it, the engine refuses the segment. Normal ids need about 1.5 * R steps.
 
@@ -255,14 +266,15 @@ The metadata of a row have at most 1 MiB and 16 levels. The metadata themselves 
 
 Each index can be computed again from the rows. A program that only wants the rows can skip this section.
 The engine reads the indexes when it opens a segment, and it refuses the segment if one of them breaks a rule.
+At an open, it does not compare them with the rows. `vecwell check` does this for the keyword index and the field index: it builds both again and compares the bytes.
 
 | Section | Exists |
 |---|---|
 | `extra.codes.<f>` | for each vector field with a column |
-| `extra.fields` | always |
-| `extra.index.<f>` | for each declared metadata field, also if no row has a value |
-| `extra.origin` | always |
 | `extra.words.<f>` | for each text field with a column |
+| `extra.index.<f>` | for each declared metadata field, also if no row has a value |
+| `extra.fields` | always |
+| `extra.origin` | always |
 
 ### `extra.fields` and `extra.origin`
 
@@ -292,7 +304,8 @@ N is the number of rows with a vector, and D is the dimension. The rows are in t
 | N * D | `i8` | codes, row by row | |
 
 Number `i` of a vector is about `mean[i] + scale * code[i]`. The distance between the vector and this approximation is at most `error`.
-The unit error, the errors and the lengths are rounded up, so that a search can trust them as limits. The engine does not compare them with the vectors when it opens a file.
+The unit error, the errors and the lengths are rounded up, so that a search can trust them as limits. The engine does not compare them with the vectors at an open.
+`vecwell check` makes at most 8 searches with the codes and without them, and compares the results. It finds only a wrong code that changes one of these results.
 
 ### `extra.words.<f>`: the keyword index
 
@@ -312,8 +325,7 @@ The unit error, the errors and the lengths are rounded up, so that a search can 
 | varint | number of words in its text | equal to the sum of its counts in all lists |
 
 A row without a text has 0 words. `src/text/words.cpp` splits a text into words. Its tables come from Unicode 15.0.0. If these rules change, old indexes no longer fit new queries, so the format needs a new version.
-
-The engine checks that a row without a text has no words. It does not compare the bits with `text.<f>.present`.
+This document does not repeat the rules for words. So you cannot build or fully check this section without that file. The rows do not need it.
 
 ### `extra.index.<f>`: the field index
 
@@ -391,7 +403,7 @@ A log has a file header of 4096 bytes and then groups. A **group** holds one or 
 | 20 | 4 | zeros | not used | ignored |
 | 24 | 16 | bytes | database id | equal to `MANIFEST` |
 | 40 | 8 | `u64` | file number | equal to the file name |
-| 48 | 8 | `u64` | epoch | equal in every group of the file |
+| 48 | 8 | `u64` | epoch of the open that made this file | the groups of the file have the same one. It can differ from `MANIFEST` and from another log |
 | 56 | 8 | `u64` | number of the first group in this file | 1 to 2^64 - 2 |
 | 64 | 16 | bytes | secret | equal to `MANIFEST` |
 | 80 | 4012 | zeros | not used | ignored, but the checksum covers them |
@@ -410,7 +422,7 @@ A group starts at a multiple of 4096. The first one starts at 4096.
 | 16 | 8 | `u64` | epoch | equal to the file header |
 | 24 | 8 | `u64` | group number | one more than the group before, also from one file to the next |
 | 32 | 8 | `u64` | seq of the first request. For a seal: of the next request | the last seq before it, plus 1 |
-| 40 | 8 | `u64` | durable group: every group up to this one was safe on the disk when this one was written | |
+| 40 | 8 | `u64` | durable group: every group up to this one was safe on the disk when this one was written | none. It matters only behind a bad group (section 9) |
 | 48 | 8 | `u64` | time in milliseconds since 1970 | |
 | 56 | 8 | `u64` | proof | see below |
 | 64 | length | | payload: the requests | |
@@ -433,7 +445,7 @@ The payload holds as many requests as the group says, one after the other, and n
 | Kind | Request | Content |
 |---|---|---|
 | 1 | put rows | `u64` collection number, list of rows (at most 10,000) |
-| 2 | delete rows | `u64` collection number, list of ids (strings) |
+| 2 | delete rows | `u64` collection number, list of ids (strings as in section 5, unique in the request) |
 | 3 | set schema | a schema, in the form of section 4. It creates a collection or replaces the schema of one |
 | 4 | drop collection | `u64` collection number |
 
@@ -450,22 +462,92 @@ What a request does:
 
 - **Put:** each row replaces the whole older row with this id, wherever that is.
 - **Delete:** each id that exists disappears. An id that does not exist is not an error (section 4, marks).
-- **Set schema:** if a field is no longer in the schema, its values disappear from all rows. The version of the schema is the seq of the request. A new collection has a number that was not used before.
+- **Set schema:** it creates a collection, or it replaces the schema. If a vector field or a text field is no longer in the schema, its values disappear from all rows. A metadata field loses only its declaration: the entries stay in the metadata of the rows.
 - **Drop:** the collection and all its rows disappear.
 
-## 9. How to read a closed database
+A put, a delete and a drop need a collection that exists. A set schema request has more rules:
 
-1. Read `MANIFEST`. It gives the database id, the secret, the schemas, the segments and their marks.
-2. Read each segment that it names. Take the rows without a mark.
-3. If the oldest live log is 0, there is no log. No `.wal` file is then longer than 4096 bytes. Go to step 6.
-4. Read all logs from the oldest live one on, in the order of their numbers. The first group must have the number `first group` of `MANIFEST`. Its first seq must be flushed seq + 1.
-5. Apply the requests in their order.
+| Case | Rule |
+|---|---|
+| always | the version is the seq of this request |
+| new collection | its number is at least the next collection number. Gaps are allowed. The next collection number is then this number + 1 |
+| new collection | no other collection has its name now |
+| known collection | the name stays the same |
+| known collection | the next field number does not fall |
+| known collection, a field whose number is below the old next field number | the old schema has the same field with the same content. So the number of a dropped field never comes back |
+
+The API can only drop vector fields. A reader must still accept a request that drops another field.
+
+## 9. How to read a database
+
+1. Take the lock (section 2). Without it, the files can change while you read them.
+2. Read `MANIFEST`. It gives the database id, the secret, the schemas, the segments and their marks.
+3. Read each segment that it names. Take the rows without a mark.
+4. If the oldest live log is 0, there is no log. If a `.wal` file is then longer than 4096 bytes, refuse the folder. Otherwise go to step 6.
+5. Read the logs from the oldest live one on, in the order of their numbers. Apply the requests in their order. The first one has the seq flushed seq + 1. The rules for the end of the log are below.
 6. The rows that are left are the content of the database. A list or an export sorts them by the bytes of their ids.
 
-**A clean close does not move the rows into a segment.** It syncs the log, adds a seal and syncs again. So the newest rows are normally in the log, and the last group of a closed database is a seal.
+**A close does not move the rows into a segment.** It syncs the log, writes a seal and syncs again. So the newest rows are normally in the log.
 The next open moves them into segments, writes a new `MANIFEST` with a new epoch, and starts a new log. So every open changes the folder, also the open by `vecwell check` and `vecwell export`.
 
-**After a crash,** the end of the last log can be damaged, because a write was cut off. The engine then has to decide between a normal torn end and real damage. `DESIGN.md` section 5 has the rules. `tools/read_format.py` does not have them: it reads closed databases only and refuses a torn end.
+**What the end of the log says about the last run:**
+
+| End | Meaning |
+|---|---|
+| A seal | The database was closed, or it had no write for about 200 ms. Nothing says that a part is missing |
+| A group with requests, or a log with only its header | The process was killed, the computer stopped, or a part of the file is missing. An early build of version 1 also left a log with only its header after a close |
+| Bytes that are not a complete group | The same, in the middle of a write. Or the bytes were damaged later |
+
+The next part says how to read the last two. All of this is normal after a crash, and a reader must accept it.
+
+### The header of a log after a crash
+
+The engine writes and syncs the header of a new log before it writes the first group into it. So a crash can leave a wrong header only in a file with at most 4096 bytes.
+Check each live log in this order. **N** is the number of the next group: one more than the last good group, or the first group of `MANIFEST` at the start.
+
+| Header | Oldest live log | Later log, at most 4096 bytes | Later log, longer |
+|---|---|---|---|
+| Shorter than 4096 bytes, wrong magic or wrong checksum | refuse | ignore the file | refuse |
+| Right checksum, but another version or an unknown reader flag | refuse | refuse | refuse |
+| Another database id, another secret, or another file number than its name | refuse | ignore the file | refuse |
+| First group 0 or above 2^64 - 2 | refuse | refuse | refuse |
+| First group below N | refuse | ignore the file: it is an old header with the same number | refuse |
+| First group N | read its groups | read its groups | read its groups |
+| First group above N | refuse | group N is lost, see below | group N is lost, see below |
+
+A file with more than 16 GiB is refused in every case.
+
+### The first bad group
+
+Read the groups in order. At each position there are three cases:
+
+- **The group is good:** the magic, the length, the checksum and the proof are right. It has the epoch of the header of its own file, and it has the number N. Apply its requests. If its first seq is wrong or a request breaks a rule, refuse the folder.
+- **It is good, but its number is above N:** refuse the folder. Groups are missing before it, and a cut off write cannot look like this.
+- **Everything else is a bad group.** The file can end inside it. Its epoch can be wrong, or its number can be below N or above 2^64 - 2. Zeros up to the end of the file are a bad group, too.
+
+Now group N is lost: it is bad, or the log ends and a later log starts with a higher group.
+**Do not apply anything behind this place,** also not a good group. Only one question is left: was group N safe on the disk once? Each of these is a proof:
+
+1. The durable group of `MANIFEST` is N or higher.
+2. Another good group has a durable group of N or higher. Look at each multiple of 4096 from this place to the end of the file, and in every later log from 4096 on. Here a good group needs the right magic, length, checksum and proof, and the epoch of the header of its own file. Its number does not matter.
+3. A later log has a valid header with **the same epoch** as the file in which group N is lost. The engine syncs all groups of a file before it creates the next one. So this header proves all older groups.
+
+**If there is a proof, refuse the folder.** A request was confirmed as safe on the disk, and it is damaged now.
+**If there is no proof, the log ends before group N.** After a crash, no lost request was confirmed as safe on the disk. After damage or an incomplete copy, this can be wrong, and nobody can see it (section 10).
+
+- A header with **another** epoch proves nothing. An open that did not finish has written it. Such a log is dropped with everything else behind group N.
+- If the logs end without a bad group, proof 1 still counts: the last good group must be at least the durable group of `MANIFEST`.
+- The limit of 4096 bytes and the row "First group below N" also hold for the logs behind a lost group.
+
+An example with the database of section 11, which has the groups 3, 4 and 5 (a seal):
+
+| Damage | Result |
+|---|---|
+| Group 5 is bad | nothing is lost. No proof is left, and a seal has no request |
+| Group 4 is bad | refused. The durable group of the seal is 4 |
+| The groups 4 and 5 are bad | the log ends after group 3. Row `c` is gone |
+| Group 5 is bad, and `00000004.wal` exists with the same epoch | refused |
+| The file is cut to 4096 bytes | the log ends before group 3. Row `b` is back, and row `c` is gone |
 
 ## 10. What makes a file refused
 
@@ -477,24 +559,24 @@ The engine opens a database completely or not at all. Before all checks have pas
 | Any check in the tables of sections 3 to 6 fails, although the checksum is right | refused. A right checksum does not mean that the values are safe to use |
 | The format version is higher than the program knows, or an unknown reader flag is set | refused, with the advice to use a newer program |
 | The key id is not 0 | refused |
-| A file has the id of another database, another file number than its name, or another kind | refused |
+| A `MANIFEST`, segment or graph has the id of another database, another file number than its name, or another kind | refused. For a log, see section 9 |
 | A segment is missing, or it has another size than `MANIFEST` says | refused |
-| The oldest live log is missing, or its header is wrong | refused |
-| The log ends before the durable group of `MANIFEST` | refused: a synced request is missing |
-| A group is damaged, and something later proves that it was safe on the disk | refused |
-| A group is damaged at the end of the log, and nothing proves that it was safe | the engine drops it and reports the position. After a crash, this is a write that was not confirmed as safe on the disk. If the disk has damaged the group later, a confirmed request is lost |
-| A request in a valid group breaks a rule | refused |
-| A `.wal` file that is not the oldest live one, with at most 4096 bytes and a wrong header | ignored: a crash can leave it |
-| The same with more than 4096 bytes | refused |
+| The oldest live log is missing | refused |
+| The header of a log is wrong | see the table in section 9 |
+| A group is lost, and there is a proof that it was safe on the disk | refused |
+| A group is lost, and there is no proof | the engine drops it and everything behind it. `vecwell serve` reports the position. **`vecwell check` and `vecwell export` do not say it** |
+| A request in a good group breaks a rule | refused |
 | A graph is damaged or missing | the graph is ignored and built again |
 
 **Known limit: a log that was cut off.** An incomplete copy of a folder can lose the end of the last log. The engine cannot tell this from a crash:
 
 - It drops the missing requests without an error, also requests that had returned `ok`. If one of them was a delete, the deleted row is back.
-- If the cut is exactly between two groups, `vecwell serve` reports nothing, and `vecwell check` says "no fault found".
-- `tools/read_format.py` refuses such a folder, because the seal at the end is missing. It misses the cut only if it is right behind an older seal.
+- All requests since the last flush can be lost in this way, because the file can be cut right behind its header.
+- If the cut is exactly between two groups, `vecwell serve` reports nothing. `vecwell check` says "no fault found" for each such cut.
+- The only sign is the missing seal. `tools/read_format.py` prints a note then, and names the last seq that it found. It misses a cut right behind an older seal.
 
-So copy a database with the call `backup`, or compare the sizes of the files after a copy.
+The first open after the cut starts a new log and deletes the old one. So look for the seal before you open a folder that you do not trust.
+Copy a database with the call `backup`, or compare the sizes of the files after a copy.
 
 `vecwell salvage <damaged> <new>` copies what is still readable from a refused folder to a new one.
 
@@ -661,10 +743,16 @@ The indexes:
  4710  07 b8 c0 3f 07 b8 c0 3f                            lengths: 1.505616, 1.505616
  4718  7f 0b                                              code of row 0: 127, 11
  4720  81 f5                                              code of row 1: -127, -11
- 4736  01                                               extra.fields: version 1
- 4737  01 00 00 00 00 00 00 00 01 00 00 00                1 vector field: 1
- 4749  01 00 00 00 00 00 00 00 02 00 00 00                1 text field: 2
- 4761  01 00 00 00 00 00 00 00 03 00 00 00                1 metadata field: 3
+ 4736  03                                               extra.words.2: rows with a text: 0 and 1
+ 4737  02 00 00 00                                        2 rows
+ 4741  03 00 00 00 00 00 00 00                            3 different words
+ 4749  03 66 6f 78 02                                     "fox", its list has 2 bytes
+ 4754  03 68 65 6e 02                                     "hen", 2 bytes
+ 4759  03 72 65 64 04                                     "red", 4 bytes
+ 4764  00 01                                              fox: row 0, 1 time
+ 4766  01 01                                              hen: row 1, 1 time
+ 4768  00 01 01 02                                        red: row 0, 1 time; 1 row later, 2 times
+ 4772  02 03                                              row 0 has 2 words, row 1 has 3
  4800  02 02 00 00 00                                   extra.index.3: type 2 (int), 2 rows
  4805  00 00 00 00 00 00 00 00                            no row with null
  4813  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00    strings: 0 keys, 0 rows
@@ -675,35 +763,29 @@ The indexes:
  4861  02 00 00 00 00 00 00 00                              2 rows:
  4869  01 00 00 00 00 00 00 00                              row 1 (1999), row 0 (2024)
  4877  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00    floats: 0 keys, 0 rows
- 4928  01 02 00 00 00 00 00 00 00                       extra.origin: version 1, newest seq 2
- 4937  01 00 00 00 00 00 00 00                            collection number 1
- 4945  05 00 00 00 6e 6f 74 65 73                         5 bytes: "notes"
- 4954  01 00 00 00 00 00 00 00                            version: seq 1 created it
- 4962  04 00 00 00                                        next field number 4
- 4966  01 00 00 00                                        default vector field 1
- 4970  01 00 00 00 00 00 00 00                            1 vector field:
- 4978  01 00 00 00                                          field number 1
- 4982  01 00 00 00 76                                       "v"
- 4987  02 00 00 00                                          dimension 2
- 4991  02                                                   metric 2: dot product
- 4992  00 00 00 00                                          model: empty
- 4996  01 00 00 00 00 00 00 00                            1 text field:
- 5004  02 00 00 00                                          field number 2
- 5008  04 00 00 00 62 6f 64 79                              "body"
- 5016  01 00 00 00 00 00 00 00                            1 declared metadata field:
- 5024  03 00 00 00                                          field number 3
- 5028  04 00 00 00 79 65 61 72                              "year"
- 5036  02                                                   type 2: int
- 5056  03                                               extra.words.2: rows with a text: 0 and 1
- 5057  02 00 00 00                                        2 rows
- 5061  03 00 00 00 00 00 00 00                            3 different words
- 5069  03 66 6f 78 02                                     "fox", its list has 2 bytes
- 5074  03 68 65 6e 02                                     "hen", 2 bytes
- 5079  03 72 65 64 04                                     "red", 4 bytes
- 5084  00 01                                              fox: row 0, 1 time
- 5086  01 01                                              hen: row 1, 1 time
- 5088  00 01 01 02                                        red: row 0, 1 time; 1 row later, 2 times
- 5092  02 03                                              row 0 has 2 words, row 1 has 3
+ 4928  01                                               extra.fields: version 1
+ 4929  01 00 00 00 00 00 00 00 01 00 00 00                1 vector field: 1
+ 4941  01 00 00 00 00 00 00 00 02 00 00 00                1 text field: 2
+ 4953  01 00 00 00 00 00 00 00 03 00 00 00                1 metadata field: 3
+ 4992  01 02 00 00 00 00 00 00 00                       extra.origin: version 1, newest seq 2
+ 5001  01 00 00 00 00 00 00 00                            collection number 1
+ 5009  05 00 00 00 6e 6f 74 65 73                         5 bytes: "notes"
+ 5018  01 00 00 00 00 00 00 00                            version: seq 1 created it
+ 5026  04 00 00 00                                        next field number 4
+ 5030  01 00 00 00                                        default vector field 1
+ 5034  01 00 00 00 00 00 00 00                            1 vector field:
+ 5042  01 00 00 00                                          field number 1
+ 5046  01 00 00 00 76                                       "v"
+ 5051  02 00 00 00                                          dimension 2
+ 5055  02                                                   metric 2: dot product
+ 5056  00 00 00 00                                          model: empty
+ 5060  01 00 00 00 00 00 00 00                            1 text field:
+ 5068  02 00 00 00                                          field number 2
+ 5072  04 00 00 00 62 6f 64 79                              "body"
+ 5080  01 00 00 00 00 00 00 00                            1 declared metadata field:
+ 5088  03 00 00 00                                          field number 3
+ 5092  04 00 00 00 79 65 61 72                              "year"
+ 5100  02                                                   type 2: int
 ```
 
 The first number of row 0 from its code: -0.5 + 0.011811 * 127 = 1.0. The second one: 0.375 + 0.011811 * 11 = 0.5049.
@@ -742,20 +824,20 @@ Footer and tail:
  5443  0d 00 00 00 65 78 74 72 61 2e 63 6f 64 65 73 2e    "extra.codes.1"
  5459  31
  5460  40 12 00 00 00 00 00 00 32 00 00 00 00 00 00 00    at 4672, 50 bytes
- 5476  0c 00 00 00 65 78 74 72 61 2e 66 69 65 6c 64 73    "extra.fields"
- 5492  80 12 00 00 00 00 00 00 25 00 00 00 00 00 00 00    at 4736, 37 bytes
- 5508  0d 00 00 00 65 78 74 72 61 2e 69 6e 64 65 78 2e    "extra.index.3"
- 5524  33
- 5525  c0 12 00 00 00 00 00 00 5d 00 00 00 00 00 00 00    at 4800, 93 bytes
- 5541  0c 00 00 00 65 78 74 72 61 2e 6f 72 69 67 69 6e    "extra.origin"
- 5557  40 13 00 00 00 00 00 00 6d 00 00 00 00 00 00 00    at 4928, 109 bytes
- 5573  0d 00 00 00 65 78 74 72 61 2e 77 6f 72 64 73 2e    "extra.words.2"
- 5589  32
- 5590  c0 13 00 00 00 00 00 00 26 00 00 00 00 00 00 00    at 5056, 38 bytes
- 5606  04 06 88 82                                      CRC32C of the only chunk, 4096 to 5119
+ 5476  0d 00 00 00 65 78 74 72 61 2e 77 6f 72 64 73 2e    "extra.words.2"
+ 5492  32
+ 5493  80 12 00 00 00 00 00 00 26 00 00 00 00 00 00 00    at 4736, 38 bytes
+ 5509  0d 00 00 00 65 78 74 72 61 2e 69 6e 64 65 78 2e    "extra.index.3"
+ 5525  33
+ 5526  c0 12 00 00 00 00 00 00 5d 00 00 00 00 00 00 00    at 4800, 93 bytes
+ 5542  0c 00 00 00 65 78 74 72 61 2e 66 69 65 6c 64 73    "extra.fields"
+ 5558  40 13 00 00 00 00 00 00 25 00 00 00 00 00 00 00    at 4928, 37 bytes
+ 5574  0c 00 00 00 65 78 74 72 61 2e 6f 72 69 67 69 6e    "extra.origin"
+ 5590  80 13 00 00 00 00 00 00 6d 00 00 00 00 00 00 00    at 4992, 109 bytes
+ 5606  49 99 3c 12                                      CRC32C of the only chunk, 4096 to 5119
  5610  00 14 00 00 00 00 00 00                          tail: the footer is at 5120
  5618  ea 01 00 00 00 00 00 00                                it has 490 bytes
- 5626  84 45 22 ec                                            CRC32C of the footer
+ 5626  5c ad 1a dc                                            CRC32C of the footer
  5630  76 65 63 77 65 6c 6c 45                                magic "vecwellE"
 ```
 
@@ -863,6 +945,7 @@ A test makes each edit in the small database, one at a time, and gives the folde
 | `MANIFEST` | 24 | `ff` | refused | the segment has another database id |
 | `MANIFEST` | 48 | `01` | refused | the key id is not 0 |
 | `MANIFEST` | 4096 | `ff` | refused | the log has another secret |
+| `MANIFEST` | 4119 | `40` | refused | the generation is above 2^62 |
 | `MANIFEST` | 4128 | `03` | refused | the segment has the number 3, so the next file number is at least 4 |
 | `MANIFEST` | 4136 | `01` | refused | the collection has the number 1, so the next one is at least 2 |
 | `MANIFEST` | 4144 | `03` | refused | flushed seq 3, but the log starts with seq 3 |
@@ -889,8 +972,8 @@ A test makes each edit in the small database, one at a time, and gives the folde
 | `00000003.seg` | 4611 | `7f` | refused | a number of the vector is infinite |
 | `00000003.seg` | 4608 | `ff ff 7f 7f` | refused | the vector is longer than 1e18 |
 | `00000002.wal` | 12 | `01` | refused | an unknown reader flag |
-| `00000002.wal` | 4128 | `04` | refused | the proof covers the first seq |
-| `00000002.wal` | 4152 | `00` | refused | the proof is wrong |
+| `00000002.wal` | 4128 | `04` | refused | the proof covers the first seq, so group 3 is bad. Group 4 proves that it was safe |
+| `00000002.wal` | 4152 | `00` | refused | the proof is wrong, so group 3 is bad. Group 4 proves that it was safe |
 | `00000002.wal` | 4160 | `05` | refused | an unknown kind of request |
 | `00000002.wal` | 4161 | `02` | refused | the collection does not exist |
 | `00000002.wal` | 8294 | `03` | refused | field 3 is not a text field |
@@ -898,18 +981,20 @@ A test makes each edit in the small database, one at a time, and gives the folde
 | `MANIFEST` | 4286 | `03` | engine only | the metric differs from `extra.codes.1` and `extra.origin` |
 | `00000003.seg` | 4672 | `02` | engine only | `extra.codes.1` has an unknown version |
 | `00000003.seg` | 4694 | `00 00 c0 7f` | engine only | the scale of row 0 is not a number |
-| `00000003.seg` | 4757 | `03` | engine only | `extra.fields` and `extra.origin` name different text fields |
+| `00000003.seg` | 4949 | `03` | engine only | `extra.fields` and `extra.origin` name different text fields |
 | `00000003.seg` | 4800 | `01` | engine only | the type of `extra.index.3` differs from the schema |
 | `00000003.seg` | 4837 | `e9 07` | engine only | the keys 2025 and 2024 do not rise |
-| `00000003.seg` | 5056 | `01` | engine only | row 1 has words but no text |
-| `00000003.seg` | 5070 | `7a` | engine only | the words "zox" and "hen" do not rise |
-| `00000003.seg` | 5092 | `03` | engine only | row 0 has 2 words, not 3 |
+| `00000003.seg` | 4736 | `01` | engine only | `extra.words.2` says that row 1 has no text, but `text.2.present` says that it has one |
+| `00000003.seg` | 4750 | `7a` | engine only | the words "zox" and "hen" do not rise |
+| `00000003.seg` | 4772 | `03` | engine only | row 0 has 2 words, not 3 |
 | `MANIFEST` | 16 | `01` | accepted | writer flags are ignored |
+| `00000003.seg` | 4226 | `01` | accepted | a byte between two sections has no meaning |
 | `00000003.seg` | 4225 | `7a` | accepted | row `b` is now `z`, so the delete does not find it |
 | `00000003.seg` | 4361 | `e9` | accepted | the year is 2025 now, although the field index says 2024 |
 | `00000002.wal` | 4181 | `61` | accepted | the log deletes row `a` instead of `b` |
 
-The last rows show the limits. Whoever can change the files and the checksums can also change values in a legal way. Neither program notices that.
+The rows with "accepted" show the limits. Whoever can change the files and the checksums can also change values in a legal way.
+`vecwell check` does more than an open: it builds the field index and the keyword index again. So it finds the changed year. It does not find the other accepted edits.
 
 ## 12. What a new version must do
 
