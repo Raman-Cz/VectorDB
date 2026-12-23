@@ -74,7 +74,12 @@ Result<uint64_t> Jobs::flush() {
   const uint64_t target = view().get()->snapshot.seq;
   const auto done = [&] { return view().flushed_seq.load() >= target; };
   if (shared_.options.manual) {
-    while (!done()) VW_TRY(flush_in_steps());
+    while (!done()) {
+      const Status step = flush_in_steps();
+      // A flush is no write of its caller, so nothing of his has an unknown outcome.
+      if (step.code() == Code::kOutcomeUnknown) return shared_.health.error();
+      VW_TRY(step);
+    }
     return target;
   }
   std::unique_lock lock(mutex_);
