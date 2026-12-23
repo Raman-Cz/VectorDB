@@ -115,14 +115,15 @@ The data: 399,001 word vectors with 50 numbers each. The table shows the median 
 | Memory of the process, MiB (with pages of files) | 233 (235) | **102** (278) | 224 (226) | **118** (302) |
 | Size of the folder, MiB | **166** | 239 | **167** | 277 |
 | Single rows per second, synced before the answer | 420 | 4,601 | 414 | 4,840 |
-| Single rows per second, safe only if the program is killed | **15,681** | 4,840 | **15,768** | 5,283 |
+| Single rows per second, written but not synced | **15,681** | 4,840 | **15,768** | 5,283 |
 
 All searches are compared at the same recall of 0.95: they find 95% of the true ten nearest rows.
 
 - **Qdrant is better** for one client, builds its index with less work, and needs less memory of its own.
 - **vecwell is better** with this filter and with many clients. With tuned settings and 8 clients, the difference is only 6%.
 - **"Synced" is not the same promise.** vecwell waits for each row until the drive has emptied its cache (`F_FULLFSYNC`). Qdrant did this 3 times for 100 rows.
-  So these two numbers have no winner. They still matter: in its default, vecwell confirms 420 single rows per second. Send many rows in one request.
+  So these two numbers have no winner. vecwell syncs by default, and Qdrant does not. So with default settings, Qdrant confirms single rows 11 times as fast.
+  Send many rows to vecwell in one request.
 - **A part of our time is a plain scan.** About 20,000 of the rows lie in a file that is too small for a graph.
 
 This is one Mac, with short vectors, a random filter and clients in Python. Qdrant is mostly used on Linux, and we did not measure there.
