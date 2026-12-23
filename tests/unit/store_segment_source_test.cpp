@@ -1,4 +1,6 @@
 // A segment whose content comes one part at a time.
+#include <algorithm>
+
 #include "store_test_segments.h"
 
 using namespace vw;

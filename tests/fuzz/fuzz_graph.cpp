@@ -1,6 +1,8 @@
 // Target "graph": the bytes of a graph and of its codes, over legal vectors.
 // A graph that is read gives the same bytes again. A search in it returns only allowed rows with
 // the scores of full vectors, and keeps its work limit.
+#include <algorithm>
+
 #include "fuzz_vectors.h"
 
 using namespace vw;

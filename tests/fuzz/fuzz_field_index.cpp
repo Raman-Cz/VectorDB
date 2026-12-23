@@ -1,6 +1,8 @@
 // Target "field_index": the bytes of the index of one declared field.
 // An index that is read is exactly the one that build() makes from its values, and it finds the
 // same rows as the plain check of each value.
+#include <algorithm>
+
 #include "base/check.h"
 #include "fuzz_chooser.h"
 #include "fuzz_sections.h"

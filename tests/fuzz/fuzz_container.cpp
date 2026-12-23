@@ -4,6 +4,8 @@
 // - Every section that is returned holds the bytes of the file, and each part of it too.
 // - check_all() is ok exactly if every chunk has its checksum.
 // Random changes almost always stop at a checksum. So the mutator writes all checksums again.
+#include <algorithm>
+
 #include "fuzz_files.h"
 #include "fuzz_mutations.h"
 
