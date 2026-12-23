@@ -257,6 +257,49 @@ TEST_CASE("somebody has the folder open: locked, and the message says how to che
   CHECK_CODE(check_folder(m.env, "db").status(), Code::kLocked);
 }
 
+namespace {
+
+// "here" is a name that only full_path() knows, as "db" would be after a chdir(). Every call that
+// writes is an error.
+struct NamedFs : Fs {
+  explicit NamedFs(Fs& disk) : disk_(disk) {}
+  Result<std::string> full_path(const std::string& folder) override {
+    ++calls;
+    return folder == "here" ? "db" : folder;
+  }
+  Result<std::unique_ptr<FolderLock>> lock(const std::string& folder, const std::string& note) override { return disk_.lock(folder, note); }
+  Result<std::unique_ptr<File>> open_read(const std::string& path) override { return disk_.open_read(path); }
+  Result<std::vector<std::string>> list(const std::string& folder) override { return disk_.list(folder); }
+  Result<uint64_t> free_space(const std::string& folder) override { return disk_.free_space(folder); }
+  Result<std::unique_ptr<File>> create(const std::string&) override { return refused(); }
+  Result<std::unique_ptr<File>> create_or_replace(const std::string&) override { return refused(); }
+  Status rename(const std::string&, const std::string&) override { return refused(); }
+  Status remove(const std::string&) override { return refused(); }
+  Status create_folder(const std::string&) override { return refused(); }
+  Status remove_folder(const std::string&) override { return refused(); }
+  Status sync_folder(const std::string&) override { return refused(); }
+  int calls = 0;
+
+ private:
+  static Status refused() {
+    FAIL_CHECK("the check asked for a change of the disk");
+    return {Code::kInternal, "a write"};
+  }
+  Fs& disk_;
+};
+
+}  // namespace
+
+TEST_CASE("the check asks once for the full name of the folder, and uses only this name") {
+  SalvageMachine m;
+  m.fill();
+  m.close();
+  NamedFs fs(m.fs);
+  Env env{fs, m.clock, m.random};
+  CHECK(must(check_folder(env, "here/")).ok());
+  CHECK(fs.calls == 1);
+}
+
 TEST_CASE("the check of a folder on the real disk changes no file and creates none") {
   const TempFolder folder;
   const std::string path = join_path(folder.path(), "db");

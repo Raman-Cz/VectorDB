@@ -137,7 +137,7 @@ Result<SalvageReport> salvage_folder(Env& env, const std::string& source, const 
   Problems problems;
   SalvageWriter writer(problems);
   const auto rows = no_throw([&] { return write_new_database(env, folder, claimed, writer, problems); });
-  if (rows.ok()) return SalvageReport{rows.value(), problems.take()};
+  if (rows.ok()) return SalvageReport{rows.value(), problems.take(), problems.take_notes()};
   writer.close();
   return claimed.give_up(rows.status().with_context("nothing was salvaged"));
 }

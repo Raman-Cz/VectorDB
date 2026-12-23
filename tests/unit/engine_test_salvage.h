@@ -138,12 +138,16 @@ inline Status open_copy(const std::map<std::string, Bytes>& files) {
   return copy.open();
 }
 
+inline bool has_line_in(const std::vector<std::string>& lines, const std::string& start, const std::string& text = "") {
+  return std::ranges::any_of(lines, [&](const std::string& line) { return line.starts_with(start) && line.find(text) != std::string::npos; });
+}
 inline bool has_line(const SalvageReport& report, const std::string& start, const std::string& text = "") {
-  return std::ranges::any_of(report.problems, [&](const std::string& line) { return line.starts_with(start) && line.find(text) != std::string::npos; });
+  return has_line_in(report.problems, start, text);
 }
 inline std::string all_lines(const SalvageReport& report) {
   std::string out;
   for (const std::string& line : report.problems) out += line + "\n";
+  for (const std::string& line : report.notes) out += "note: " + line + "\n";
   return out;
 }
 
