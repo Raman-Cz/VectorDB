@@ -54,6 +54,7 @@ def test_the_path_can_be_relative_and_the_program_can_change_its_folder(tmp_path
         docs.put({"id": "a"})
         db.flush()  # this creates new files
         assert os.listdir("data") == []
+        assert db.folder == os.path.realpath(tmp_path / "data")
         with vecwell.open("../data") as same:
             assert same.collection("docs").count() == 1
         (tmp_path / "link").symlink_to(tmp_path / "data")
