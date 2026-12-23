@@ -10,6 +10,7 @@
 #include "httplib/httplib.h"
 #include "server/access.h"
 #include "server/body.h"
+#include "server/dashboard.h"
 #include "service/service.h"
 
 namespace vw::server {
@@ -17,6 +18,7 @@ namespace {
 
 constexpr const char* kJsonType = "application/json";
 constexpr const char* kHealthPath = "/v1/health";
+constexpr const char* kPagePath = "/";
 
 // A connection between two requests holds no thread: the library watches all of them with one
 // thread. At most ServerOptions::max_in_work requests are in work, from the end of the head until the
@@ -56,6 +58,19 @@ constexpr Route kRoutes[] = {
     {"POST", "/v1/admin/check", "admin/check"},
     {"POST", "/v1/admin/backup", "admin/backup"},
 };
+
+// The only address that leads to this call.
+std::string address_of(const Route& route, const std::string& collection) {
+  std::string address = route.path;
+  if (const size_t at = address.find(":name"); at != std::string::npos) address.replace(at, 5, collection);
+  return address;
+}
+
+// The library decodes escapes before it looks for the route, so "docs%2F" could become another name.
+bool is_plain(std::string_view target) {
+  const bool printable = std::ranges::all_of(target, [](char letter) { return letter > ' ' && letter < '\x7f' && letter != '%' && letter != '\\'; });
+  return printable && target.find("//") == std::string_view::npos && target.find("..") == std::string_view::npos;
+}
 
 std::vector<std::string> values_of(const httplib::Request& request, const char* name) {
   std::vector<std::string> values;
@@ -125,11 +140,11 @@ class HttpServer::Impl {
     const int port = any ? http_.bind_to_any_port("127.0.0.1") : (http_.bind_to_port("127.0.0.1", options_.port) ? options_.port : -1);
     if (port <= 0) return {Code::kIoError, "cannot listen on 127.0.0.1:" + std::to_string(options_.port) + ". Is the port in use?"};
     address_ = "http://127.0.0.1:" + std::to_string(port);
-    access_.emplace(static_cast<uint16_t>(port), options_.api_key);
+    access_.emplace(static_cast<uint16_t>(port), options_.api_key, options_.dashboard);
 
     options_.database.lock_note = address_;
     VW_ASSIGN(database_, Database::open(env_, folder, options_.database));
-    service_.emplace(database_, options_.backup_folder);
+    service_.emplace(database_, options_.backup_folder, options_.all_answers);
     add_handlers();
     thread_ = std::thread([this] { http_.listen_after_bind(); });
     http_.wait_until_ready();
@@ -168,9 +183,11 @@ class HttpServer::Impl {
   void add_handlers() {
     // This handler sees every request before its body is read, also one without a route.
     http_.set_pre_routing_handler([this](const httplib::Request& request, httplib::Response& response) {
+      const bool only_reads = request.method == "GET" || request.method == "HEAD";
+      const bool is_page = options_.dashboard && only_reads && request.path == kPagePath;
       std::optional<Refusal> refusal = access_->check(
           {values_of(request, "Host"), values_of(request, "Origin"), values_of(request, "Sec-Fetch-Site"), values_of(request, "Authorization")},
-          request.path != kHealthPath);
+          {.key = !is_page && request.path != kHealthPath, .only_reads = only_reads});
       if (!refusal) refusal = check_shape(request);
       if (!refusal) return httplib::Server::HandlerResponse::Unhandled;
       refuse(response, *refusal);
@@ -182,6 +199,9 @@ class HttpServer::Impl {
     http_.set_exception_handler([](const httplib::Request&, httplib::Response& response, const std::exception_ptr&) {
       response.status = 500;  // the error handler adds the text
     });
+    if (options_.dashboard) {
+      http_.Get(kPagePath, [this](const httplib::Request&, httplib::Response& response) { show_page(response); });
+    }
     for (const Route& route : kRoutes) {
       const auto with_body = [this, &route](const httplib::Request& request, httplib::Response& response, const httplib::ContentReader& reader) {
         answer(route, request, response, &reader);
@@ -196,36 +216,58 @@ class HttpServer::Impl {
     }
   }
 
+  // The page has no data in it. It asks the API for them, as every other client.
+  void show_page(httplib::Response& response) {
+    std::shared_ptr<Place> place = take_place(response);
+    if (!place) return;
+    response.set_header("Content-Security-Policy", std::string(dashboard_policy()));
+    response.set_header("Referrer-Policy", "no-referrer");
+    send(response, "text/html; charset=utf-8", dashboard_page(), std::move(place));
+  }
+
+  // Nothing means that all places are taken, and that the refusal is in `response`.
+  std::shared_ptr<Place> take_place(httplib::Response& response) {
+    std::shared_ptr<Place> place = Place::take(in_work_, options_.max_in_work);
+    if (!place) refuse(response, {429, "resource_exhausted", "the server is busy. Nothing changed. Send the request again later"});
+    return place;
+  }
+
   void answer(const Route& route, const httplib::Request& request, httplib::Response& response, const httplib::ContentReader* reader) {
+    std::optional<std::string> collection;
+    if (const auto name = request.path_params.find("name"); name != request.path_params.end()) collection = name->second;
+    // The library is generous: it also takes "docs/" for "docs". A DELETE could then hit the wrong one.
+    if (request.target != address_of(route, collection.value_or("")) && !VW_PLANT("server.similar_address_accepted")) {
+      return refuse(response, refusal_of_library(request, 404));
+    }
     if (const std::optional<Refusal> refusal = check_body_headers(request)) return refuse(response, *refusal);
     std::shared_ptr<Place> place;
-    if (!route.always_answers) {
-      place = Place::take(in_work_, options_.max_in_work);
-      if (!place) return refuse(response, {429, "resource_exhausted", "the server is busy. Nothing changed. Send the request again later"});
-    }
+    if (!route.always_answers && !(place = take_place(response))) return;
     BodyBuffer body(all_bodies_, env_.clock, options_.body_time_limit_ms, stopping_);
     body.expect(request.get_header_value_u64("Content-Length"));
     if (reader != nullptr) {
       const bool complete = (*reader)([&](const char* bytes, size_t size) { return body.add({bytes, size}); });
       if (!complete) return refuse(response, body.refusal());
     }
-    std::optional<std::string> collection;
-    if (const auto name = request.path_params.find("name"); name != request.path_params.end()) collection = name->second;
-    service::Answer result = service_->call(route.call, body.text(), collection);
-    response.status = result.http_status;
-    send(response, std::move(result.json), std::move(place));
+    struct Finished {
+      service::Answer answer;
+      std::shared_ptr<Place> place;
+    };
+    const auto finished = std::make_shared<Finished>(service_->call(route.call, body.text(), collection), std::move(place));
+    response.status = finished->answer.http_status;
+    if (VW_PLANT("server.long_answer_without_place")) finished->place.reset();
+    if (VW_PLANT("server.sent_answer_not_counted")) finished->answer.memory.clear();
+    send(response, kJsonType, finished->answer.json, finished);
   }
 
   // The library sends the answer after our handler. A client that reads slowly would then hold a
-  // thread without a place, so a long answer keeps its place, and it has a time limit.
-  void send(httplib::Response& response, std::string json, std::shared_ptr<Place> place) {
-    if (json.size() <= kPiece) return response.set_content(std::move(json), kJsonType);
-    if (VW_PLANT("server.long_answer_without_place")) place.reset();
-    const auto text = std::make_shared<const std::string>(std::move(json));
-    response.set_content_provider(text->size(), kJsonType, [this, text, place](size_t, size_t, httplib::DataSink& sink) {
+  // thread and memory that nobody counts. So `owner`, which holds the text, its place and its part of
+  // the memory, lives until the end, and that has a time limit.
+  void send(httplib::Response& response, const char* type, std::string_view text, std::shared_ptr<const void> owner) {
+    if (text.size() <= kPiece) return response.set_content(text.data(), text.size(), type);
+    response.set_content_provider(text.size(), type, [this, text, owner = std::move(owner)](size_t, size_t, httplib::DataSink& sink) {
       const uint64_t end_ms = env_.clock.steady_ms() + kAnswerLimitMs;
       // All in one call: between two calls, the library would end the answer when the server stops.
-      for (std::string_view rest = *text; !rest.empty(); rest.remove_prefix(std::min(kPiece, rest.size()))) {
+      for (std::string_view rest = text; !rest.empty(); rest.remove_prefix(std::min(kPiece, rest.size()))) {
         if (env_.clock.steady_ms() >= end_ms && !VW_PLANT("server.slow_reader_keeps_its_place")) return false;
         if (!sink.write(rest.data(), std::min(kPiece, rest.size()))) return false;
       }
@@ -239,6 +281,9 @@ class HttpServer::Impl {
   // without our time limit and without a place. This check runs before that.
   static std::optional<Refusal> check_shape(const httplib::Request& request) {
     if (request.target.find('?') != std::string::npos) return Refusal{400, "invalid_argument", "the address must not have a part behind '?'"};
+    if (!is_plain(request.target) && !VW_PLANT("server.odd_address_accepted")) {
+      return Refusal{400, "invalid_argument", "the address must have printable ASCII letters only, without '%', '\\', '//' and '..'. No name of a collection needs them"};
+    }
     // The library would also read the sizes of the chunks without us.
     if (request.has_header("Transfer-Encoding") && !VW_PLANT("server.chunked_body_accepted")) {
       return Refusal{400, "invalid_argument", "the request must say the size of its body in 'Content-Length', without 'Transfer-Encoding'"};
@@ -266,7 +311,7 @@ class HttpServer::Impl {
   ServerOptions options_;
   std::string address_;
   std::optional<AccessRules> access_;
-  BodyMemory all_bodies_;
+  const std::shared_ptr<service::MemoryLimit> all_bodies_ = std::make_shared<service::MemoryLimit>(kAllBodies);
   std::atomic<bool> stopping_ = false;
   std::atomic<size_t> in_work_ = 0;  // only a Place changes it
   std::shared_ptr<Database> database_;

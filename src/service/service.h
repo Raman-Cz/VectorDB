@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "engine/database.h"
+#include "service/memory_limit.h"
 
 namespace vw::service {
 
@@ -27,6 +28,7 @@ std::string error_json(std::string_view code, std::string_view message, std::opt
 struct Answer {
   int http_status = 200;
   std::string json;
+  MemoryShare memory = {};  // the part of the common limit that `json` holds, until this answer ends
   bool ok() const { return http_status == 200; }
 };
 
@@ -60,11 +62,14 @@ class Stopper {
   int free_places_ = kPlaces;
 };
 
+// All answers with rows or collections that exist at the same time use at most this much memory.
+inline constexpr uint64_t kAllAnswers = uint64_t{512} << 20;
+
 class Service {
  public:
   // Backups go into new folders below `backup_folder`. If it is empty, backups are refused.
-  explicit Service(std::shared_ptr<Database> database, std::string backup_folder = {})
-      : database_(std::move(database)), backup_folder_(std::move(backup_folder)) {}
+  explicit Service(std::shared_ptr<Database> database, std::string backup_folder = {}, uint64_t all_answers = kAllAnswers)
+      : database_(std::move(database)), backup_folder_(std::move(backup_folder)), answers_(std::make_shared<MemoryLimit>(all_answers)) {}
 
   // `name` is the path of docs/API.md without the collection, for example "rows/put". An empty
   // text means {}. The collection is in the text ("collection": "docs"), or in `collection` if
@@ -99,6 +104,7 @@ class Service {
  private:
   const std::shared_ptr<Database> database_;
   const std::string backup_folder_;
+  const std::shared_ptr<MemoryLimit> answers_;
   Stopper stopper_;
 };
 

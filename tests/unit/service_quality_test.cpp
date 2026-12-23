@@ -133,7 +133,6 @@ TEST_CASE("the report compares real graph searches") {
   Options options = manual_options();
   options.graph_min_rows = 1000;
   World world(options);
-  if (world.waits_for_engine("admin/merge")) return;
   create_circle(world, 3000);
   world.ask("admin/flush");
   world.ask("admin/merge");
@@ -228,7 +227,6 @@ TEST_CASE("API 7: purge gives its target, and waits if the user wants it") {
   Options options = manual_options();
   options.manual = false;
   World world(options);
-  if (world.waits_for_engine("admin/purge")) return;
   create_circle(world, 3);
   world.ask("rows/delete", {{"collection", "c"}, {"ids", {"0"}}});
   CHECK(world.ask("admin/purge", {{"wait", false}}).at("target_seq") == 3);

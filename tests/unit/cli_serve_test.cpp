@@ -97,6 +97,34 @@ TEST_CASE("the key comes from the environment") {
   CHECK(program.out().find("k1") == std::string::npos);
 }
 
+TEST_CASE("the hashes in the policy of the dashboard are those of its script and its style") {
+  const TempFolder temp;
+  Program program({"serve", temp.path() + "/db", "--port", "0", "--dashboard"});
+  const int port = program.wait_for_port();
+  REQUIRE(port > 0);
+  RawClient client(port);
+  client.send("GET / HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(port) + "\r\n\r\n");
+  const Reply page = client.read();
+  REQUIRE(page.status == 200);
+  const std::string policy = page.headers.at("content-security-policy");
+  // Another program computes the hashes again, because a wrong one shows only in a browser.
+  for (const std::string tag : {"script", "style"}) {
+    CAPTURE(tag);
+    const std::string file = temp.path() + "/" + tag;
+    const size_t start = page.body.find("<" + tag + ">") + tag.size() + 2;
+    REQUIRE_OK(must(real_env().fs.create(file))->write_at(0, as_bytes(page.body.substr(start, page.body.find("</" + tag + ">") - start))));
+    const std::string command = "python3 -c 'import base64, hashlib, sys; "
+                                "print(base64.b64encode(hashlib.sha256(open(sys.argv[1], \"rb\").read()).digest()).decode())' " + file;
+    std::FILE* output = ::popen(command.c_str(), "r");
+    REQUIRE(output != nullptr);
+    char hash[100] = {};
+    CHECK(std::fgets(hash, sizeof hash, output) != nullptr);
+    CHECK(::pclose(output) == 0);
+    const std::string wanted = tag + "-src 'sha256-" + std::string(hash).substr(0, 44) + "'";
+    CHECK_MESSAGE(policy.find(wanted) != std::string::npos, wanted, " is not in ", policy);
+  }
+}
+
 TEST_CASE("a backup goes below --backup-dir") {
   const TempFolder temp;
   REQUIRE_OK(real_env().fs.create_folder(temp.path() + "/backups"));
@@ -105,10 +133,6 @@ TEST_CASE("a backup goes below --backup-dir") {
   REQUIRE(port > 0);
   REQUIRE(ask(port, "/v1/collections", R"({"name": "docs"})").status == 200);
   const Reply reply = ask(port, "/v1/admin/backup", R"({"name": "one"})");
-  if (reply.body.find("is not in this version yet") != std::string::npos) {
-    MESSAGE("WAITS FOR THE ENGINE: backup");
-    return;
-  }
   CHECK_MESSAGE(reply.status == 200, reply.body);
   CHECK(run({"export", temp.path() + "/backups/one", "docs"}).code == 0);
 }

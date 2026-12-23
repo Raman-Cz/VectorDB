@@ -60,15 +60,6 @@ struct World : Machine {
                                {"fields", {{"tenant", "string"}, {"year", "int"}}}});
   }
 
-  // merge, purge, check, backup and salvage are built by other authors. A test that needs one of
-  // them asks here. It starts to work by itself on the day when the engine has the call.
-  bool waits_for_engine(std::string_view name, const json& body = json::object()) {
-    const service::Answer answer = service->call(name, body.dump());
-    if (answer.json.find("is not in this version yet") == std::string::npos) return false;
-    MESSAGE("WAITS FOR THE ENGINE: ", std::string(name));
-    return true;
-  }
-
   std::optional<service::Service> service;
 };
 
