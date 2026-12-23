@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "base/plant.h"
+
 namespace vw::service {
 namespace {
 
@@ -129,8 +131,14 @@ void write_spec(JsonWriter& out, const CollectionSpec& spec) {
   out.end_object();
 }
 
-Result<CollectionSpec> spec_of(const Database& database, const std::string& collection) {
+Result<Stats> stats_of(const Database& database) {
   Stats stats = database.stats();
+  if (stats.closed && !VW_PLANT("service.closed_database_looks_empty")) return invalid(stats.read_only_reason);
+  return stats;
+}
+
+Result<CollectionSpec> spec_of(const Database& database, const std::string& collection) {
+  VW_ASSIGN(Stats stats, stats_of(database));
   const auto found = stats.collections.find(collection);
   if (found == stats.collections.end()) return Status(Code::kNotFound, "there is no collection " + in_quotes(collection));
   return std::move(found->second.spec);

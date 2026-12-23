@@ -165,7 +165,8 @@ struct CollectionStats {
   std::map<std::string, uint64_t> rows_with_vector;
 };
 struct Stats {
-  bool read_only = false;
+  bool closed = false;     // or this process is a fork of the owner; everything below the reason is empty
+  bool read_only = false;  // also after a close
   std::string read_only_reason;
   uint64_t seq = 0;
   uint64_t durable_seq = 0;

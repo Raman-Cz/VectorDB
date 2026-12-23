@@ -200,6 +200,24 @@ TEST_CASE("close while other threads call") {
   CHECK(Handle(temp.path() + "/db").call("stats", json::object()).answer.at("collections").at("docs").at("rows") == 4);
 }
 
+TEST_CASE("open and close of one folder in many threads never show an empty database") {
+  const TempFolder temp;
+  REQUIRE(Handle(temp.path() + "/db").call("collections/create", kDocs).result == VECWELL_OK);
+  std::atomic<int> wrong = 0;
+  std::vector<std::thread> threads;
+  for (int t = 0; t < 4; ++t) {
+    threads.emplace_back([&] {
+      for (int i = 0; i < 300; ++i) {
+        const Handle db(temp.path() + "/db");
+        const json answer = db.call("collections/list", json::object()).answer;
+        if (!answer.contains("collections") || answer["collections"].size() != 1) ++wrong;
+      }
+    });
+  }
+  for (std::thread& thread : threads) thread.join();
+  CHECK(wrong == 0);
+}
+
 TEST_CASE("a backup goes below the folder of the options") {
   const TempFolder temp;
   const Handle db(temp.path() + "/db", json{{"backup_dir", temp.path()}}.dump());

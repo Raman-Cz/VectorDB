@@ -238,6 +238,7 @@ Result<SearchResponse> Database::search(const std::string& collection, const Sea
 Stats Database::stats() const {
   Stats out;
   if (!impl_->usable().ok()) {
+    out.closed = true;
     out.read_only = true;
     out.read_only_reason = impl_->usable().message();
     return out;

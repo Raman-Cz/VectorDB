@@ -8,13 +8,16 @@
 namespace vw::service {
 namespace {
 
-// `epoch` stays the same while the database is open, so it belongs to this seq.
-std::string schema_answer(const Call& call, const std::string& name, uint64_t seq) {
+// Changes the schema. We ask for the epoch first: it stays the same while the database is open, and
+// after the change, no error may hide that it happened.
+CallResult change(const Call& call, const std::string& name, const std::function<Result<uint64_t>()>& run) {
+  VW_ASSIGN(const Stats stats, stats_of(call.database));
+  VW_ASSIGN(const uint64_t seq, run());
   JsonWriter out;
   out.begin_object();
   out.member("name", name);
   out.member("seq", seq);
-  out.member("epoch", call.database.stats().epoch);
+  out.member("epoch", stats.epoch);
   out.end_object();
   return out.take();
 }
@@ -61,17 +64,17 @@ const char* state_of(const Stats& stats) { return stats.read_only ? "read_only" 
 CallResult create_collection(Call& call) {
   VW_ASSIGN(const CollectionSpec spec, read_spec(call.fields));
   VW_TRY(call.fields.finish());
-  VW_ASSIGN(const uint64_t seq, call.database.create_collection(spec));
-  return schema_answer(call, spec.name, seq);
+  return change(call, spec.name, [&] { return call.database.create_collection(spec); });
 }
 
 CallResult list_collections(Call& call) {
   VW_TRY(call.fields.finish());
+  VW_ASSIGN(const Stats stats, stats_of(call.database));
   JsonWriter out(call.memory);
   out.begin_object();
   out.key("collections");
   out.begin_list();
-  for (const auto& [name, stats] : call.database.stats().collections) write_spec(out, stats.spec);
+  for (const auto& [name, collection] : stats.collections) write_spec(out, collection.spec);
   out.end_list();
   out.end_object();
   return finish(out, "Or ask for one collection");
@@ -87,20 +90,18 @@ CallResult show_collection(Call& call) {
 
 CallResult drop_collection(Call& call) {
   VW_TRY(call.fields.finish());
-  VW_ASSIGN(const uint64_t seq, call.database.drop_collection(call.collection));
-  return schema_answer(call, call.collection, seq);
+  return change(call, call.collection, [&] { return call.database.drop_collection(call.collection); });
 }
 
 CallResult change_fields(Call& call) {
-  VW_ASSIGN(const SchemaChange change, read_change(call.fields));
+  VW_ASSIGN(const SchemaChange wanted, read_change(call.fields));
   VW_TRY(call.fields.finish());
-  VW_ASSIGN(const uint64_t seq, call.database.change_schema(call.collection, change));
-  return schema_answer(call, call.collection, seq);
+  return change(call, call.collection, [&] { return call.database.change_schema(call.collection, wanted); });
 }
 
 CallResult show_stats(Call& call) {
   VW_TRY(call.fields.finish());
-  const Stats stats = call.database.stats();
+  VW_ASSIGN(const Stats stats, stats_of(call.database));
   JsonWriter out;
   out.begin_object();
   out.member("state", state_of(stats));
@@ -138,9 +139,10 @@ CallResult show_stats(Call& call) {
 
 CallResult show_health(Call& call) {
   VW_TRY(call.fields.finish());
+  VW_ASSIGN(const Stats stats, stats_of(call.database));
   JsonWriter out;
   out.begin_object();
-  out.member("state", state_of(call.database.stats()));
+  out.member("state", state_of(stats));
   out.end_object();
   return out.take();
 }

@@ -324,3 +324,32 @@ TEST_CASE("a collection from the HTTP path replaces the one in the body") {
   CHECK(call(R"({"collection": "docs"})").http_status == 400);
   CHECK(world.service->call("rows/list", "{}", "nope").http_status == 404);
 }
+
+TEST_CASE("after a close, every call is an error, and none shows an empty database") {
+  World world;
+  world.create_docs();
+  world.ask("rows/put", {{"collection", "docs"}, {"rows", {{{"id", "a"}}}}});
+  REQUIRE_OK(world.db->close());
+  // A list without rows, a "no such collection" or "ready" would each be a wrong answer.
+  const std::map<std::string, json> bodies = {
+      {"collections/create", {{"name", "more"}}},
+      {"collections/fields", {{"add_text", "more"}}},
+      {"rows/put", {{"rows", {{{"id", "b"}}}}}},
+      {"rows/set", {{"rows", {{{"id", "a"}, {"metadata", {{"tenant", "x"}}}}}}}},
+      {"rows/delete", {{"ids", {"a"}}}},
+      {"rows/get", {{"ids", {"a"}}}},
+      {"search", {{"vector", {1, 2}}}},
+      {"admin/backup", {{"name", "copy"}}},
+  };
+  world.service.emplace(world.db, "backups");
+  for (const std::string& name : service::Service::call_names()) {
+    CAPTURE(name);
+    json body = bodies.contains(name) ? bodies.at(name) : json::object();
+    const bool of_collection = name.starts_with("rows/") || name == "search" || name == "quality" ||
+                               (name.starts_with("collections/") && name != "collections/list" && name != "collections/create");
+    if (of_collection) body["collection"] = "docs";
+    const json error = world.error(name, body);
+    CHECK(error.at("code") == "invalid_argument");
+    CHECK(error.at("message") == "the database is closed");
+  }
+}

@@ -60,6 +60,14 @@ Registry& registry() {
   return *kRegistry;
 }
 
+// One open or close at a time. Else a thread could close the database of a folder after another one
+// has opened it and before it has a number: the second one would get a closed database.
+// Running calls do not need this lock, so a long open delays only other opens and closes.
+std::unique_lock<std::mutex> lock_open_and_close() {
+  static std::mutex* const kMutex = std::make_unique<std::mutex>().release();
+  return VW_PLANT("capi.open_and_close_overlap") ? std::unique_lock<std::mutex>() : std::unique_lock(*kMutex);
+}
+
 service::Answer failed(const Status& status) {
   return {service::http_status(status.code()), service::error_json(code_name(status.code()), status.message())};
 }
@@ -105,6 +113,7 @@ Result<uint64_t> open(const char* folder, const char* options, size_t options_le
   std::string backup_folder;
   VW_TRY(fields.read("backup_dir", backup_folder));
   VW_TRY(fields.finish());
+  const std::unique_lock<std::mutex> lock = lock_open_and_close();
   VW_ASSIGN(std::shared_ptr<Database> database, Database::open(real_env(), folder));
   return registry().add(std::make_shared<OpenDatabase>(std::move(database), std::move(backup_folder)));
 }
@@ -148,6 +157,7 @@ int vecwell_put_vectors(vecwell_db db, const char* json, size_t json_length, con
 
 int vecwell_close(vecwell_db db, char** answer, size_t* answer_length) {
   return vw::capi::guarded(answer, answer_length, [&]() -> vw::service::Answer {
+    const std::unique_lock<std::mutex> lock = vw::capi::lock_open_and_close();
     bool shared = false;
     const std::shared_ptr<vw::capi::OpenDatabase> closing = vw::capi::registry().remove(db, shared);
     if (closing == nullptr) return vw::capi::failed(vw::capi::not_open());
