@@ -266,7 +266,7 @@ TEST_CASE("an open works with more data than the memory budget") {
   for (int i = 0; i < 20; ++i) must(m.db->put("docs", {{"r" + std::to_string(i), {}, {}, {{"large", value(std::string(10000, 'x').c_str())}}}}));
   const std::string before = contents(*m.db);
   m.power_cut();
-  m.options.memory_budget = 10000;
+  m.options.memory_budget = 100'000;
   REQUIRE_OK(m.open());
   CHECK(contents(*m.db) == before);
   CHECK(m.db->stats().memory_used > m.db->stats().memory_budget);

@@ -15,6 +15,9 @@ namespace vw {
 
 enum class Durability { kDisk, kOs };
 
+// An open refuses a budget below kSmallestBudget, and a 0 in flush_bytes, log_flush_bytes or
+// max_segment_rows. A budget below flush_bytes works: a flush also starts when the memory is short.
+inline constexpr uint64_t kSmallestBudget = 64 << 10;
 struct Options {
   uint64_t memory_budget = uint64_t{4} << 30;
   uint64_t flush_bytes = uint64_t{64} << 20;       // size of a full memtable

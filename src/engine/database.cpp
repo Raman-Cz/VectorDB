@@ -187,6 +187,22 @@ Database::~Database() {
   static_cast<void>(close());
 }
 
+namespace {
+
+// Values with which no put could ever work.
+Status check_options(const Options& options) {
+  if (VW_PLANT("engine.any_options")) return {};
+  if (options.flush_bytes == 0) return invalid("the option flush_bytes is 0, so every memtable would be full from the start");
+  if (options.log_flush_bytes == 0) return invalid("the option log_flush_bytes is 0, so every log would be full from the start");
+  if (options.max_segment_rows == 0) return invalid("the option max_segment_rows is 0, so no segment could hold a row");
+  if (options.memory_budget < kSmallestBudget) {
+    return invalid("the memory budget of " + std::to_string(options.memory_budget) + " bytes is too small. The smallest one is " + std::to_string(kSmallestBudget));
+  }
+  return {};
+}
+
+}  // namespace
+
 Result<std::shared_ptr<Database>> Database::open(Env& env, const std::string& folder, const Options& options) {
   // The constructor is private, and a class inside this function may use it.
   struct Opened : Database {
@@ -194,6 +210,7 @@ Result<std::shared_ptr<Database>> Database::open(Env& env, const std::string& fo
   };
   return no_throw([&]() -> Result<std::shared_ptr<Database>> {
     if (folder.empty()) return invalid("the database needs a folder");
+    VW_TRY(check_options(options));
     VW_ASSIGN(const std::string path, env.fs.full_path(without_last_slashes(folder)));
     const OpenFolders::Key key{&env.fs, path};
     if (auto open_already = OpenFolders::instance().get_or_claim(key)) return open_already;

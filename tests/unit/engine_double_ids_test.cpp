@@ -138,13 +138,15 @@ TEST_CASE("a delete in the log hides one of the two rows: the check of the folde
 TEST_CASE("no room in the memory budget: the folder gets a note, the open database an error, and a backup works") {
   SalvageMachine m;
   m.fill();
+  for (int i = 0; i < 500; ++i) m.write({{"small " + std::to_string(i), i}});
   m.close();
   const CheckReport report = check_closed(m, 1000);
   CHECK(report.ok());
   CHECK(has(report.notes, "The search for ids that are visible more than once is not complete: "));
   CHECK_FALSE(has(check_closed(m).notes, "The search for ids"));
-  m.options.memory_budget = 1000;  // the rows are more than that, and an open takes them anyway
+  m.options.memory_budget = kSmallestBudget;  // the rows are more than that, and an open takes them anyway
   REQUIRE_OK(m.open());
+  REQUIRE(m.db->stats().memory_used > kSmallestBudget);
   const Status status = m.db->check();
   CHECK_CODE(status, Code::kResourceExhausted);
   CHECK_MESSAGE(status.message().find("every file is good, but the search for ids that are visible twice was left out") != std::string::npos, status.to_string());
