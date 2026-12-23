@@ -1,21 +1,1144 @@
 <!doctype html>
+<!-- The page of `vecwell serve --dashboard`.
+     Promise: it shows what the API answers and nothing else, and data never becomes HTML.
+     Design: docs/API.md section 9. The policy allows one script and one style, so this file is
+     longer than our limit. Tests: tests/unit/server_dashboard_test.cpp, tests/page/. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>vecwell</title>
 <style>
-body { font-family: ui-monospace, monospace; }
+/* One hue, the green blue of deep water. It marks data only: found words and compared rows. */
+:root {
+  color-scheme: light dark;
+  --ground: #f0f4f3; --surface: #ffffff; --raised: #e4ebe8; --line: #d8e0dd; --control: #84918d;
+  --text: #0c1210; --muted: #55605c;
+  --water: #0b6b75; --mark: #c5e8ea; --rest: #a0aeaa; --out: #dfe6e4;
+  --bad: #b3261e; --bad-ground: #fdeceb; --warn: #854a0a; --warn-ground: #fff5e0;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #0b0d0c; --surface: #131615; --raised: #232827; --line: #2a302e; --control: #6b7774;
+    --text: #edf1ef; --muted: #a3aeaa;
+    --water: #55bcc7; --mark: #134b52; --rest: #5d6966; --out: #272d2b;
+    --bad: #ff9b92; --bad-ground: #331816; --warn: #f0b765; --warn-ground: #2e2110;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--ground); color: var(--text); font: 14px/20px system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+h1, h2, h3, p, dl, dd, ol, ul, pre, fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+ol, ul { list-style: none; }
+h1 { display: flex; align-items: center; gap: 8px; font-size: 18px; line-height: 24px; font-weight: 650; }
+h2 { font-size: 15px; font-weight: 650; }
+h3 { font-size: 14px; font-weight: 600; }
+pre { overflow: auto; max-height: 280px; padding: 10px 12px; border-radius: 6px; background: var(--ground); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 19px; }
+#first-steps li { margin-top: 16px; }
+summary { cursor: pointer; line-height: 24px; }
+mark { background: var(--mark); color: inherit; border-radius: 2px; }
+.quiet, dt, label { color: var(--muted); }
+.small, dt, label { font-size: 12px; line-height: 16px; }
+.bad { color: var(--bad); }
+.warn { color: var(--warn); }
+/* Text from the database. Its writing direction must not change the text beside it. */
+.data { unicode-bidi: isolate; overflow-wrap: anywhere; }
+.one-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wait { display: inline-block; width: 72px; height: 12px; border-radius: 3px; background: var(--raised); }
+.head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 8px; }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+
+button, input, select, textarea { font: inherit; color: inherit; border: 1px solid var(--control); border-radius: 6px; background: var(--surface); }
+button { flex: none; max-width: 100%; min-height: 32px; padding: 0 12px; cursor: pointer; }
+button:hover { background: var(--raised); }
+button:active { transform: translateY(1px); }
+button.main { min-height: 40px; background: var(--text); border-color: var(--text); color: var(--surface); font-weight: 600; }
+button.main:hover { opacity: .85; }
+button:disabled { color: var(--muted); border: 1px dashed var(--control); background: none; cursor: not-allowed; transform: none; }
+button.link, button.plain { min-height: 24px; padding: 0; border: 0; background: none; text-align: left; }
+button.link, #jump a, button.plain:hover { text-decoration: underline; text-underline-offset: 3px; }
+button.plain::after { content: "\25B8"; margin-left: 6px; color: var(--muted); }
+button.plain[aria-expanded="true"]::after { content: "\25BE"; }
+input, select, textarea { display: block; width: 100%; min-height: 36px; padding: 7px 10px; }
+textarea { resize: vertical; field-sizing: content; max-height: 200px; line-height: 20px; }
+pre, textarea, .mono, .id { font-family: var(--mono); font-size: 13px; }
+input[type="checkbox"] { width: 16px; height: 16px; min-height: 0; margin: 0; accent-color: var(--text); }
+input:disabled, select:disabled, textarea:disabled { border-style: dashed; background: none; }
+::placeholder { color: var(--muted); opacity: 1; }
+label { display: block; margin-bottom: 4px; }
+:focus-visible { outline: 2px solid var(--water); outline-offset: 2px; }
+main:focus-visible { outline: none; }
+.skip { position: absolute; left: 16px; top: -48px; padding: 8px 12px; background: var(--text); color: var(--surface); }
+.skip:focus { top: 0; z-index: 1; }
+
+/* 1. State */
+.bar { display: flex; align-items: center; gap: 8px 24px; padding: 14px 24px; background: var(--surface); }
+.bar .small { text-align: right; }
+#verdict { flex: 1; font-size: 18px; line-height: 24px; }
+#dot { display: inline-block; width: 10px; height: 10px; margin-right: 10px; border-radius: 5px; background: var(--rest); }
+#dot.ready { background: var(--water); }
+#dot.warn, #dot.bad { background: currentColor; border-radius: 0; }
+.notice { padding: 10px 24px; border-top: 1px solid var(--line); color: var(--text); }
+.notice.bad { background: var(--bad-ground); }
+.notice.warn { background: var(--warn-ground); }
+.notice p, #key-form p { max-width: 100ch; }
+#key-form { padding: 24px; border-top: 1px solid var(--line); background: var(--surface); }
+#key-form div { display: flex; gap: 8px; max-width: 520px; margin: 12px 0 8px; }
+#state { display: grid; grid-template-columns: repeat(5, 1fr); border: solid var(--line); border-width: 1px 0; background: var(--surface); }
+#state > div { padding: 10px 24px 12px; min-width: 0; }
+#state > div + div { border-left: 1px solid var(--line); }
+#state dd { overflow-wrap: anywhere; }
+#state .warn dd { color: var(--warn); }
+#state dt + dd { font-size: 15px; line-height: 22px; font-weight: 600; }
+#jump { display: none; gap: 20px; padding: 8px 24px; border-bottom: 1px solid var(--line); overflow-x: auto; }
+#jump a { color: inherit; line-height: 24px; }
+
+/* Three columns: 264 + rest + 384 */
+.panes { display: grid; grid-template-columns: 264px minmax(0, 1fr) 384px; }
+#collections, .side { position: sticky; top: 0; align-self: start; max-height: 100vh; overflow: auto; }
+#collections { padding: 20px 16px 24px 24px; }
+#search { min-height: calc(100vh - 138px); padding: 20px 24px 48px; background: var(--surface); border: solid var(--line); border-width: 0 1px; }
+.side > section { padding: 14px 24px; border-top: 1px solid var(--line); }
+#rows { padding-top: 20px; border-top: 0; }
+
+/* 2. Collections */
+#names { max-height: 330px; margin: 8px -8px 0; overflow: auto; }
+#names button { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; padding: 0 8px; border: 0; background: none; text-align: left; }
+#names button:hover, #names [aria-current] { background: var(--raised); }
+#names [aria-current] { font-weight: 600; }
+#names button:focus-visible { outline-offset: -2px; }
+#names .quiet { padding: 6px 8px; }
+#about { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+#about summary { font-weight: 600; }
+#about dl { display: grid; gap: 10px; margin-top: 8px; }
+
+/* 3. Search */
+#search-problem { margin-bottom: 12px; }
+.line { display: flex; gap: 12px; align-items: end; margin-bottom: 12px; }
+.line > div { flex: 1; min-width: 0; }
+.line > .fixed { flex: none; }
+.line > p { flex: 1; align-self: center; margin-top: 20px; }
+#words { min-height: 40px; font-size: 16px; }
+#vector-kind { width: 208px; }
+#k { width: 76px; }
+.check { display: flex; align-items: center; gap: 8px; min-height: 36px; margin: 0; font-size: 14px; color: var(--text); }
+#try, #answer { padding-top: 20px; border-top: 1px solid var(--line); }
+#try p { margin: 4px 0 12px; }
+#answer.old { opacity: .55; }
+#sentence { font-size: 16px; line-height: 24px; font-weight: 600; text-wrap: pretty; }
+/* The account: how many rows of the collection were compared, as one sum. */
+.track { display: flex; gap: 2px; height: 8px; margin: 12px 0 8px; background: var(--out); }
+.track > * { min-width: 3px; background: var(--water); }
+.track .maybe { background: var(--mark); border: 1px solid var(--water); }
+.track .without { background: var(--rest); }
+.track .out { background: none; }
+.sum { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.sum li { display: flex; gap: 14px; }
+.sum b { display: block; font-size: 15px; font-weight: 600; }
+.sum .total b { color: var(--water); }
+.sum .sign:empty { display: none; }
+#answer-notes { display: grid; gap: 4px; margin: 12px 0 4px; }
+#results { margin-top: 12px; }
+#results > li { display: grid; grid-template-columns: 28px minmax(0, 1fr) 104px; gap: 2px 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+#results li:has(.full) > div:not(.full) > p, #results li:has(.full) .facts, #results h3 { display: none; }
+#results > li > span, .score { line-height: 24px; }
+.score { text-align: right; }
+.share { width: 72px; margin: 2px 0 0 auto; }
+.share div { height: 3px; background: var(--rest); }
+.facts { display: flex; flex-wrap: wrap; gap: 0 14px; margin-top: 4px; font-size: 13px; }
+
+/* One row in full, below its line in a list */
+.full { grid-column: 1 / -1; display: grid; gap: 12px; margin: 8px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); min-width: 0; }
+.full:empty::before { content: "Loading"; color: var(--muted); }
+.full .text { max-height: 320px; overflow: auto; white-space: pre-wrap; }
+
+/* 4. Rows, 5. Quality, 6. Upkeep */
+#open-form { display: flex; gap: 8px; margin-bottom: 8px; }
+#list li + li, .job + .job { border-top: 1px solid var(--line); }
+.row { position: relative; display: flex; align-items: center; min-height: 32px; gap: 8px; }
+.row button { display: flex; flex: 0 1 auto; max-width: 55%; white-space: nowrap; overflow: hidden; }
+.row button::before { content: ""; position: absolute; inset: 0; }
+.row span { flex: 1; }
+#pages { align-items: center; margin-top: 8px; }
+#reload { margin-left: auto; }
+.range { position: relative; height: 26px; margin: 8px 0 2px; border-bottom: 1px solid var(--control); }
+.range > * { position: absolute; bottom: 0; height: 12px; background: var(--mark); border: solid var(--water); border-width: 0 1px; }
+.range b { height: 20px; }
+.job { display: grid; grid-template-columns: minmax(0, 1fr) 72px; gap: 2px 16px; align-items: start; padding: 8px 0; }
+.job div { grid-column: 1 / -1; }
+
+@media (max-width: 1279px) {
+  .panes { grid-template-columns: 248px minmax(0, 1fr); }
+  #jump { display: flex; }
+  #search { border-right: 0; min-height: 0; }
+  .side { position: static; max-height: none; grid-column: 2; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border: solid var(--line); border-width: 1px 0 0 1px; }
+  .side > section { padding: 20px 24px; }
+  #rows { grid-row: span 2; border-right: 1px solid var(--line); }
+  #quality { border-top: 0; }
+}
+@media (max-width: 860px) {
+  .bar { flex-wrap: wrap; padding: 12px 16px; }
+  .bar .small { flex: 1; }
+  #verdict { flex-basis: 100%; order: 3; font-size: 17px; }
+  .notice, #key-form, #jump { padding-left: 16px; padding-right: 16px; }
+  #jump a { line-height: 36px; }
+  #state { display: block; padding: 0 16px; }
+  #state > div { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 0 12px; padding: 8px 0; }
+  #state > div + div { border: solid var(--line); border-width: 1px 0 0; }
+  #state dd { grid-column: 2; }
+  #state dt, #state dt + dd { font-size: 14px; line-height: 20px; }
+  .panes, .side { display: block; }
+  #collections { position: static; max-height: none; padding: 16px; }
+  #names { max-height: 264px; }
+  #search, .side > section { padding: 20px 16px; }
+  #search, .side { border-width: 1px 0 0; }
+  #rows { border-right: 0; }
+  #search .head .small { display: none; }
+  #quality { border-top: 1px solid var(--line); }
+  button, summary, .row { min-height: 44px; }
+  summary { line-height: 44px; }
+  input, select, textarea, input.mono { min-height: 44px; font-size: 16px; }
+  .line { flex-wrap: wrap; }
+  .line > .wide { flex: 1 0 100%; }
+  .line > p { margin: 0; }
+  #vector-kind { width: 100%; }
+  .sum { display: grid; }
+  .sum li { gap: 8px; }
+  .sum .sign { width: 10px; }
+  .sum div { flex: 1; display: flex; flex-direction: row-reverse; justify-content: space-between; align-items: baseline; }
+  .sum .total { padding-top: 4px; border-top: 1px solid var(--control); }
+  #results > li { grid-template-columns: 20px minmax(0, 1fr) 84px; gap: 2px 8px; }
+}
 </style>
 </head>
 <body>
-<h1>vecwell</h1>
-<pre id="stats">loading</pre>
+<a class="skip" href="#search">Go to the search</a>
+<header>
+  <div class="bar">
+    <h1><svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><path d="M2 3l9 16 9-16" fill="none" stroke="currentColor" stroke-width="2.5"/><circle id="drop" cx="11" cy="6.5" r="2.5"/></svg>vecwell</h1>
+    <p id="verdict" role="status"><span id="dot"></span><span id="verdict-text">Asking the server</span></p>
+    <p class="small quiet"><span id="address"></span><br><span id="checked">Not checked yet</span></p>
+  </div>
+  <div id="notices" role="alert"></div>
+  <form id="key-form" hidden>
+    <h2>This server asks for a key</h2>
+    <p>It is the value of VECWELL_API_KEY in the terminal that started the server. This page keeps the key in its memory only, so a reload asks again.</p>
+    <div><input id="key" type="password" autocomplete="off" aria-label="Key" required><button class="main">Use the key</button></div>
+    <p id="key-error" class="bad" role="alert"></p>
+  </form>
+  <dl id="state"></dl>
+  <nav id="jump" aria-label="Parts of this page"><a href="#collections">Collections</a><a href="#search">Search</a><a href="#rows">Rows</a><a href="#quality">Quality</a><a href="#upkeep">Upkeep</a></nav>
+</header>
+
+<div class="panes" id="panes">
+  <section id="collections" aria-label="Collections">
+    <div class="head"><h2>Collections</h2><span id="names-count" class="small quiet"></span></div>
+    <input id="find" type="search" placeholder="Part of a name" aria-label="Find a collection" hidden>
+    <ul id="names"><li class="wait"></li></ul>
+    <details id="about" open hidden><summary id="about-name" class="data"></summary><dl id="about-list"></dl></details>
+  </section>
+
+  <main id="search" tabindex="-1">
+    <section id="first" hidden>
+      <h2>This database is empty</h2>
+      <p>Three commands in a terminal make the first search. This page sees the rows by itself.</p>
+      <ol id="first-steps"></ol>
+    </section>
+    <form id="search-form">
+      <div class="head"><h2 id="search-title">Search</h2><span class="small quiet">Press / to come here</span></div>
+      <p id="search-problem" class="quiet" hidden></p>
+      <fieldset id="fields" disabled>
+        <div class="line">
+          <div><label for="words">Words</label><input id="words" type="search" autocomplete="off" spellcheck="false"></div>
+          <button class="main" id="go">Search</button>
+        </div>
+        <div class="line" id="vector-line">
+          <div class="fixed wide"><label for="vector-kind">Vector</label>
+            <select id="vector-kind"><option value="">No vector</option><option value="like">Like the row with this id</option><option value="numbers">These numbers</option></select></div>
+          <div id="like-box" hidden><label for="like">Id of the row</label><input id="like" class="mono" autocomplete="off" spellcheck="false"></div>
+          <div id="numbers-box" hidden><label for="numbers">Numbers</label><textarea id="numbers" rows="1" spellcheck="false" placeholder="[0.12, -0.5, 0.33]"></textarea></div>
+          <p id="vector-help" class="small quiet">Words find the same words. A vector finds similar meaning, and your model has to make it. With both, vecwell joins the two answers.</p>
+          <div class="fixed" id="field-box" hidden><label for="vector-field">Vector field</label><select id="vector-field"></select></div>
+        </div>
+        <div class="line">
+          <div class="wide"><label for="filter" id="filter-label">Filter in JSON</label><textarea id="filter" rows="1" spellcheck="false"></textarea></div>
+          <div class="fixed"><label for="k">Rows (k)</label><input id="k" type="number" min="1" max="1000" value="10"></div>
+          <label class="check"><input id="exact" type="checkbox">Exact</label>
+        </div>
+      </fieldset>
+      <p id="search-error" class="bad data" role="alert"></p>
+    </form>
+    <section id="try" hidden>
+      <h3>Nothing searched yet</h3>
+      <p class="quiet">Two searches from the first row here:</p>
+      <div class="buttons" id="examples"></div>
+    </section>
+    <section id="answer" aria-label="Answer" hidden>
+      <div class="head"><p id="sentence" role="status"></p><button id="copy-curl">Copy as curl</button></div>
+      <div id="account"></div>
+      <div id="answer-notes"></div>
+      <details><summary>The same search as a curl command</summary><pre id="curl"></pre></details>
+      <ol id="results"></ol>
+    </section>
+  </main>
+
+  <aside class="side">
+    <section id="rows" aria-label="Rows">
+      <div class="head"><h2>Rows</h2><span id="rows-range" class="small quiet"></span></div>
+      <form id="open-form" hidden><input id="open-id" class="mono" placeholder="Id of a row" aria-label="Id of a row" autocomplete="off" spellcheck="false" required><button>Open</button></form>
+      <div id="opened"></div>
+      <ul id="list"></ul>
+      <p id="rows-note" class="quiet"><span class="wait"></span></p>
+      <div id="pages" class="buttons" hidden><button id="back">Back</button><button id="next">Next</button><button id="reload" class="link">Load again</button></div>
+    </section>
+    <section id="quality" aria-label="Quality">
+      <div class="head"><h2>Quality</h2><button id="measure" disabled>Measure</button></div>
+      <p id="quality-help" class="quiet">Tells how many of the best rows a graph search finds.</p>
+      <div id="quality-answer" role="status"></div>
+    </section>
+    <section id="upkeep" aria-label="Upkeep">
+      <h2>Upkeep</h2>
+      <div class="job"><p><b>Check</b> reads every file and looks for damage. It changes nothing.</p><button id="check" disabled>Check</button><div id="check-answer" role="status"></div></div>
+      <div class="job"><p><b>Flush</b> moves new rows from the log into sealed files. <span id="flush-help"></span></p><button id="flush" disabled>Flush</button><div id="flush-answer" role="status"></div></div>
+      <div class="job"><p><b>Purge</b> removes deleted rows from the files for good<span id="purge-help"></span>. It touches no row that you can still see. Backups keep their copies.</p><button id="purge" disabled>Purge</button><div id="purge-answer" role="status"></div></div>
+    </section>
+  </aside>
+</div>
 <script>
-async function show() {
-  const answer = await fetch("/v1/stats");
-  document.getElementById("stats").textContent = JSON.stringify(await answer.json(), null, 2);
+"use strict";
+
+// --- Small helpers ---
+
+const $ = (id) => document.getElementById(id);
+const on = (id, event, run) => $(id).addEventListener(event, run);
+
+// Makes an element, for example make("p.small.quiet", "text", other). Options can come first. Every
+// child that is no element becomes text, so data can never become HTML.
+function make(kind, ...children) {
+  const [tag, ...classes] = kind.split(".");
+  const element = document.createElement(tag);
+  element.className = classes.join(" ");
+  if (children[0]?.constructor === Object) Object.assign(element, children.shift());
+  element.append(...children.map((child) => child instanceof Node ? child : String(child)));
+  return element;
 }
-show().catch((error) => { document.getElementById("stats").textContent = String(error); });
+// Text from the database. The class keeps its writing direction away from the text beside it.
+const data = (text, kind = "span") => make(kind + ".data", String(text));
+const button = (kind, text, onclick) => make(kind, {onclick}, text);
+
+// Replaces what an element shows. Equal text stays as it is: a selection survives, and a screen
+// reader does not say it again.
+function fill(id, ...children) {
+  const element = $(id);
+  if (typeof children[0] === "string" && children.length === 1 && !element.childElementCount && element.textContent === children[0]) return;
+  element.replaceChildren(...children);
+}
+
+const count = (number) => Number(number).toLocaleString("en-US");
+const many = (number, word) => `${count(number)} ${word}${number === 1 ? "" : "s"}`;
+const time = () => new Date().toLocaleTimeString("en-GB");
+
+function bytes(number) {
+  const units = ["bytes", "KiB", "MiB", "GiB", "TiB"];
+  let unit = 0;
+  for (; number >= 1024 && unit < 4; ++unit) number /= 1024;
+  return number.toFixed(number >= 100 || Number.isInteger(number) ? 0 : 1) + " " + units[unit];
+}
+
+async function copy(target, text) {
+  const name = target.textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+    target.textContent = "Copied";
+  } catch {
+    target.textContent = "Not allowed";
+  }
+  setTimeout(() => { target.textContent = name; }, 1500);
+}
+const copyButton = (name, text) => button("button", name, (event) => copy(event.target, text));
+
+// A part of a text that does not begin or end inside a character of two units.
+function cut(text, start, end) {
+  const inside = (at) => at > 0 && (text.charCodeAt(at) & 0xfc00) === 0xdc00;
+  return text.slice(inside(start) ? start + 1 : start, inside(end) ? end - 1 : end);
+}
+const short = (text, length) => text.length > length ? cut(text, 0, length) + "\u2026" : text;
+
+// Signs that turn the direction of a text can make one id look like another. This shows them.
+const idText = (id) => id.replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, (sign) => `[U+${sign.charCodeAt(0).toString(16).toUpperCase()}]`);
+
+// --- The API ---
+
+let key = "";  // only here, never in a cookie or a storage
+
+class ApiError extends Error {
+  constructor(code, message) { super(message); this.code = code; }
+}
+const wrong = (text) => new ApiError("invalid_argument", text);
+
+// A whole number above 2^53 does not fit into a number of JavaScript. rawJSON keeps its digits.
+function keepDigits(name, value, context) {
+  const tooLarge = typeof value === "number" && Number.isInteger(value) && !Number.isSafeInteger(value);
+  if (!tooLarge || !/^-?\d+$/.test(context?.source ?? "0")) return value;
+  return JSON.rawJSON ? JSON.rawJSON(context.source) : "about " + value;  // an old browser
+}
+const toNumber = (value) => Number(value.rawJSON ?? value);
+function decimals(value, digits) {
+  const [number, size] = [toNumber(value), Math.abs(toNumber(value))];
+  return number && (size < 0.001 || size >= 1e7) ? number.toExponential(2) : number.toFixed(digits);
+}
+
+async function call(method, path, body, signal) {
+  const options = {method, body, signal, headers: {}};
+  if (key) options.headers.Authorization = "Bearer " + key;
+  if (method === "POST") options.headers["Content-Type"] = "application/json";
+  let [status, answer] = [0, {}];
+  try {
+    const reply = await fetch(path, options);
+    status = reply.status;
+    answer = JSON.parse(await reply.text(), keepDigits);
+  } catch {
+    throw new ApiError("gone", "The server does not answer.");
+  }
+  if (status === 200) return answer;
+  if (status === 401) askForKey();
+  throw new ApiError(answer.error?.code, answer.error?.message ?? `The server answered with the status ${status}.`);
+}
+const post = (path, body) => call("POST", path, JSON.stringify(body));
+const pathOf = (name) => "/v1/collections/" + name;  // a name has letters, digits, _ and - only
+
+// --- What the page knows ---
+
+let stats = null;             // the last answer of /v1/stats
+let collections = new Map();  // name -> numbers. A Map, because "constructor" is a correct name
+let chosen = null;            // the name of the collection
+let schema = null;            // of the chosen collection
+let schemaState = "";         // the state of the collection when we asked for the schema
+let locked = false;           // the server wants a key
+let gone = false;             // the server does not answer
+
+const total = (name) => [...collections.values()].reduce((sum, one) => sum + one[name], 0);
+const vectorNames = () => Object.keys(schema.vectors ?? {});
+const textNames = () => schema.text ?? [];
+const fieldTypes = () => Object.entries(schema.fields ?? {});
+const defaultVector = () => schema.default_vector ?? vectorNames()[0];
+
+// --- 1. State ---
+
+let timer = 0;
+let asking = false;
+
+// Asks for the numbers again and again, but not in a hidden page.
+async function watch() {
+  clearTimeout(timer);
+  if (asking || document.hidden) return;
+  asking = true;
+  try {
+    stats = await call("GET", "/v1/stats", undefined, AbortSignal.timeout(10000));
+    collections = new Map(Object.entries(stats.collections));
+    gone = false;
+    unlock();
+    fill("checked", "Checked " + time());
+    showState();
+    showUpkeep();
+    await showCollections();
+  } catch (error) {
+    gone = error.code === "gone";
+    showState(error);
+  }
+  asking = false;
+  timer = setTimeout(watch, gone || purgeTarget !== null ? 1000 : 3000);
+}
+
+function showState(error) {
+  const notices = [];
+  const tell = (kind, title, text) => notices.push(make(`div.notice.${kind}`, make("p", make("b", title), " ", data(text))));
+  let [kind, verdict] = stats ? verdictOf() : ["", ""];
+  if (locked) {
+    [kind, verdict] = ["warn", "The server answers. It asks for a key."];
+  } else if (gone) {
+    [kind, verdict] = ["bad", "The server does not answer."];
+    tell("bad", "Is vecwell serve still running?", (stats ? "The page shows what it knew before. " : "") + "It tries again every second.");
+  } else if (error) {
+    [kind, verdict] = ["bad", "The server answers with an error."];
+    tell("bad", "The last question failed.", error.message);
+  }
+  if (stats?.state === "read_only") tell("bad", "The database takes no new data.", `Reason: ${stats.reason}. Searches and reads still work. Check that the disk works and has free space. Then stop the server and start it again.`);
+  if (stats?.job_error) tell("warn", "Background work failed.", stats.job_error + ". The database tries it again by itself.");
+  $("dot").className = kind;
+  fill("verdict-text", verdict);
+  if ($("notices").textContent !== notices.map((one) => one.textContent).join("")) fill("notices", ...notices);
+  document.title = kind === "ready" ? "vecwell" : "vecwell: " + verdict;
+  if (stats) showNumbers();
+}
+
+function verdictOf() {
+  if (stats.state === "read_only") return ["bad", "Read only. Searches work, writes do not."];
+  const inside = collections.size ? `${many(total("rows"), "row")} in ${many(collections.size, "collection")}.` : "The database is empty.";
+  return stats.job_error ? ["warn", "Ready, but background work fails. " + inside] : ["ready", "Ready. " + inside];
+}
+
+const CELLS = {rows: "Rows", memory: "Memory", safe: "Safe on the disk", work: "Waiting work", start: "Last start"};
+fill("state", ...Object.entries(CELLS).map(([id, name]) => make("div", make("dt", name), make("dd", {id: "cell-" + id}, make("span.wait")), make("dd.small.quiet", {id: "more-" + id}, "\u00a0"))));
+function showCell(id, value, more, isWarning) {
+  fill("cell-" + id, value);
+  fill("more-" + id, more);
+  $("cell-" + id).parentNode.classList.toggle("warn", isWarning);
+}
+
+function showNumbers() {
+  const {seq, durable_seq: safe, job_error: jobError, old_files: oldFiles, recovery: found} = stats;
+  const deleted = total("deleted_rows");
+  showCell("rows", count(total("rows")), deleted ? `${many(deleted, "deleted row")} still in the files` : "No deleted rows in the files", false);
+
+  const {used, budget, waiting_memtables: waiting} = stats.memory;
+  const full = used > budget * 0.9;
+  showCell("memory", `${bytes(used)} of ${bytes(budget)}`, full ? "Almost full. Writes can be refused" : `${(used / budget * 100).toFixed(1)}% of the budget`, full);
+  showCell("safe", seq > safe ? `All but ${many(seq - safe, "request")}` : "Every request", `durable_seq ${count(safe)} of seq ${count(seq)}`, false);
+
+  const work = [];
+  if (waiting) work.push(`${many(waiting, "memtable")} to write`);
+  if (oldFiles) work.push(`${many(oldFiles, "old file")} to remove`);
+  showCell("work", work.join(", ") || "None", jobError ? "The last job failed" : "No job failed", Boolean(jobError));
+
+  const lost = found.dropped_bytes;
+  const more = [];
+  if (lost) more.push(`The last write was incomplete: ${found.dropped_file} at ${count(found.dropped_at)}`);
+  if (found.replayed_requests) more.push(`${many(found.replayed_requests, "request")} read from the log`);
+  if (found.damaged_graphs) more.push(`${many(found.damaged_graphs, "damaged graph")}, built again`);
+  showCell("start", lost ? many(lost, "byte") + " dropped" : "Nothing dropped", more.join(". ") || "The log was empty", lost > 0);
+}
+
+function askForKey() {
+  if (key) fill("key-error", "The server refused this key.");
+  key = "";
+  showLock(true);
+}
+function unlock() {
+  if (!locked) return;
+  $("key").value = "";
+  fill("key-error", "");
+  showLock(false);
+}
+function showLock(on) {
+  locked = on;
+  $("key-form").hidden = !on;
+  $("state").hidden = $("jump").hidden = $("panes").hidden = on;
+}
+
+on("key-form", "submit", (event) => {
+  event.preventDefault();
+  const typed = $("key").value.trim();
+  // A header of HTTP can hold only these characters.
+  if (!/^[\x21-\x7e]+$/.test(typed)) return fill("key-error", "Only plain letters, digits and signs work here.");
+  key = typed;
+  watch();
+});
+
+// --- 2. Collections ---
+
+let namesLimit = 50;
+
+// A purge or a new graph changes the numbers, but not the seq.
+const stateOf = (name) => stats.seq + JSON.stringify(collections.get(name));
+
+async function showCollections() {
+  const empty = collections.size === 0;
+  $("first").hidden = !empty;
+  $("jump").hidden = $("rows").hidden = $("quality").hidden = $("search-form").hidden = empty;
+  if (empty) {
+    chosen = null;
+    $("about").hidden = $("answer").hidden = $("try").hidden = true;
+    showFirstSteps();
+  } else if (!collections.has(chosen)) {
+    const wanted = new URLSearchParams(location.hash.slice(1)).get("collection");
+    const largest = [...collections].reduce((best, one) => one[1].rows > best[1].rows ? one : best);
+    await choose(collections.has(wanted) ? wanted : largest[0]);
+  } else if (schemaState !== stateOf(chosen)) {
+    await loadSchema();
+    if (list.total === 0) await openList();
+  }
+  showNames();
+}
+
+function showNames() {
+  fill("names-count", count(collections.size));
+  $("find").hidden = collections.size <= 12;
+  const part = $("find").value.trim().toLowerCase();
+  const matching = [...collections.keys()].filter((name) => name.toLowerCase().includes(part));
+  const shown = matching.slice(0, namesLimit);
+  if (chosen && !shown.includes(chosen)) shown.unshift(chosen);
+  const text = JSON.stringify([chosen, matching.length, shown.map((name) => [name, collections.get(name).rows])]);
+  if ($("names").dataset.shown === text) return;  // the same as before: keep the focus and the place
+  $("names").dataset.shown = text;
+  const lines = shown.map((name) => {
+    const line = button("button", "", () => choose(name).catch(watch));
+    line.title = name;
+    line.append(make("span.one-line", name), make("span", count(collections.get(name).rows)));
+    if (name === chosen) line.setAttribute("aria-current", "true");
+    return make("li", line);
+  });
+  if (matching.length > shown.length) lines.push(make("li", button("button", `Show all ${count(matching.length)}`, () => { namesLimit = Infinity; showNames(); })));
+  if (matching.length === 0) lines.push(make("li.quiet", part ? "No name has this part" : "No collection yet"));
+  const focused = $("names").contains(document.activeElement) ? document.activeElement.title : null;
+  fill("names", ...lines);
+  if (focused) [...$("names").querySelectorAll("button")].find((one) => one.title === focused)?.focus();
+}
+on("find", "input", showNames);
+
+async function choose(name) {
+  chosen = name;
+  history.replaceState(null, "", "#collection=" + name);
+  [schema, schemaState, list.total] = [null, "", 0];
+  ++searchNumber;  // an answer that is still on its way belongs to the old collection
+  $("answer").hidden = true;
+  $("go").textContent = "Search";
+  for (const id of ["search-error", "quality-answer", "opened"]) fill(id);
+  await loadSchema();
+  showNames();
+  await openList();
+}
+
+async function loadSchema() {
+  const [name, state] = [chosen, stateOf(chosen)];
+  const answer = await call("GET", pathOf(name));
+  if (name !== chosen) return;
+  const changed = JSON.stringify(answer) !== JSON.stringify(schema);
+  [schema, schemaState] = [answer, state];
+  showAbout();
+  if (changed) showForm();
+  showQualityHelp();
+}
+
+function showAbout() {
+  const numbers = collections.get(chosen);
+  const line = (name, ...texts) => make("div", make("dt", name), ...texts.map((text) => make("dd", text)));
+  const parts = [line("Rows", count(numbers.rows) + (numbers.deleted_rows ? `, and ${count(numbers.deleted_rows)} deleted` : ""))];
+  for (const [name, field] of Object.entries(schema.vectors ?? {})) {
+    const have = Object.hasOwn(numbers.rows_with_vector, name) ? numbers.rows_with_vector[name] : 0;
+    parts.push(line(name === defaultVector() ? "Vector field, the default" : "Vector field", make("span.mono", name),
+      `${count(field.dim)} numbers, ${field.metric}`, ...(field.model ? [data("Model " + field.model)] : []),
+      have === numbers.rows ? "Every row has it" : `${many(have, "row")} of ${count(numbers.rows)} have it`));
+  }
+  if (vectorNames().length === 0) parts.push(line("Vector fields", "None"));
+  parts.push(line("Text fields", data(textNames().join(", ") || "None")));
+  parts.push(line("Metadata with an index", data(fieldTypes().map(([name, type]) => `${name} (${type})`).join(", ") || "None")));
+
+  const ways = [numbers.segments ? many(numbers.segments, "segment") + (numbers.graphs ? ", " + many(numbers.graphs, "graph") : "") : "No segment yet, all rows are in memory"];
+  if (vectorNames().length) ways.push(numbers.graphs ? "Uses a graph where this is faster" : "Scan: compares every row, so it is exact");
+  if (numbers.untrusted_graphs) ways.push(make("span.warn", `${many(numbers.untrusted_graphs, "graph")} missed too many rows and is not used`));
+  parts.push(line("How it searches", ...ways));
+  $("about").hidden = false;
+  fill("about-name", chosen);
+  fill("about-list", ...parts);
+}
+
+// --- The empty database ---
+
+function curl(path, body) {
+  const secret = key ? " \\\n  -H \"Authorization: Bearer $VECWELL_API_KEY\"" : "";
+  return `curl -s ${location.origin}${path} \\\n  -H 'Content-Type: application/json'${secret} \\\n  -d '${body.replaceAll("'", "'\\''")}'`;
+}
+
+function showFirstSteps() {
+  if ($("first-steps").childElementCount) return;
+  const steps = [
+    ["Make a collection with one vector field and one text field.", "", {name: "docs", vectors: {v1: {dim: 3, metric: "cosine"}}, text: ["body"], fields: {year: "int"}}],
+    ["Put two rows.", "/docs/rows/put", {rows: [
+      {id: "a", vector: [0.9, 0.1, 0], text: "The pump stopped at night", metadata: {year: 2025}},
+      {id: "b", vector: [0.1, 0.9, 0], text: "The new valve is open", metadata: {year: 2026}}]}],
+    ["Search with a word and a vector.", "/docs/search", {text: "pump", vector: [1, 0, 0], k: 2, include: ["text"]}]];
+  fill("first-steps", ...steps.map(([title, path, body]) => {
+    const command = curl("/v1/collections" + path, JSON.stringify(body));
+    return make("li", make("div.head", make("h3", title), copyButton("Copy", command)), make("pre", command));
+  }));
+}
+
+// --- 3. Search ---
+
+let searchNumber = 0;  // an old answer that comes late has a lower number
+
+function showForm() {
+  const [vectors, texts] = [vectorNames(), textNames()];
+  fill("search-title", "Search ", data(chosen));
+  let problem = "";
+  if (!texts.length) problem = vectors.length ? "This collection has no text field. Search with a vector." : "This collection has no text field and no vector field, so only the list of its rows works.";
+  else if (!vectors.length) problem = "This collection has no vector field. Search with words.";
+  $("search-problem").hidden = !problem;
+  fill("search-problem", problem);
+  $("fields").disabled = false;
+  $("fields").hidden = !vectors.length && !texts.length;
+  $("words").disabled = !texts.length;
+  if (!texts.length) $("words").value = "";
+  $("vector-line").hidden = !vectors.length;
+  if (!vectors.length) $("vector-kind").value = "";
+  else if (!texts.length) $("vector-kind").value ||= "like";
+  fill("vector-field", ...vectors.map((name) => make("option", {value: name}, `${name} (${schema.vectors[name].dim})`)));
+  if (vectors.length) $("vector-field").value = defaultVector();
+  const [name, type] = fieldTypes()[0] ?? ["lang", "string"];
+  $("filter").placeholder = JSON.stringify({eq: [name, {string: "a word", int: 2026, float: 0.5, bool: true}[type]]});
+  const declared = fieldTypes().map((one) => one[0]).join(", ");
+  fill("filter-label", "Filter in JSON. ", data(declared ? "With an index: " + declared : "No metadata has an index here, so it reads each row"));
+  showVectorBoxes();
+}
+
+function showVectorBoxes() {
+  const kind = $("vector-kind").value;
+  $("like-box").hidden = kind !== "like";
+  $("numbers-box").hidden = kind !== "numbers";
+  $("vector-help").hidden = kind !== "";
+  $("field-box").hidden = !kind || vectorNames().length < 2;
+}
+on("vector-kind", "change", showVectorBoxes);
+
+// Two searches that work, made from the first row of the list.
+function showExamples(row) {
+  $("try").hidden = !row || $("fields").hidden || !$("answer").hidden;
+  if (!row) return;
+  const words = wordsIn(short(Object.values(row.text)[0] ?? "", 300)).map((one) => one.word).sort((a, b) => b.length - a.length).slice(0, 2).join(" ");
+  const examples = [];
+  if (words) examples.push(button("button", data(`Words: ${short(words, 60)}`), () => { $("words").value = words; search(); }));
+  if (vectorNames().length) examples.push(button("button", data(`Rows like ${short(idText(row.id), 60)}`), () => searchLike(row.id, defaultVector())));
+  fill("examples", ...examples);
+}
+
+function searchLike(id, field) {
+  $("words").value = $("filter").value = "";
+  $("vector-kind").value = "like";
+  $("vector-field").value = field;
+  $("like").value = id;
+  showVectorBoxes();
+  $("search").scrollIntoView();
+  $("go").focus();
+  search();
+}
+
+// The numbers of the query vector, or undefined.
+async function queryVector(field) {
+  const kind = $("vector-kind").value;
+  if (kind === "numbers") {
+    const parts = $("numbers").value.replace(/^\s*\[|\]\s*$/g, "").split(/[\s,]+/).filter(Boolean);
+    const bad = parts.find((part) => !Number.isFinite(Number(part)));
+    if (bad) throw wrong(`"${short(bad, 40)}" in the vector is not a number.`);
+    const {dim} = schema.vectors[field];
+    if (parts.length !== dim) throw wrong(`The field ${field} needs ${many(dim, "number")}. The vector has ${count(parts.length)}.`);
+    return parts.map(Number);
+  }
+  if (kind === "like") {
+    const id = $("like").value;
+    if (!id) throw wrong("Type the id of a row, or choose \"No vector\".");
+    const answer = await post(pathOf(chosen) + "/rows/get", {ids: [id], include: ["vectors"]});
+    if (!answer.rows.length) throw wrong(`There is no row with the id "${id}".`);
+    if (!Object.hasOwn(answer.rows[0].vectors, field)) throw wrong(`The row "${id}" has no vector in the field ${field}.`);
+    return answer.rows[0].vectors[field];
+  }
+  return undefined;
+}
+
+// The filter goes into the request as it was typed, so whole numbers above 2^53 do not change.
+async function askedQuestion() {
+  const [words, filter, field, k] = [$("words").value.trim(), $("filter").value.trim(), $("vector-field").value, Number($("k").value)];
+  if (!Number.isInteger(k) || k < 1 || k > 1000) throw wrong("The number of rows must be from 1 to 1,000.");
+  try {
+    if (filter) JSON.parse(filter);
+  } catch (error) {
+    throw wrong("The filter is not correct JSON: " + error.message);
+  }
+  const collection = chosen;  // it can change while we ask for a vector
+  const vector = await queryVector(field);
+  if (!words && !vector) throw wrong("Type words or choose a vector.");
+  const parts = [];
+  if (words) parts.push(`"text":${JSON.stringify(words)}`);
+  if (filter) parts.push(`"filter":${filter}`);
+  parts.push(`"k":${k}`, `"exact":${$("exact").checked}`, '"include":["text","metadata"]');
+  if (vector) parts.push(`"vector_field":${JSON.stringify(field)}`, `"vector":${JSON.stringify(vector)}`);
+  return {collection, words, filter, field, k, vector, body: `{${parts.join(",")}}`};
+}
+
+async function search() {
+  const number = ++searchNumber;
+  fill("search-error", "");
+  $("answer").classList.add("old");
+  $("go").textContent = "Searching";
+  try {
+    const question = await askedQuestion();
+    const start = performance.now();
+    const answer = await call("POST", pathOf(question.collection) + "/search", question.body);
+    if (number !== searchNumber) return;
+    showAnswer(question, answer, performance.now() - start);
+    await showAccount(question, answer, number);
+  } catch (error) {
+    if (number !== searchNumber) return;
+    $("answer").hidden = true;
+    fill("search-error", error.message);
+  } finally {
+    if (number === searchNumber) $("go").textContent = "Search";
+  }
+}
+on("search-form", "submit", (event) => { event.preventDefault(); search(); });
+for (const id of ["filter", "numbers"]) {
+  on(id, "keydown", (event) => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;  // Shift and Enter make a new line
+    event.preventDefault();
+    search();
+  });
+}
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || event.target.closest("input, textarea, select")) return;
+  event.preventDefault();
+  $($("words").disabled ? "vector-kind" : "words").focus();
+});
+
+function showAnswer(question, answer, ms) {
+  $("answer").hidden = false;
+  $("try").hidden = true;
+  $("answer").classList.remove("old");
+  fill("sentence", sentenceOf(question, answer));
+  const notes = answer.unknown_fields.map((name) => make("p.warn", "No row and no schema has the name ", data(name, "b"), ". Is it written correctly in the filter?"));
+  if (answer.method !== "scan" && !answer.exact) {
+    notes.push(make("p", "A graph chose which rows to compare. ", button("button.link", "Compare every row", () => { $("exact").checked = true; search(); })));
+  }
+  notes.push(make("p.quiet", `${scoreRule(question)} The answer took ${ms < 10 ? ms.toFixed(1) : count(Math.round(ms))} ms.`));
+  fill("answer-notes", ...notes);
+  const command = curl(pathOf(question.collection) + "/search", question.body);
+  fill("curl", command);
+  $("copy-curl").onclick = (event) => copy(event.target, command);
+  const found = new Set(wordsIn(question.words).map((one) => one.word));
+  fill("results", ...answer.results.map((row, at) => resultLine(row, at + 1, answer.results[0].score, question, found)));
+}
+
+function sentenceOf(question, {returned, expected, exact, stopped_early: stopped}) {
+  if (stopped) return `The search ran out of time. ${returned ? `These ${many(returned, "row")} are the best that it saw.` : "It found nothing until then."} A better row may exist.`;
+  if (!returned) {
+    if (question.vector) return "No row could match.";
+    return question.filter ? "No row that passes the filter has one of these words." : "No row has one of these words.";
+  }
+  if (!exact) return `${many(returned, "good row")}. A better one may exist, because not every row was compared.`;
+  if (returned < expected) return `The server found only ${count(returned)} of ${many(expected, "row")}.`;
+  if (returned < question.k) return `Only ${many(returned, "row")} could match, and ${returned === 1 ? "it is" : "all are"} here.`;
+  return `${returned === 1 ? "This is the best row" : `These are the best ${count(returned)} rows`}. Every row that could match was compared.`;
+}
+
+function scoreRule(question) {
+  if (question.words && question.vector) return "Score: each side gives 1 / (60 + rank), and the two are added.";
+  if (question.words) return "Score: BM25. Rare words and short texts count more.";
+  return {
+    cosine: "Score: cosine. 1 is the same direction, 0 has nothing in common.",
+    dot: "Score: the dot product. Longer vectors score higher.",
+    l2: "Score: minus the distance. 0 is the same vector.",
+  }[schema.vectors[question.field].metric];
+}
+
+// The account: all rows, minus those that this search could not find. We ask for two totals, and
+// they can belong to a later seq.
+async function showAccount(question, answer, number) {
+  fill("account");
+  const totalOf = (filter) => call("POST", pathOf(question.collection) + "/rows/list", `{${filter}"limit":1,"include":[]}`);
+  const questions = [totalOf("")];
+  if (question.filter) questions.push(totalOf(`"filter":${question.filter},`));
+  const [all, passing = all] = await Promise.all(questions).catch(() => []);
+  if (!all || number !== searchNumber) return;
+  const outside = all.total - passing.total;
+  const without = question.vector ? answer.rows_without_vector : 0;
+  const rest = Math.max(0, passing.total - without);
+
+  const track = make("div.track");
+  for (const [kind, size] of [[answer.exact ? "sure" : "maybe", rest], ["without", without], ["out", outside]]) {
+    const part = make("span." + kind);
+    part.style.flex = size + " 1 0";
+    if (size) track.append(part);
+  }
+  const line = (sign, size, text, kind = "li") => make(kind, make("span.sign.quiet", sign), make("div", make("b", size), make("span.small.quiet", text)));
+  const sum = [line("", count(all.total), "rows in the collection")];
+  if (question.filter) sum.push(line("\u2212", count(outside), "stopped by the filter"));
+  if (without) sum.push(line("\u2212", count(without), "without a vector"));
+  const compared = question.vector ? "compared" : "searched for the words";
+  sum.push(line("=", count(rest), answer.exact ? compared : "could match, a part was compared", "li.total"));
+  if (!question.vector) sum.push(line("", (answer.expected < question.k ? "" : "At least ") + count(answer.expected), "with one of the words"));
+  fill("account", track, make("ul.sum", ...sum));
+  if ([all, passing].some((one) => one.seq !== answer.seq)) $("answer-notes").append(make("p.quiet", "The database changed during this search, so the sum can be a few rows off."));
+}
+
+function resultLine(row, rank, best, question, found) {
+  const score = make("div.score", make("b", decimals(row.score, 4)));
+  if (question.words && question.vector) {
+    score.append(make("div.small.quiet", row.text_score === undefined ? "not by words" : "words " + decimals(row.text_score, 2)),
+      make("div.small.quiet", row.vector_score === undefined ? "not by vector" : "vector " + decimals(row.vector_score, 3)));
+  } else if (toNumber(best) > 0) {
+    const share = make("div");  // of the best score
+    share.style.width = Math.max(0, toNumber(row.score) / toNumber(best) * 100) + "%";
+    score.append(make("div.share", share));
+  }
+  const line = make("li");
+  const body = make("div", rowToggle(line, row.id, found));
+  for (const [name, text] of Object.entries(row.text)) {
+    body.append(make("p.data", ...(textNames().length > 1 ? [make("span.quiet", name + ": ")] : []), ...marked(text, found, 280)));
+  }
+  const facts = Object.entries(row.metadata);
+  const valueText = (value) => short(typeof value === "string" ? value : JSON.stringify(value), 80);
+  const shown = facts.slice(0, 8).map(([name, value]) => make("span.one-line", make("span.quiet.data", short(name, 40) + " "), data(valueText(value))));
+  if (facts.length > 8) shown.push(make("span.quiet", `and ${count(facts.length - 8)} more`));
+  if (facts.length) body.append(make("div.facts", ...shown));
+  line.append(make("span.quiet", rank), body, score);
+  return line;
+}
+
+// --- The found words ---
+
+// Chinese, Japanese and Korean writing: the blocks of tools/gen_unicode.py.
+const CJK = /[\u1100-\u11ff\u3005-\u3007\u3031-\u3035\u303b\u303c\u3040-\u318f\u31a0-\u31bf\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\ua960-\ua97f\uac00-\ud7ff\uf900-\ufaff\uff66-\uffdc\u{1aff0}-\u{1b16f}\u{20000}-\u{323af}]/u;
+const lower = (character) => [...character.toLowerCase()][0];
+
+// The words of a text and their places, by the rules of src/text/words.cpp.
+function wordsIn(text) {
+  const words = [];
+  for (const run of text.matchAll(/[\p{L}\p{Nd}\u3007][\p{L}\p{M}\p{Nd}\u3007\u200c\u200d]*/gu)) {
+    const units = [];  // whole words, and single characters of Chinese, Japanese and Korean
+    let start = run.index;
+    for (const character of run[0]) {
+      const [last, end] = [units.at(-1), start + character.length];
+      const isMark = /\p{M}/u.test(character);
+      const isCjk = !isMark && CJK.test(character);
+      const isJoiner = /[\u200c\u200d]/.test(character);  // it is invisible and no part of the word
+      if (last && (isMark || isJoiner || (!last.isCjk && !isCjk))) {
+        if (!isJoiner) [last.word, last.end] = [last.word + lower(character), end];
+      } else {
+        units.push({word: lower(character), start, end, isCjk});
+      }
+      start = end;
+    }
+    units.forEach((unit, at) => {
+      const next = units[at + 1];
+      if (unit.isCjk && next?.isCjk) words.push({word: unit.word + next.word, start: unit.start, end: next.end});
+      else if (!unit.isCjk || !units[at - 1]?.isCjk) words.push(unit);
+    });
+  }
+  return words;
+}
+
+// The beginning of a text, or the part around the first found word, with the found words marked.
+const SEARCHED = 50000;  // letters. A row can have a text of 4 MiB
+function marked(text, found, length) {
+  if (!text) return [make("span.quiet", "empty text")];
+  const hits = found.size ? wordsIn(cut(text, 0, SEARCHED)).filter((one) => found.has(one.word)) : [];
+  const first = hits[0]?.start ?? 0;
+  const start = first > length / 2 ? Math.min(first, text.indexOf(" ", first - 60) + 1 || first) : 0;
+  const end = Math.min(text.length, start + length);
+  const parts = start ? ["\u2026 "] : [];
+  if (found.size && !hits.length && text.length > SEARCHED) parts.push(make("span.quiet", `No found word in the first ${count(SEARCHED)} letters. `));
+  let at = start;
+  for (const hit of hits) {
+    if (hit.end > end) break;
+    const from = Math.max(at, hit.start);  // pairs of characters can overlap
+    if (hit.end > at) parts.push(text.slice(at, from), make("mark", text.slice(from, hit.end)));
+    at = Math.max(at, hit.end);
+  }
+  parts.push(cut(text, at, end), end < text.length ? "\u2026" : "");
+  return parts;
+}
+
+// --- One row in full ---
+
+// The id of a row as a button. It opens the whole row below `line`.
+function rowToggle(line, id, found) {
+  const toggle = button("button.plain.id.data", idText(id), () => {
+    const open = line.querySelector(".full");
+    toggle.setAttribute("aria-expanded", String(!open));
+    if (open) return open.remove();
+    const box = make("div.full");
+    line.append(box);
+    showRow(box, id, found);
+  });
+  toggle.setAttribute("aria-expanded", "false");
+  return toggle;
+}
+
+async function showRow(box, id, found) {
+  try {
+    const answer = await post(pathOf(chosen) + "/rows/get", {ids: [id]});
+    box.replaceChildren(...(answer.rows.length ? rowParts(answer.rows[0], found) : [data(`There is no row with the id "${id}".`, "p")]));
+  } catch (error) {
+    box.replaceChildren(data(error.message, "p.bad"));
+  }
+}
+
+const SHOWN_LETTERS = 20000;
+function rowParts(row, found) {
+  const part = (title, ...content) => make("div", make("p.small.quiet", title), ...content);
+  const parts = [data(idText(row.id), "h3.mono")];
+  for (const [name, text] of Object.entries(row.text)) {
+    const box = make("p.text.data", ...marked(text, found, SHOWN_LETTERS));
+    if (text.length > SHOWN_LETTERS) box.append(" ", button("button.link", `Show all ${many(text.length, "letter")}`, () => box.replaceChildren(text)));
+    parts.push(part(`Text field ${name}, ${many(text.length, "letter")}`, box));
+  }
+  parts.push(part("Metadata", data(JSON.stringify(row.metadata, null, 2), "pre")));
+  const vectors = Object.entries(row.vectors);
+  for (const [name, vector] of vectors) {
+    parts.push(part(`Vector ${name}, ${many(vector.length, "number")}`, make("p.mono", vector.slice(0, 6).map((number) => decimals(number, 3)).join(", ") + (vector.length > 6 ? " \u2026" : ""))));
+  }
+  const buttons = make("div.buttons", copyButton("Copy the id", row.id), copyButton("Copy as JSON", JSON.stringify(row)));
+  const field = vectors.find(([name]) => name === defaultVector()) ?? vectors[0];
+  if (field) buttons.prepend(button("button", "Find rows like this one", () => searchLike(row.id, field[0])));
+  return [...parts, buttons];
+}
+
+// --- 4. Rows ---
+
+const PAGE = 6;
+let list = {before: [], after: null, next: null, total: 0};  // `before` holds the `after` of each earlier page
+let listNumber = 0;
+
+const openList = () => loadPage([], null);
+
+async function loadPage(before, after) {
+  const number = ++listNumber;
+  try {
+    const answer = await post(pathOf(chosen) + "/rows/list", {limit: PAGE, include: ["text", "metadata"], after: after ?? undefined});
+    if (number !== listNumber) return;
+    list = {before, after, next: answer.next, total: answer.total};
+    const first = before.length * PAGE + 1;
+    const none = answer.total === 0;
+    fill("rows-range", none ? "" : `${count(first)} to ${count(first + answer.rows.length - 1)} of ${count(answer.total)}, by id`);
+    fill("list", ...answer.rows.map(listLine));
+    fill("rows-note", none ? `No rows yet. Put some with POST ${pathOf(chosen)}/rows/put.` : "");
+    $("pages").hidden = $("open-form").hidden = none;
+    $("back").disabled = !before.length;
+    $("next").disabled = answer.next === null;
+    if (!before.length) showExamples(answer.rows[0]);
+  } catch (error) {
+    if (number !== listNumber) return;
+    fill("list");
+    fill("rows-note", data(error.message, "span.bad"));
+    $("pages").hidden = false;
+  }
+}
+
+function listLine(row) {
+  const text = Object.values(row.text).find(Boolean) ?? (Object.keys(row.metadata).length ? JSON.stringify(row.metadata) : "No text and no metadata");
+  const line = make("li");
+  line.append(make("div.row", rowToggle(line, row.id, new Set()), data(cut(text, 0, 120), "span.small.quiet.one-line")));
+  return line;
+}
+
+on("next", "click", () => loadPage([...list.before, list.after], list.next));
+on("back", "click", () => loadPage(list.before.slice(0, -1), list.before.at(-1)));
+on("reload", "click", openList);
+on("open-form", "submit", async (event) => {
+  event.preventDefault();
+  const box = make("div.full");
+  fill("opened", box);
+  await showRow(box, $("open-id").value, new Set());
+  box.append(button("button.link", "Close", () => { fill("opened"); $("open-id").focus(); }));
+});
+
+// --- 5. Quality ---
+
+function showQualityHelp() {
+  const graphs = collections.get(chosen).graphs;
+  $("measure").disabled = !vectorNames().length;
+  $("quality-help").hidden = $("quality-answer").childElementCount > 0;
+  if (!vectorNames().length) fill("quality-help", "Only for collections with a vector field.");
+  else if (graphs) fill("quality-help", "Searches with 100 stored rows, by graph and by scan. It counts the best rows that the graph missed.");
+  else fill("quality-help", "No graph here, so each search compares all rows. A graph comes at 100,000 rows in one segment.");
+}
+
+on("measure", "click", async () => {
+  const name = chosen;
+  const show = (...parts) => {
+    if (name === chosen) fill("quality-answer", ...parts);
+    showQualityHelp();
+  };
+  show(make("p.quiet", "Measuring"));
+  $("measure").disabled = true;
+  try {
+    show(...qualityWords(await post(pathOf(name) + "/quality", {samples: 100, k: 10, field: $("vector-field").value})));
+  } catch (error) {
+    show(data(error.message, "p.bad"));
+  }
+});
+
+function qualityWords(report) {
+  if (report.recall === null) return [make("p", "There is no stored vector to search with.")];
+  if (!report.graph_searches) return [make("p", make("b", "Nothing missed. "), `None of the ${count(report.sample_size)} searches used a graph, so this says nothing about graphs.`)];
+  const percent = (share) => (share * 100).toFixed(1) + "%";
+  const [low, high] = report.range;
+  const from = Math.min(0.9, Math.floor(low * 10) / 10);  // the left end of the picture
+  const place = (share) => (share - from) / (1 - from) * 100 + "%";
+  const [span, dot] = [make("i"), make("b")];
+  Object.assign(span.style, {left: place(low), width: place(from + high - low)});
+  dot.style.left = place(report.recall);
+  const words = [
+    make("p", make("b", `The graph found ${percent(report.recall)} of the best ${report.k} rows. `), `The true value is between ${percent(low)} and ${percent(high)}. This holds in 95 of 100 such reports.`),
+    make("div.range", span, dot),
+    make("div.head.small.quiet", make("span", percent(from)), make("span", "100%")),
+    make("p.quiet", `The questions were ${count(report.sample_size)} stored rows. Real questions are harder, so expect a little less.`)];
+  if (!report.enough_data) words.push(make("p.warn", "Fewer than 100 questions. Do not trust this number yet."));
+  return words;
+}
+
+// --- 6. Upkeep ---
+
+let purgeTarget = null;  // the seq that `purged_seq` has to reach, while a purge runs
+let purgeEpoch = 0;      // it goes up when the server starts again, and then the purge is lost
+const running = new Set();
+
+function showUpkeep() {
+  const waiting = stats.seq - stats.flushed_seq;
+  const deleted = total("deleted_rows");
+  fill("flush-help", waiting ? `${many(waiting, "request")} ${waiting === 1 ? "is" : "are"} only in the log.` : "None is waiting.");
+  fill("purge-help", deleted ? `, ${count(deleted)} now` : "");
+  if (purgeTarget !== null) showPurge();
+  for (const name of ["check", "flush", "purge"]) $(name).disabled = running.has(name) || (name !== "check" && stats.state === "read_only");
+}
+
+function showPurge() {
+  const lost = stats.state === "read_only" || stats.epoch !== purgeEpoch;
+  if (stats.purged_seq < purgeTarget && !lost) {
+    const why = stats.job_error ? " The last step failed and runs again: " + stats.job_error : "";
+    return fill("purge-answer", data(`Purge runs: purged_seq is ${count(stats.purged_seq)} of ${count(purgeTarget)}.${why}`));
+  }
+  const old = stats.old_files ? ` But ${many(stats.old_files, "old file")} could not be removed yet and can hold deleted rows.` : "";
+  if (stats.purged_seq < purgeTarget) fill("purge-answer", make("span.bad", "The purge did not finish. Deleted rows can still be in the files. Start it again."));
+  else fill("purge-answer", `Done at ${time()}, up to request ${count(purgeTarget)}.${old}`);
+  purgeTarget = null;
+  running.delete("purge");
+}
+
+// One job and its button. `run` gives the text for its end.
+function job(name, text, run) {
+  on(name, "click", async () => {
+    running.add(name);
+    $(name).disabled = true;
+    fill(name + "-answer", make("span.quiet", text));
+    try {
+      fill(name + "-answer", await run());
+    } catch (error) {
+      const next = error.code === "damaged" ? " Stop the server and run: vecwell salvage <this folder> <new folder>" : "";
+      fill(name + "-answer", data(error.message + next, "span.bad"));
+    }
+    if (purgeTarget === null || name !== "purge") running.delete(name);
+    $(name).disabled = running.has(name);
+    watch();
+  });
+}
+job("check", "Reading every file", async () => {
+  await post("/v1/admin/check", {});
+  return `No damage found at ${time()}.`;
+});
+job("flush", "Writing", async () => `Done at ${time()}. Every request up to ${count((await post("/v1/admin/flush", {})).seq)} is in the sealed files.`);
+job("purge", "Starting", async () => {
+  purgeEpoch = stats.epoch;
+  purgeTarget = (await post("/v1/admin/purge", {wait: false})).target_seq;
+  return "Purge runs.";
+});
+
+// --- Start ---
+
+$("about").open = matchMedia("(min-width: 861px)").matches;  // on a phone the search is nearer without it
+fill("address", location.host);
+document.addEventListener("visibilitychange", watch);
+watch();
 </script>
 </body>
 </html>

@@ -73,5 +73,14 @@ if(TARGET vw_engine)
   endif()
 endif()
 
+# The page of the dashboard in a real browser. Without a Chrome, these two are skipped.
+# The second one breaks the page in many ways, and each time a test must fail.
+foreach(mode "" --planted)
+  string(REPLACE "--" "_" suffix "${mode}")
+  add_test(NAME dashboard_page${suffix} COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
+    python3 ${CMAKE_CURRENT_SOURCE_DIR}/page/dashboard_test.py $<TARGET_FILE:vecwell> ${mode})
+  set_tests_properties(dashboard_page${suffix} PROPERTIES LABELS unit TIMEOUT 600 SKIP_RETURN_CODE 77)
+endforeach()
+
 add_test(NAME code_rules COMMAND ${CMAKE_COMMAND} -E env python3 ${PROJECT_SOURCE_DIR}/tools/check_rules.py)
 set_tests_properties(code_rules PROPERTIES LABELS unit)
