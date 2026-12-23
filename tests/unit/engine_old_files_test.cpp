@@ -1,5 +1,6 @@
 // Old files can hold deleted rows. When the disk refuses to delete one, the engine tries again by
 // itself, also when nobody writes any more (docs/DESIGN.md sections 8 and 12).
+#include <algorithm>
 #include <atomic>
 
 #include "engine_test_bench.h"

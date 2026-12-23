@@ -69,7 +69,8 @@ struct RealBench {
   }
   void put(std::vector<Row> rows) {
     const auto view = committer().view().get();
-    commit(must(make_put(*view->snapshot.collections.at("docs")->schema, std::move(rows))));
+    RequestMemory memory(shared);
+    commit(must(make_put(*view->snapshot.collections.at("docs")->schema, std::move(rows), memory)));
   }
 
   TempFolder folder;

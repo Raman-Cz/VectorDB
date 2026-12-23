@@ -3,6 +3,7 @@
 // not a part of these tests.
 #pragma once
 
+#include <algorithm>
 #include <memory>
 
 #include "engine/segment.h"

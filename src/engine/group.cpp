@@ -28,8 +28,7 @@ Status check_count(size_t rows) {
 }
 
 // Moves the parts of a prepared row to the places where a put needs them.
-void append_row(PreparedRow row, PutRows& request, std::vector<Words>& words, uint64_t& memory) {
-  memory += Memtable::memory_needed(row);
+void append_row(PreparedRow row, PutRows& request, std::vector<Words>& words) {
   request.rows.push_back(std::move(row.stored));
   words.push_back(std::move(row.words));
 }
@@ -49,7 +48,37 @@ bool changes_schema(const Call& call) {
 
 // --- On the caller's thread ---
 
-Result<PutCall> make_put(const store::Schema& schema, std::vector<Row> rows) {
+uint64_t text_bytes(const Row& row) {
+  uint64_t bytes = 0;
+  for (const auto& [name, text] : row.texts) bytes += text.size();
+  return bytes;
+}
+
+uint64_t vector_bytes(const Row& row) {
+  uint64_t bytes = 0;
+  for (const auto& [name, values] : row.vectors) bytes += values.size() * sizeof(float);
+  return bytes;
+}
+
+// The new parts of a change, without its words.
+uint64_t new_text_bytes(const auto& texts) {
+  uint64_t bytes = 0;
+  for (const auto& [name, text] : texts) bytes += text.has_value() ? text->size() : 0;
+  return bytes;
+}
+uint64_t new_vector_bytes(const auto& vectors) {
+  uint64_t bytes = 0;
+  for (const auto& [name, values] : vectors) bytes += values.has_value() ? values->size() * sizeof(float) : 0;
+  return bytes;
+}
+
+uint64_t heap_bytes(const text::Counted& counted) {
+  uint64_t bytes = counted.words.capacity() * sizeof(text::WordCount);
+  for (const text::WordCount& item : counted.words) bytes += item.word.capacity() < sizeof(std::string) ? 0 : item.word.capacity() + 1;
+  return bytes;
+}
+
+Result<PutCall> make_put(const store::Schema& schema, std::vector<Row> rows, RequestMemory& memory) {
   VW_TRY(check_count(rows.size()));
   // If an id occurs twice, the last row wins.
   std::map<std::string_view, size_t> last;
@@ -62,8 +91,13 @@ Result<PutCall> make_put(const store::Schema& schema, std::vector<Row> rows) {
   call.version = schema.version;
   call.request.collection = schema.collection;
   for (size_t i = 0; i < rows.size(); ++i) {
+    memory.before_row(text_bytes(rows[i]), vector_bytes(rows[i]));
     VW_ASSIGN(PreparedRow row, prepare_row(schema, std::move(rows[i])));
-    if (wins[i]) append_row(std::move(row), call.request, call.words, call.memory);
+    if (!wins[i]) continue;  // the next row takes over its estimate
+    const uint64_t needed = Memtable::memory_needed(row);
+    memory.after_row(needed, stored_bytes(row.stored));  // `stored` is a second copy
+    call.memory += needed;
+    append_row(std::move(row), call.request, call.words);
   }
   ByteWriter out;
   Request request = std::move(call.request);
@@ -71,19 +105,27 @@ Result<PutCall> make_put(const store::Schema& schema, std::vector<Row> rows) {
   call.request = std::move(std::get<PutRows>(request));
   call.stored = out.take();
   if (call.stored.size() > kMaxRequestBytes) return too_large(call.stored.size(), "");
+  call.reserved = memory.for_memtable();
   return call;
 }
 
-Result<SetCall> make_set(const store::Schema& schema, std::vector<RowChange> changes) {
+Result<SetCall> make_set(const store::Schema& schema, std::vector<RowChange> changes, RequestMemory& memory) {
   VW_TRY(check_count(changes.size()));
   SetCall call{schema.name, schema.collection, schema.version, {}};
   // If an id occurs twice, the last change wins, and the others have no effect.
   std::set<std::string> later;
   for (auto change = changes.rbegin(); change != changes.rend(); ++change) {
+    memory.before_row(new_text_bytes(change->texts), new_vector_bytes(change->vectors));
     VW_ASSIGN(PreparedChange prepared, prepare_change(schema, std::move(*change)));
-    if (later.insert(prepared.id).second) call.changes.push_back(std::move(prepared));
+    if (!later.insert(prepared.id).second) continue;
+    uint64_t bytes = new_text_bytes(prepared.texts) + new_vector_bytes(prepared.vectors);
+    for (const auto& [field, words] : prepared.words) bytes += heap_bytes(words);
+    memory.after_row(0, bytes);
+    call.changes.push_back(std::move(prepared));
   }
   std::ranges::reverse(call.changes);
+  // Nothing goes to the memtable now. But if the budget is full, the committer needs all that is left.
+  static_cast<void>(memory.for_memtable());
   return call;
 }
 
@@ -103,13 +145,19 @@ uint64_t waiting_bytes(const Call& call) {
     uint64_t bytes = kSmall;
     for (const PreparedChange& change : set->changes) {
       bytes += kSmall;
-      for (const auto& [field, values] : change.vectors) bytes += values.has_value() ? values->size() * sizeof(float) : 0;
-      for (const auto& [field, text] : change.texts) bytes += text.has_value() ? 2 * text->size() : 0;
+      bytes += new_vector_bytes(change.vectors) + 2 * new_text_bytes(change.texts);
     }
     return bytes;
   }
   if (const auto* remove = std::get_if<RemoveCall>(&call)) return kSmall + remove->ids.size() * (sizeof(std::string) + 32);
   return kSmall;
+}
+
+uint64_t stored_bytes(const StoredRow& row) {
+  uint64_t bytes = row.id.size() + row.metadata.size();
+  for (const StoredVector& vector : row.vectors) bytes += vector.values.size() * sizeof(float);
+  for (const StoredText& text : row.texts) bytes += text.text.size();
+  return bytes;
 }
 
 bool is_delete(const Call& call) {
@@ -141,6 +189,13 @@ Status Group::check_disk(const Call& call, uint64_t bytes) const {
                                         std::to_string(needed) + ", and " + std::to_string(must_stay) + " must stay free"};
 }
 
+Status Group::reserve(uint64_t bytes, Reservation& memory) {
+  auto more = shared_.budget->reserve(bytes, shared_.kept_free());
+  memory_is_short_ = memory_is_short_ || !more.ok();
+  if (more.ok()) memory.merge(std::move(more).value());
+  return more.status();
+}
+
 Result<bool> Group::offer(Call& call) {
   if (must_wait(call)) return false;
   auto evaluated = std::visit([&](auto& one) { return evaluate(one); }, call);
@@ -158,11 +213,7 @@ Result<bool> Group::offer(Call& call) {
   if (std::holds_alternative<SetCall>(call) && !entries_.empty() && payload_.size() + bytes > kGroupBytes) return false;
   VW_TRY(check_disk(call, bytes));
   Entry entry;
-  if (evaluated->memory > 0) {
-    auto memory = shared_.budget->reserve(evaluated->memory, shared_.kept_free());
-    memory_is_short_ = memory_is_short_ || !memory.ok();
-    VW_ASSIGN(entry.memory, std::move(memory));
-  }
+  entry.memory = std::move(evaluated->memory);
   entry.change = std::move(evaluated->change);
   entry.result = std::move(evaluated->result);
   entries_.push_back(std::move(entry));
@@ -212,9 +263,10 @@ Result<Group::Evaluated> Group::evaluate(PutCall& call) {
     }
   }
   Evaluated out;
+  out.memory = std::move(call.reserved);
+  if (out.memory.bytes() < call.memory) VW_TRY(reserve(call.memory - out.memory.bytes(), out.memory));
   out.change = {std::move(call.request), std::move(call.words)};
   out.stored = std::move(call.stored);
-  out.memory = call.memory;
   return out;
 }
 
@@ -226,6 +278,7 @@ Result<Group::Evaluated> Group::evaluate(SetCall& call) {
   }
   Evaluated out;
   PutRows request{call.number, {}};
+  uint64_t bytes = 0;
   for (const PreparedChange& change : call.changes) {
     const auto place = State::locate(*found, change.id);
     if (!place.has_value()) {
@@ -236,7 +289,14 @@ Result<Group::Evaluated> Group::evaluate(SetCall& call) {
     row.apply(change);
     VW_ASSIGN(PreparedRow complete, std::move(row).finish(schema));
     if (schema.version != call.version) VW_TRY(check_row(schema, complete.stored));
-    append_row(std::move(complete), request, out.change.words, out.memory);
+    // A small set can name 40 GB of texts, and every other writer waits while this loop runs.
+    bytes += stored_bytes(complete.stored);
+    if (bytes > kMaxRequestBytes && !VW_PLANT("engine.large_set_is_read_completely")) {
+      return too_large(bytes, ", and " + std::to_string(request.rows.size() + 1) + " of its " + std::to_string(call.changes.size()) +
+                                  " rows pass it. Split it into smaller requests");
+    }
+    VW_TRY(reserve(Memtable::memory_needed(complete), out.memory));
+    append_row(std::move(complete), request, out.change.words);
   }
   out.result.changed = request.rows.size();
   out.change.request = std::move(request);

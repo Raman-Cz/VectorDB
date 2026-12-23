@@ -1,5 +1,7 @@
 // Damaged logs. The small ones try every bit, every length and every combination, and the test
 // lists the allowed result from the rules. The random ones compare with the simple reference.
+#include <algorithm>
+
 #include "wal_test_engine.h"
 
 using namespace vw;

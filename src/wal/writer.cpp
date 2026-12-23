@@ -1,5 +1,6 @@
-// LogWriter. Each function that touches the disk sets `failed_` first and clears it only at the
-// end. No early return can then leave a writer that goes on after an error.
+// LogWriter. Each function sets `failed_` before it touches the disk and clears it only at the end.
+// No early return can then leave a writer that goes on after an error.
+#include <new>
 #include <utility>
 
 #include "base/plant.h"
@@ -68,26 +69,37 @@ Status LogWriter::usable() const {
 
 Result<uint64_t> LogWriter::append(uint32_t count, uint64_t first_seq, uint64_t time_ms, ByteSpan payload) {
   VW_TRY(usable());
-  failed_ = !VW_PLANT("wal.goes_on_after_failed_write");
-  if (count == 0) return invalid("a group needs at least one request");
+  if (count == 0) return refuse(invalid("a group needs at least one request"));
   return write_group({.count = count, .first_seq = first_seq, .time_ms = time_ms}, payload);
 }
 
-// The caller has set failed_. This function clears it if the whole group was written.
+// A request that can never work is a mistake of the engine. After it, the log takes no more groups.
+Status LogWriter::refuse(Status mistake) {
+  failed_ = true;
+  return mistake;
+}
+
 Result<uint64_t> LogWriter::write_group(GroupHeader header, ByteSpan payload) {
   if (payload.size() > kMaxPayload) {
-    return Status(Code::kTooLarge, "a group has " + std::to_string(payload.size()) + " bytes, the limit is " +
-                                       std::to_string(kMaxPayload));
+    return refuse({Code::kTooLarge, "a group has " + std::to_string(payload.size()) + " bytes, the limit is " +
+                                        std::to_string(kMaxPayload)});
   }
-  if (next_group_ > kLastGroup) return Status(Code::kInternal, "no group number is left");
+  if (next_group_ > kLastGroup) return refuse({Code::kInternal, "no group number is left"});
   if (round_up_to_block(kGroupHeaderSize + payload.size()) > kMaxLogSize - offset_ && !VW_PLANT("wal.writer_has_no_largest_size")) {
-    return Status(Code::kInternal, log_name(number_) + " is full: a log has at most " + std::to_string(kMaxLogSize) + " bytes");
+    return refuse({Code::kInternal, log_name(number_) + " is full: a log has at most " + std::to_string(kMaxLogSize) + " bytes"});
   }
   header.epoch = epoch_;
   header.group = next_group_;
   header.durable_group = durable_group_ + (VW_PLANT("wal.durable_group_too_high") ? 1 : 0);
   const uint64_t at = offset_;
-  const Bytes group = make_group(identity_, {number_, at}, header, payload);
+  Bytes group;
+  try {
+    group = make_group(identity_, {number_, at}, header, payload);  // a copy of the whole payload
+  } catch (const std::bad_alloc&) {
+    if (VW_PLANT("wal.offset_moves_without_a_write")) offset_ += kBlockSize;
+    return Status(Code::kResourceExhausted, "out of memory");  // nothing has changed yet
+  }
+  failed_ = !VW_PLANT("wal.goes_on_after_failed_write");
   // Before the write: a group that was written in part has used up its place and its number.
   offset_ += group.size();
   ++next_group_;
@@ -116,7 +128,6 @@ Status LogWriter::seal(uint64_t next_seq, uint64_t time_ms) {
   if (last_is_seal_) return {};
   VW_TRY(sync());
   if (VW_PLANT("wal.no_seal_group")) return {};
-  failed_ = true;
   VW_TRY(write_group({.count = 0, .first_seq = next_seq, .time_ms = time_ms}, {}).status());
   return sync();
 }

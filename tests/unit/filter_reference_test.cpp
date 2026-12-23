@@ -1,5 +1,6 @@
 // Every way to run a filter against a second set of rules. An independent reviewer wrote these rules
 // from docs/API.md section 6 and filter.h, before he read any .cpp file. Keep them independent.
+#include <algorithm>
 #include <cfloat>
 #include <cmath>
 #include <limits>

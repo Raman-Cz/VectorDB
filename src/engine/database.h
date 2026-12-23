@@ -5,6 +5,8 @@
 // Design: docs/DESIGN.md. The meaning of every call: docs/API.md.
 //
 // Every call may come from many threads at once, except close() and the destructor.
+// No call throws. Without memory, the answer is kResourceExhausted. Only stats() has no such answer:
+// it is then empty, and job_error says "out of memory".
 #pragma once
 
 #include <memory>

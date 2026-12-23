@@ -131,7 +131,8 @@ void Runner::settle(size_t floor, bool damaged, const std::string& what) {
   points_ = {Point{std::move(points_[*found].state), 0, {}}};
   unknown_.reset();
   disk_safe_ = proven_ = 0;
-  must_be_read_only_ = may_be_read_only_ = read_only_ = sync_failed_ = was_full_ = disturbed_ = false;
+  must_be_read_only_ = may_be_read_only_ = read_only_ = sync_failed_ = was_full_ = no_new_file_ = disturbed_ = false;
+  flushed_seq_ = stats.flushed_seq;
   broken_logs_.clear();
   calls_while_read_only_ = 0;
   events_seen_ = call_start_ = session_start_ = fs_.event_count();
@@ -140,7 +141,9 @@ void Runner::settle(size_t floor, bool damaged, const std::string& what) {
 
   require(stats.epoch > last_epoch_, "the epoch did not rise: " + std::to_string(stats.epoch));
   last_epoch_ = stats.epoch;
-  require(!stats.read_only, "a fresh database is read-only");
+  // With threads, a fault that was planned for the open can hit the first background work instead.
+  if (config_.threads && stats.read_only && fs_.failed_since(open_start_)) may_be_read_only_ = read_only_ = true;
+  require(!stats.read_only || read_only_, "a fresh database is read-only");
   require(stats.durable_seq == stats.seq, "the recovered state is not durable: durable_seq " + std::to_string(stats.durable_seq));
   require(stats.purged_seq >= purged_seq_, "purged_seq went down");
   purged_seq_ = stats.purged_seq;
@@ -239,6 +242,7 @@ void Runner::open_through_faults(bool power, Dice& dice) {
       if (dice.chance(30)) fs_.fill_at_change_after(dice.pick(12));
       counters_.add("several faults in one open");
     }
+    open_start_ = events;
     Result<std::shared_ptr<Database>> opened = Database::open(env_, kFolder, options_);
     judge_new_folder(events);
     if (disk_.stopped()) {
@@ -279,7 +283,7 @@ void Runner::crash(Fault how, Dice& dice) {
     const bool power = again ? dice.chance(50) : how == Fault::kPowerCut;
     counters_.add(again ? "second recovery" : power ? "power cut" : "process killed");
     note(power ? "== power cut" : "== process killed");
-    if (!disk_.stopped()) disk_.crash_at(disk_.operations() + 1);
+    disk_.stop();
     db_.reset();  // the disk has stopped, so the old engine can change nothing any more
     cut(power);
     open_through_faults(power, dice);
@@ -301,7 +305,7 @@ Runner::Down Runner::shut_down(Dice& dice) {
       return {true, false};
     }
   }
-  if (!disk_.stopped()) disk_.crash_at(disk_.operations() + 1);
+  disk_.stop();
   db_.reset();
   const bool power = dice.chance(50);
   cut(power);

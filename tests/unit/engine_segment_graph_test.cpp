@@ -1,5 +1,7 @@
 // Graphs of a segment: when the search uses one, when it goes back to the scan, and which graph
 // files are refused. DESIGN.md section 9, "Planner".
+#include <algorithm>
+
 #include "base/plant.h"
 #include "engine/graph_plan.h"
 #include "engine_test_random.h"

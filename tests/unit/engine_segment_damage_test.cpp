@@ -1,5 +1,7 @@
 // Files with right checksums and wrong content, as somebody could write them on purpose. A segment
 // with a broken rule does not open. A segment that opens never makes a read leave its memory.
+#include <algorithm>
+
 #include "engine_test_random.h"
 #include "store_test_files.h"
 

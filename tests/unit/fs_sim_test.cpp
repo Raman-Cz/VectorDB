@@ -202,3 +202,17 @@ TEST_CASE("only one owner can hold the folder, and a crash frees it") {
   lock.reset();  // the lock of the dead process must not free the new one
   CHECK_CODE(fs.lock("db", "third").status(), Code::kLocked);
 }
+
+TEST_CASE("stop() ends all work at once, until the machine starts again") {
+  SimFs fs(1);
+  REQUIRE_OK(fs.create_folder("db"));
+  auto file = must(fs.create("db/a"));
+  const uint64_t before = fs.operations();
+  fs.stop();
+  CHECK(fs.stopped());
+  CHECK_CODE(file->write_at(0, bytes_of("x")), Code::kIoError);
+  CHECK_CODE(fs.remove("db/a"), Code::kIoError);
+  CHECK(fs.trace().size() == before);  // the disk has seen nothing of it
+  fs.process_kill();
+  CHECK(fs.remove("db/a").ok());
+}

@@ -8,6 +8,7 @@
 //   group was read before. Without this rule, a pure crash can cause a refusal.
 #pragma once
 
+#include <algorithm>
 #include <map>
 #include <optional>
 #include <string>

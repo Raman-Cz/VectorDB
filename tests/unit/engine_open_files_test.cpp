@@ -7,6 +7,7 @@
 
 #include "engine_test_bench.h"
 #include "engine_test_counting_fs.h"
+#include "engine_test_gate.h"
 #include "engine_test_threaded.h"
 #include "engine_test_world.h"
 
@@ -116,6 +117,27 @@ TEST_CASE("without an old snapshot the file of a replaced segment goes at once")
   REQUIRE_OK(bench.committer().publish_job(bench.build_next_job()));
   CHECK_FALSE(bench.in_folder(old_file));
   CHECK(bench.shared.unused.empty());
+}
+
+TEST_CASE("a text whose file cannot be opened now is an error of that call alone") {
+  GateMachine m;
+  must(m.db->put("docs", {numbered_row("a", 1)}));
+  must(m.db->flush());
+  int opened = 0;
+  m.fs.set([&](const std::string& what, const std::string&) {
+    if (what != "open_read") return Status();
+    ++opened;
+    return Status(Code::kIoError, "too many open files");
+  });
+  CHECK_CODE(m.db->get("docs", {"a"}, kAll).status(), Code::kIoError);
+  CHECK(opened == 1);
+  const Include no_texts = {.vectors = true, .texts = false, .metadata = true};
+  CHECK(must(m.db->get("docs", {"a"}, no_texts)).rows.size() == 1);  // needs no file
+  CHECK(opened == 1);
+  CHECK_FALSE(m.db->stats().read_only);
+  m.fs.open_all();
+  CHECK(must(m.db->get("docs", {"a"}, kAll)).rows.at(0).texts.at("body") == "word1 all");
+  must(m.db->put("docs", {numbered_row("b", 2)}));
 }
 
 TEST_CASE("a text whose file is gone is damage with the name of the file, and never a wrong text") {

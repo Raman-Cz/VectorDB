@@ -55,6 +55,9 @@ class SimFs final : public Fs {
   // The disk stops at operation `number`. That operation may have happened, in part or fully.
   // Every later call fails until power_cut() or process_kill().
   void crash_at(uint64_t number);
+  // The disk stops now, between two operations. A test that cuts the power calls this first and then
+  // ends its old program. Without that, threads of the old program could still remove files of the new one.
+  void stop();
   // Both add to one list: the operation with this number fails, of any kind. A failed write or sync
   // may have happened in part. A later sync reports success although the data is gone, as real
   // systems do. A failed name change did not happen, but create_or_replace may have lost the old file.
@@ -67,7 +70,8 @@ class SimFs final : public Fs {
   void set_capacity(uint64_t bytes);
   void set_unreadable(const std::string& path, bool unreadable);  // read_at of this file fails
 
-  // --- What happens to the machine. Open files stay valid objects, but every call on them fails. ---
+  // --- What happens to the machine. Open files stay valid objects, but every call on them fails.
+  // Names do not know who uses them, so no thread of the old program may run any more: see stop(). ---
   void power_cut();     // keeps only what was safe, plus a random part of the rest
   void process_kill();  // keeps everything that was written
 

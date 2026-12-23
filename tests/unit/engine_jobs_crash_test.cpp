@@ -181,7 +181,7 @@ TEST_CASE("after a failed sync or write of a merge or purge, nothing is written,
           CHECK_CODE(m.db->run_step(Step::kMergePublish), Code::kReadOnly);
           CHECK(m.db->possible_steps().empty());
           CHECK(contents(*m.db) == before);
-          REQUIRE_OK(m.db->close());
+          CHECK_CODE(m.db->close(), Code::kReadOnly);
           CHECK(m.fs.operations() == operations);
         }
         m.power_cut();

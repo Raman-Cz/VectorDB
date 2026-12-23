@@ -1,3 +1,5 @@
+#include <algorithm>
+
 #include "index_test_data.h"
 
 using namespace vw;

@@ -13,6 +13,7 @@ These rules hold for every person and every agent that writes code here. The bui
 ## Safety
 
 6. **Errors (checked):** core code returns `Status` or `Result<T>`. Both are `[[nodiscard]]`, so the compiler reports an ignored error. Core code throws nothing.
+   Only the thread pool (`src/base/thread_pool.cpp`) passes on an exception, and `std::bad_alloc` is the only one we expect.
    `service` catches JSON exceptions. `capi` and `server` catch everything at the edge.
 7. **Ownership:** no `new`, no `delete`, no raw pointer that owns memory. A snapshot keeps its files alive with a shared pointer.
 8. **Reading bytes:** only the bounds-checked reader in `base` parses stored bytes. After a checksum passes, still check every offset, length, count and row number before use.

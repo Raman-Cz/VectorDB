@@ -1,5 +1,6 @@
 // Segments on a disk that fails or loses power, readers in many threads, and the memory that a
 // hostile file can ask for.
+#include <algorithm>
 #include <atomic>
 #include <limits>
 #include <map>
