@@ -182,6 +182,7 @@ class Opening {
     opened_.report.dropped_file = report->dropped_file;
     opened_.report.dropped_at = report->dropped_at;
     opened_.report.dropped_bytes = report->dropped_bytes;
+    opened_.report.clean_end = ended_with_a_close(manifest_, report.value());
     return {};
   }
 
@@ -193,6 +194,7 @@ class Opening {
       VW_ASSIGN(const uint64_t size, file->size());
       if (size > kBlockSize) return damaged(wal::log_name(number) + " holds requests, but the manifest says that there is no log yet");
     }
+    opened_.report.clean_end = true;  // without a log, no request was ever accepted
     return {};
   }
 
@@ -314,6 +316,10 @@ Result<Opened> open_folder(Shared& shared) {
   // The next open starts from the disk again. So a change without memory is only a failed try here.
   if (opened.status().code() == Code::kOutcomeUnknown) return no_memory();
   return opened;
+}
+
+bool ended_with_a_close(const store::Manifest& manifest, const wal::LogReport& report) {
+  return report.clean_end && report.next_group == manifest.durable_group + 1;
 }
 
 Status try_open(Shared& shared, const std::function<void(const State&)>& look) { return Opening(shared).only_read(look); }

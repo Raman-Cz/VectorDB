@@ -93,9 +93,10 @@ class Committer {
   bool can_seal_log() const { return groups_since_seal_ > 0; }
   Status sync_log();
   Status seal_log();
-  // For a close. It seals also a log without any group: a header alone looks the same as a log that
-  // has lost its groups.
-  Status end_log();
+  // For a close, when no thread runs any more. Seals the log, also one without any group. Then the
+  // manifest names this seal. So a log that loses its end later is damaged at the next open, and not
+  // only shorter.
+  Status close_log();
   // Runs the timed sync, the seal and the deletes that were refused, if their time has come.
   Status run_timers();
   std::optional<uint64_t> ms_until_timer() const;
@@ -170,7 +171,8 @@ class Committer {
   Status write_group(Group& group, std::vector<Waiting*>& members, bool sync);
   Status log_and_apply(Group& group, const std::vector<Waiting*>& members, bool sync, std::vector<WriteResult>& results);
   void publish_view();
-  Status publish_manifest(store::Manifest next);
+  Status end_log();
+  Status publish_manifest(store::Manifest next, bool at_close = false);
   store::Manifest manifest_after(FlushResult& flush);  // copies the new marks into the files first
   Status install_flush(FlushResult& flush);
   void delete_logs_before(uint64_t number);
@@ -196,6 +198,7 @@ class Committer {
   std::deque<std::shared_ptr<const SealedSet>> sealed_;  // from old to new
   uint64_t last_sealed_seq_ = 0;
   uint64_t groups_since_seal_ = 0;   // groups in the current log after its last seal
+  std::optional<uint64_t> last_seal_;  // its group number, in any log of this run
   uint64_t unsynced_since_ms_ = 0;   // steady clock
   uint64_t last_write_ms_ = 0;       // steady clock
   uint64_t delete_again_ms_ = 0;     // steady clock

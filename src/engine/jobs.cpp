@@ -46,7 +46,7 @@ Status Jobs::stop() {
   // Files that were built and not published are orphans. The next open deletes them.
   // An `os` write has got its answer already. This is the last chance to say that it may be lost.
   if (shared_.health.read_only()) return VW_PLANT("engine.close_hides_the_error") ? Status() : shared_.health.error();
-  return VW_PLANT("engine.close_leaves_a_log_without_seal") ? committer_->seal_log() : committer_->end_log();
+  return VW_PLANT("engine.close_leaves_a_log_without_seal") ? committer_->seal_log() : committer_->close_log();
 }
 
 // --- Callers ---

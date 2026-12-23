@@ -139,7 +139,7 @@ class FolderChecker {
       notes_.push_back(read->dropped_file + ": the end is torn from byte " + std::to_string(read->dropped_at) + " on, as a crash leaves it. An open drops " +
                        count_of(read->dropped_bytes, "byte") + ". Nothing shows that a write in them was confirmed");
     }
-    if (!read->clean_end && !VW_PLANT("engine.open_end_not_noted")) note_open_end(seq);
+    if (!ended_with_a_close(manifest, read.value()) && !VW_PLANT("engine.open_end_not_noted")) note_open_end(seq);
   }
 
   void list_bad_groups(const store::Manifest& manifest, const wal::Identity& identity) {

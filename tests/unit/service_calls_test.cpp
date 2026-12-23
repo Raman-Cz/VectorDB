@@ -279,7 +279,7 @@ TEST_CASE("API 7: stats, health and flush") {
   world.ask_text("rows/put", kPutExample);
   const json stats = world.ask("stats");
   check_has(stats, {{"state", "ready"}, {"seq", 2}, {"durable_seq", 2}, {"purged_seq", 0}, {"job_error", nullptr}, {"old_files", 0}});
-  CHECK(stats.at("recovery") == json::parse(R"({"replayed_requests": 0, "dropped_bytes": 0, "removed_orphans": 0, "damaged_graphs": 0})"));
+  CHECK(stats.at("recovery") == json::parse(R"({"clean_end": true, "replayed_requests": 0, "dropped_bytes": 0, "removed_orphans": 0, "damaged_graphs": 0})"));
   CHECK(stats.at("memory").at("used").get<uint64_t>() > 0);
   CHECK(stats.at("memory").at("budget") == world.options.memory_budget);
   CHECK(stats.at("collections").at("docs") == json::parse(R"({"rows": 1, "deleted_rows": 0, "segments": 0, "graphs": 0,

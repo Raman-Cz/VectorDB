@@ -25,6 +25,10 @@ struct Opened {
 // nothing was written or deleted.
 Result<Opened> open_folder(Shared& shared);
 
+// The last run ended with a close, and its log is complete. Only a close names the last seal of the
+// log in the manifest.
+bool ended_with_a_close(const store::Manifest& manifest, const wal::LogReport& report);
+
 // The steps of open_folder() that only read. An error is the one that open_folder() would give for
 // these files. Writes nothing, also not in an empty folder. `look` sees the state twice: with the
 // rows of the segments alone, and after all requests of the logs. After an error, it sees less.
