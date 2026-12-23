@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -68,6 +69,11 @@ void write_request(ByteWriter& out, const Request& request);
 
 // Reads the payload of one group. It must hold exactly `count` requests and nothing else.
 // Any fault is kDamaged.
+// `take` gets each request before the next one is read: a group of 64 MiB can hold 7 million small
+// requests, and all together they need 17 times its size. A fault can come after `take` has seen the
+// requests before it. An error of `take` ends the reading and is returned.
+Status for_each_request(ByteSpan payload, uint32_t count, const std::function<Status(Request)>& take);
+// All at once.
 Result<std::vector<Request>> read_requests(ByteSpan payload, uint32_t count);
 
 }  // namespace vw

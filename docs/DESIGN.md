@@ -157,6 +157,8 @@ MANIFEST             the list of live files and marks
 - Files are created with "must be new" and "do not follow links". `MANIFEST.tmp` is the only name that is used again: the old file is removed first, and then a new one is created. The old file is never emptied in place, because it could be a second name of `MANIFEST`.
 - **File numbers are never reused.** The next number is one above the highest number in the manifest **and** in the folder.
 
+**A folder that moves.** A user can move the folder of an open database and put a restored copy in its place. Open files stay the same then, but every name leads into the other folder. The next `MANIFEST` would destroy the copy. So the engine asks whether `LOCK` at its path is still the file that it holds (same device and file number). It asks before each group of writes, before it creates, renames or removes a file, and before each folder sync. If the answer is no, the engine is read-only and changes no name any more, also not at the close. One question takes about 1 microsecond.
+
 **Container** for segments, graphs and the manifest:
 - a 4096-byte header: magic, kind, format version, reader and writer flags, database id, file number, key id (0 now) and CRC32C;
 - sections that start on 64-byte boundaries;
@@ -238,9 +240,16 @@ One flush runs at a time, in order. At most 2 sealed memtables wait. If the curr
 **Memory budget.** One budget covers memtables, segments, graphs, merges and flushes. It keeps space for one merge of the largest size, and for deletes, before it accepts other writes.
 - **A new segment is written one part at a time.** The writer asks for a text, a vector field or an index when it needs it. So a build holds one vector field and one text at most, and not the whole segment.
 - **Before a merge starts, it reserves the memory for the new segment and for the work.** Without that memory it does not start. `job_error` in the stats says why, and the merge is tried again later.
+- **A rewrite that removes deleted data does not wait for memory.** That is a rewrite of a purge, or one that the purge age or a dropped field asks for. It goes above the budget if it must, and `memory_used` in the stats shows it. Only one runs at a time (D34).
 - **A flush counts its memory in the same way, but it never waits.** It is the way to get memory back.
 
 **Requests that wait.** The words of a row take up to 24 times the bytes of its text for a moment, and up to 47 times for Chinese signs. So a put or set reserves an estimate (48 times) before it cuts the words of a row, and then keeps only what the row really needs, until its answer. If the budget has no room for that, the request is not refused yet. Only one such request at a time goes on without a reservation, and the committer then asks the budget for its exact size. So all callers together hold at most the budget plus one request.
+
+**No memory.** An allocation can fail at any place. No exception leaves a public call or a thread, and the program goes on.
+- Before the group is written to the log, nothing has changed. Its callers get `resource_exhausted`, and the engine goes on.
+- After that write, the group is a fact, so nobody can refuse it. If the change in memory then fails, log and memory differ. The callers get `outcome_unknown`, nothing of the group is published, and the engine is read-only until it is reopened. The same is true for a publish of the manifest that is cut short.
+- A flush, a merge, a graph build or a purge step without memory counts like a full disk: its new files are deleted, and it runs again later. If even the name of such a file finds no memory, the file stays until the next purge or the next open.
+- An open that fails has changed nothing that the next open cannot finish, so it is always `resource_exhausted`.
 
 In memory: ids, metadata, keyword index, full vectors, codes and graphs. Text is read from the file when needed. The file is open only during that read (D33).
 
@@ -296,7 +305,7 @@ A filter asks the time limit while it runs. After a stop, only rows that were ch
 
 **Purge** is a job in the merge queue, so no merge runs at the same time.
 1. Flush.
-2. Rewrite every segment that holds a marked row or a dropped field.
+2. Rewrite every segment that holds a marked row or a dropped field. A full memory budget does not stop this (section 8). A full disk or a failed read does: `job_error` says so, and the part is tried again.
 3. Publish with `purge started` up to the seq **of the flush in step 1**.
 4. Wait until no search, backup or waiting sample uses the old files. Delete them and the old logs. Sync the folder.
 5. Check that every data file in the folder is listed in the manifest, or belongs to a flush that is running now. Otherwise wait and check again.
@@ -350,8 +359,10 @@ Both checks also look for an id that is visible in two places of one collection.
 - After a power cut, some drives report a read error for a block that they were writing. The database then refuses to open, because a read error can also hide confirmed data. `salvage` reads the rest.
 - A file that somebody else wrote with correct checksums can hold an index that does not fit its rows. This can give wrong answers, but no access outside of memory. The check command compares the index with the rows.
 - If other programs fill the disk, an open can fail, because it must write the rows of the log. No data is lost. Free some space and open again.
+- `salvage` reads a whole log group at once. A group of 64 MiB with millions of tiny requests needs about 1.1 GiB of memory there. The open and the check read one request at a time.
 - A backup has the same database id and file numbers as the original. Do not copy single files from one folder to the other.
 - Do not place the folder in a synced or network folder.
+- Close the database before you move its folder. The engine notices a moved or exchanged folder, but a gap of some microseconds stays between its question and the change of the name after it.
 - The server reads the head of a request with a thread of its own. A client that sends half a head, or that sends many requests and reads no answer, holds this thread for up to 5 s. 200 such clients at once can delay everybody, also `health` and `stats`. The HTTP library has no way to limit this.
 - Idle connections hold no thread, but each one needs an open file. Connections may use half of the files of the process. Above that, the server closes a new connection at once, and it does not close an idle one early, because the HTTP library cannot do this. Idle ones end after 5 s.
 - After a refusal, the server reads and drops the rest of the request for up to 2 s and 64 MiB, for at most 64 connections at once. Without this, a client that sends everything before it reads would lose the refusal. The HTTP library refuses a broken head by itself, and then this time is 0.1 s.

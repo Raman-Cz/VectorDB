@@ -3,6 +3,7 @@
 #include <utility>
 
 #include "base/plant.h"
+#include "engine/no_throw.h"
 
 namespace vw {
 namespace {
@@ -10,6 +11,28 @@ namespace {
 void give_up(Shared& shared, uint64_t number) {
   if (VW_PLANT("engine.graph_file_stays")) return;
   shared.unused.add(store::file_name(store::FileKind::kGraph, number));
+}
+
+// Sets `number` directly before the file begins.
+Result<GraphResult> write_and_open(Shared& shared, GraphBuild& work, const Bytes& graph, uint64_t& number) {
+  number = shared.take_file_number();
+  GraphResult out;
+  out.number = number;
+  const auto written = write_graph_file(shared.env.fs, shared.folder, shared.database_id, number, graph);
+  if (!written.ok()) {
+    if (written.status().code() != Code::kResourceExhausted) shared.health.stop_writing(written.status());
+    return written.status();
+  }
+  auto file = work.segment.file->with_graph(shared.env.fs, shared.folder, work.field, number);
+  if (!file.ok()) return file.status().with_context("read a new graph again");  // only a read has failed
+  out.segment = work.segment;
+  out.segment.file = std::move(file).value();
+  out.segment.entry.graphs[work.field] = number;
+  const uint64_t all = out.segment.file->memory_bytes();
+  const uint64_t rows = work.segment.memory->bytes.bytes();
+  out.segment.graph_memory = std::make_shared<const Share>(Share{shared.budget, shared.budget->force(all > rows ? all - rows : 0)});
+  out.work = std::move(work);
+  return out;
 }
 
 }  // namespace
@@ -39,30 +62,11 @@ Result<GraphResult> build_graph(Shared& shared, GraphBuild work, const std::atom
   }
   VW_ASSIGN(const Bytes graph, work.segment.file->build_graph(work.field, shared.pool, &cancel));
   if (shared.health.read_only()) return shared.health.error();
-  GraphResult out;
-  out.number = shared.take_file_number();
-  const auto written = write_graph_file(shared.env.fs, shared.folder, shared.database_id, out.number, graph);
-  if (!written.ok()) {
-    if (written.status().code() == Code::kResourceExhausted) {
-      give_up(shared, out.number);
-    } else {
-      shared.health.stop_writing(written.status());
-    }
-    return written.status();
-  }
-  auto file = work.segment.file->with_graph(shared.env.fs, shared.folder, work.field, out.number);
-  if (!file.ok()) {  // only a read has failed, so the file can go
-    give_up(shared, out.number);
-    return file.status().with_context("read a new graph again");
-  }
-  out.segment = work.segment;
-  out.segment.file = std::move(file).value();
-  out.segment.entry.graphs[work.field] = out.number;
-  const uint64_t all = out.segment.file->memory_bytes();
-  const uint64_t rows = work.segment.memory->bytes.bytes();
-  out.segment.graph_memory = std::make_shared<const Share>(Share{shared.budget, shared.budget->force(all > rows ? all - rows : 0)});
-  out.work = std::move(work);
-  return out;
+  uint64_t number = 0;
+  auto built = no_throw([&] { return write_and_open(shared, work, graph, number); });
+  // After a failed write or sync nothing may be deleted any more.
+  if (!built.ok() && number != 0 && !shared.health.read_only()) give_up(shared, number);
+  return built;
 }
 
 void discard(Shared& shared, const GraphResult& result) { give_up(shared, result.number); }

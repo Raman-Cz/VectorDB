@@ -176,7 +176,7 @@ struct Stats {
   uint64_t flushed_seq = 0;
   uint64_t purged_seq = 0;
   uint64_t epoch = 0;
-  uint64_t memory_used = 0;
+  uint64_t memory_used = 0;  // can be above the budget: a flush and a purge never wait for memory
   uint64_t memory_budget = 0;
   uint64_t waiting_memtables = 0;
   std::string job_error;  // of the last merge, graph build or purge step; empty if it worked

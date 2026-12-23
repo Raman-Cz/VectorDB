@@ -106,7 +106,11 @@ TEST_CASE("an open that runs out of memory gives an error, and the folder can be
     const auto first = open_with_limit(m.env, m.options);
     REQUIRE(first.has_value());
     CHECK(calls > 0);
-    CHECK_CODE(*first, Code::kResourceExhausted);
+    if (where == "remove") {
+      REQUIRE_OK(*first);  // an old file that stays is no reason to fail
+    } else {
+      CHECK_CODE(*first, Code::kResourceExhausted);
+    }
     m.fs.open_all();
     const auto second = open_with_limit(m.env, m.options);
     REQUIRE(second.has_value());

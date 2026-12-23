@@ -1,6 +1,8 @@
 // The one part that changes the database: it writes the log, applies requests and publishes files.
 // Promise: a caller gets its answer after its level is reached, and never before. After a failed
-// write of the log or a failed sync, nothing is written, published or deleted any more.
+// write of the log or a failed sync, nothing is written, published or deleted any more. No function
+// here throws. Without memory it changes nothing and returns kResourceExhausted, or, in the middle
+// of a change, it ends the writing.
 // Design: docs/DESIGN.md sections 4, 5 (rotation, seal), 6 (publishing), 8 (merge) and 12 (purge).
 // The part for merges and purges is in committer_jobs.cpp.
 //
@@ -22,6 +24,7 @@
 #include <vector>
 
 #include "engine/group.h"
+#include "engine/no_throw.h"
 #include "engine/state.h"
 #include "store/manifest.h"
 #include "wal/wal.h"
@@ -41,10 +44,11 @@ struct Waiting {
       : call(std::move(the_call)), level(the_level), bytes(waiting_bytes(call)) {}
   // The caller can go on, and end this object, before set_value() has returned. So the promise
   // moves out first.
-  void finish(Result<WriteResult> result) {
+  void finish(Result<WriteResult> result) noexcept {
     std::promise<Result<WriteResult>> last = std::move(answer);
     last.set_value(std::move(result));
   }
+  void refuse(const Status& status) noexcept { finish(copy_of(status)); }
   Call call;
   const Durability level;
   const uint64_t bytes;
@@ -157,24 +161,31 @@ class Committer {
  private:
   Status check_health() const { return shared_.health.read_only() ? shared_.health.error() : Status(); }
   // Remembers an error after which nobody may write.
-  Status stop_on(const Status& error);
+  Status stop_on(const Status& error) noexcept;
   bool memtable_is_full() const;
   // The last flush had no space for a file, or could not create one.
   bool flush_needs_space() const { return flush_error_.code() == Code::kResourceExhausted; }
-  void write_group(Group& group, const std::vector<Waiting*>& members, bool sync);
+  // Takes calls from `waiting` into the group. `members` are those that still need an answer.
+  Status fill_group(std::deque<Waiting*>& waiting, Group& group, std::vector<Waiting*>& members, bool& sync);
+  Status write_group(Group& group, std::vector<Waiting*>& members, bool sync);
+  Status log_and_apply(Group& group, const std::vector<Waiting*>& members, bool sync, std::vector<WriteResult>& results);
   void publish_view();
   Status publish_manifest(store::Manifest next);
+  store::Manifest manifest_after(FlushResult& flush);  // copies the new marks into the files first
+  Status install_flush(FlushResult& flush);
+  void delete_logs_before(uint64_t number);
   // The files of these segments can go. Snapshots may still use them.
   void retire(std::vector<LiveSegment> gone);
   bool may_try(uint64_t segment) const;
-  Rewrite rewrite_of(const Collection& collection, std::vector<LiveSegment> sources) const;
+  Rewrite rewrite_of(const Collection& collection, std::vector<LiveSegment> sources, bool must_go) const;
   void begin_purge();
+  Status start_purge();
   std::optional<Rewrite> next_purge_part();
-  Status publish_part(RewriteResult result);
-  Status publish_part(GraphResult result);
-  Status publish_or_discard(store::Manifest next, const std::function<void()>& discard_files);
+  std::optional<Job> choose_job();
+  Status publish_part(RewriteResult& result);
+  Status publish_part(GraphResult& result);
   Status complete_purge();
-  Status check_folder() const;
+  Status check_folder();
 
   Shared& shared_;
   const uint64_t first_new_file_;  // files with a lower number are from before this open

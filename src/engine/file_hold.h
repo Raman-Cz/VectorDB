@@ -23,13 +23,15 @@ namespace vw {
 // A set of file names. A name can be in it several times, for example for two holds.
 class HeldNames {
  public:
+  // Without memory, it adds none of them.
   void add(const std::vector<std::string>& names);
   void release(const std::vector<std::string>& names);
+  void release(const std::string& name);
   bool contains(const std::string& name) const;
 
  private:
   mutable std::mutex mutex_;  // protects counts_
-  std::map<std::string, uint64_t> counts_;
+  std::map<std::string, uint64_t> counts_;  // 0: as if the name were not there
 };
 
 struct LogPart {

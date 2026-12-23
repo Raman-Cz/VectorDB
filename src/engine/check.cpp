@@ -160,7 +160,7 @@ class Checker {
     const auto apply = [&](const wal::GroupHeader& header, ByteSpan payload) -> Status {
       const std::string group = where + ": group " + std::to_string(header.group);
       if (header.first_seq != seq + 1) return damaged(group + " starts with a wrong request number");
-      VW_TRY(read_requests(payload, header.count).status().with_context(group));
+      VW_TRY(for_each_request(payload, header.count, [](const Request&) { return Status(); }).with_context(group));
       seq += header.count;
       return {};
     };
