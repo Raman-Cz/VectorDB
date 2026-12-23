@@ -48,10 +48,3 @@ def run_program(code, *arguments, seconds=60, **options):
         program.communicate()
         raise AssertionError(f"the program did not end within {seconds} seconds") from None
     return program.returncode, output, errors
-
-
-def skip_if_not_built(error):
-    """merge, purge, check and backup come with the branch engine-tools."""
-    if "is not in this version yet" in str(error):
-        pytest.skip(f"WAITS FOR THE ENGINE: {error}")
-    raise error

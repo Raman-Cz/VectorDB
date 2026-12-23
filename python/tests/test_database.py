@@ -2,12 +2,13 @@
 import inspect
 import os
 import pathlib
+import time
 import warnings
 
 import pytest
 
 import vecwell
-from conftest import run_program, skip_if_not_built
+from conftest import run_program
 
 
 def test_data_is_there_after_a_reopen(folder):
@@ -176,10 +177,7 @@ def test_purge_removes_the_bytes(db, docs, folder):
     db.flush()
     docs.delete("a")
     assert b"a very secret text" in files()
-    try:
-        target = db.purge(wait=True)
-    except vecwell.InvalidArgument as error:
-        skip_if_not_built(error)
+    target = db.purge(wait=True)
     assert db.stats()["purged_seq"] >= target >= 3
     assert b"a very secret text" not in files()
     db.purge()
@@ -197,21 +195,23 @@ def test_a_purge_that_cannot_finish_does_not_wait_for_ever(db, monkeypatch):
 def test_check(db, docs, folder):
     docs.put({"id": "a", "text": "a text on the disk"})
     db.flush()
-    try:
-        assert db.check() is None
-    except vecwell.InvalidArgument as error:
-        skip_if_not_built(error)
+    assert db.check() is None
     (segment,) = pathlib.Path(folder).glob("*.seg")
     segment.write_bytes(segment.read_bytes().replace(b"a text on the disk", b"a text on the disc"))
     with pytest.raises(vecwell.Damaged):
         db.check()
 
 
-def test_merge(db):
-    try:
-        assert db.merge() is None
-    except vecwell.InvalidArgument as error:
-        skip_if_not_built(error)
+def test_merge_makes_fewer_segments_and_loses_no_row(db, docs):
+    for i in range(8):
+        docs.put({"id": str(i), "vector": [i, 1], "text": f"number{i}"})
+        db.flush()
+    assert db.merge() is None  # it answers at once, so we wait for the result
+    end = time.monotonic() + 30
+    while db.stats()["collections"]["docs"]["segments"] > 1 and time.monotonic() < end:
+        time.sleep(0.02)
+    assert db.stats()["collections"]["docs"]["segments"] == 1
+    assert [row.text for row in docs.list_all()] == [f"number{i}" for i in range(8)]
 
 
 def test_backup(tmp_path, docs, db):
@@ -222,10 +222,7 @@ def test_backup(tmp_path, docs, db):
         source.create_collection("docs").put({"id": "a"})
         with pytest.raises(vecwell.InvalidArgument):
             source.backup("../outside")
-        try:
-            folder = source.backup("copy")
-        except vecwell.InvalidArgument as error:
-            skip_if_not_built(error)
+        folder = source.backup("copy")
     assert folder == os.path.realpath(tmp_path / "backups" / "copy")
     with vecwell.open(folder) as copy:
         assert copy.collection("docs").count() == 1
