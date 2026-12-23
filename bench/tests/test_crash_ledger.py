@@ -2,6 +2,7 @@
 import unittest
 
 from bench.crash.ledger import DAMAGED, DELETED, Ledger, Problems, Write
+from bench.crash.stores import compared, vectors_of
 
 
 def ledger_with(confirmed: dict, open_write: dict | None = None) -> Ledger:
@@ -68,6 +69,18 @@ class OpenRequests(unittest.TestCase):
         ledger = ledger_with({1: 1}, open_write={1: 2, 5: 1})
         ledger.accept([(1, 2), (5, 1)])
         self.assertEqual(ledger.judge([(1, 2)]), Problems(missing=[5]))
+
+
+class StoredVectors(unittest.TestCase):
+    """The vector names its row and version, so a wrong vector is noticed even if its id and version look right."""
+
+    def test_a_vector_of_another_row_or_version_or_with_one_other_number_is_damaged(self):
+        right = vectors_of([5000, 5001, 5002, 5003], [1, 2, 3, 4]).tolist()
+        other_row, other_version = vectors_of([9000, 5002], [2, 2]).tolist()
+        one_number = [*right[3][:-1], right[3][-1] + 1]
+        self.assertEqual(compared([5000, 5001, 5002, 5003], [1, 2, 3, 4], [right[0], other_row, other_version, one_number]),
+                         [(5000, 1), (5001, DAMAGED), (5002, DAMAGED), (5003, DAMAGED)])
+        self.assertEqual(compared([], [], []), [])
 
 
 if __name__ == "__main__":
