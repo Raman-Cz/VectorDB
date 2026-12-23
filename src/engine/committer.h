@@ -157,7 +157,7 @@ class Committer {
   Status run_purge_step();
 
   const View& view() const { return view_; }
-  uint64_t epoch() const { return manifest_.epoch; }
+  uint64_t epoch() const { return epoch_; }
 
  private:
   Status check_health() const { return shared_.health.read_only() ? shared_.health.error() : Status(); }
@@ -190,6 +190,7 @@ class Committer {
   Status check_folder();
 
   Shared& shared_;
+  const uint64_t epoch_;           // of this run. A copy, because any thread may ask, and manifest_ changes
   const uint64_t first_new_file_;  // files with a lower number are from before this open
   State state_;
   store::Manifest manifest_;  // the last one that was published

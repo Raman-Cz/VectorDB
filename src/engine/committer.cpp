@@ -10,7 +10,7 @@
 namespace vw {
 Committer::Committer(Shared& shared, State state, store::Manifest manifest, wal::LogWriter log,
                      std::vector<uint64_t> old_logs)
-    : shared_(shared), first_new_file_(shared.next_file.load()), state_(std::move(state)), manifest_(std::move(manifest)), log_(std::move(log)) {
+    : shared_(shared), epoch_(manifest.epoch), first_new_file_(shared.next_file.load()), state_(std::move(state)), manifest_(std::move(manifest)), log_(std::move(log)) {
   // The first publish, which is a part of the open, deletes the old ones. So nobody needs their length.
   for (const uint64_t number : old_logs) logs_.push_back({number, 0});
   logs_.push_back({log_.number(), 0});
@@ -123,7 +123,7 @@ Status Committer::log_and_apply(Group& group, const std::vector<Waiting*>& membe
     if (applied.removes() && !first_removal_ms_.has_value()) first_removal_ms_ = now;
     WriteResult& result = results.emplace_back(std::move(entry.result));
     result.seq = state_.seq();
-    result.epoch = manifest_.epoch;
+    result.epoch = epoch_;
     result.durability = sync || !log_.has_unsynced() ? Durability::kDisk : Durability::kOs;
     const bool is_set = std::holds_alternative<SetCall>(members[results.size() - 1]->call);
     result.changed = is_set ? applied.replaced : 0;
