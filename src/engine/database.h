@@ -59,8 +59,9 @@ class Database {
   Result<ListResult> list(const std::string& collection, const ListRequest& request, const TakeRow& take) const;
   Result<SearchResponse> search(const std::string& collection, const SearchRequest& request, const TakeHit& take) const;
   Stats stats() const;
-  // The full path. It stays right when the program changes its working folder.
-  const std::string& folder() const;
+  // kIoError with a reason if the folder of this database is not at its place any more. The database
+  // itself finds it out only at the next write, and then it is read-only.
+  Status folder_status() const;
 
   // Returns when every request up to the returned seq is in sealed files.
   Result<uint64_t> flush();

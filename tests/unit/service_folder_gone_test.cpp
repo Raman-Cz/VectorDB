@@ -1,5 +1,5 @@
-// The folder of a running database disappears. A process keeps its open files, so the engine alone does
-// not notice it, and rows that it confirms are gone after the end of the process.
+// The folder of a running database disappears. A process keeps its open files, so without a look at the
+// folder nobody would notice it.
 #include <filesystem>
 
 #include "json/json.hpp"
@@ -39,12 +39,22 @@ TEST_CASE("health and stats say that the folder is gone") {
     std::filesystem::rename(world.folder, world.temp.path() + "/moved");
     std::filesystem::create_directory(world.folder);
   }
+  SUBCASE("replaced by a copy of it") {
+    std::filesystem::rename(world.folder, world.temp.path() + "/moved");
+    std::filesystem::copy(world.temp.path() + "/moved", world.folder);
+  }
   CHECK(world.state("health") == "folder_gone");
   const json stats = json::parse(world.service->call("stats", "").json);
   CHECK(stats.at("state") == "folder_gone");
   CHECK(stats.at("reason").get<std::string>().find(std::filesystem::canonical(world.temp.path()).string() + "/db") != std::string::npos);
   // Health needs no key, so it does not tell where the folder was.
   CHECK(json::parse(world.service->call("health", "").json).size() == 1);
+  // No later open would find a row that we confirm now.
+  const service::Answer refused = world.put();
+  CHECK(refused.http_status == 503);
+  CHECK(json::parse(refused.json).at("error").at("code") == "read_only");
+  CHECK(world.state("health") == "folder_gone");
+  CHECK(world.service->call("rows/get", R"({"collection": "c", "ids": ["a"]})").ok());
 }
 
 TEST_CASE("a missing file or folder of the disk is never 404") {

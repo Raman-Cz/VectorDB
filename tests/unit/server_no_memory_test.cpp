@@ -32,7 +32,7 @@ constexpr Example kExamples[] = {
     {"POST", "/v1/collections/docs/rows/list", "{}", 5},
     {"POST", "/v1/collections/docs/quality", R"({"samples": 1})", 11},
     {"POST", "/v1/collections/docs/fields", R"({"add_text": "title"})", 11, true},
-    {"POST", "/v1/admin/flush", "{}", 11},
+    {"POST", "/v1/admin/flush", "{}", 11, true},
     {"POST", "/v1/admin/check", "{}", 11},
 };
 
@@ -75,13 +75,11 @@ TEST_CASE("the server survives when any of its allocations fails") {
       if (reply.status == 0) ++lost_answers;
       const int without_failure = request.path == std::string("/v1/nothing") ? 404 : 200;
       CHECK((reply.status == 0 || reply.status == without_failure || reply.status == 429 || reply.status == 500));
-      // Only a write can have an unknown outcome: the log may have it, although its answer failed.
+      // Only a call that writes files can have an unknown outcome. The database is read-only then.
       if (reply.status == 500) CHECK_MESSAGE((reply.code() == "internal" || (request.writes && reply.code() == "outcome_unknown")), reply.body);
       const Reply health = world->get("/v1/health");
       REQUIRE(health.status == 200);
-      // A write runs its commit in the thread of its caller here (manual mode). After a failure in the
-      // middle of it, the state of the engine is not complete, so each failed write needs a new one.
-      if (health.body != R"({"state":"ready"})" || (request.method == std::string("POST") && reply.status != 200)) world = new_world();
+      if (health.body != R"({"state":"ready"})") world = new_world();  // it is read-only from now on
     }
   }
   MESSAGE(failures, " failed allocations, ", lost_answers, " requests without an answer");

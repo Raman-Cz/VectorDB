@@ -164,7 +164,8 @@ TEST_CASE("close while other threads call") {
       const std::string text = json{{"collection", "docs"}, {"durability", "os"}, {"rows", {{{"id", std::to_string(t)}, {"vector", {1, 2}}}}}}.dump();
       const std::string query = json{{"collection", "docs"}, {"vector", {1, 2}}}.dump();
       while (vecwell_call(db.db, "rows/put", text.data(), text.size(), nullptr, nullptr) == VECWELL_OK &&
-             vecwell_call(db.db, "search", query.data(), query.size(), nullptr, nullptr) == VECWELL_OK) {
+             vecwell_call(db.db, "search", query.data(), query.size(), nullptr, nullptr) == VECWELL_OK &&
+             vecwell_call(db.db, "stats", "{}", 2, nullptr, nullptr) == VECWELL_OK) {
         ++good;
       }
     });

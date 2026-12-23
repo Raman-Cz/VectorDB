@@ -59,16 +59,6 @@ void write_numbers(JsonWriter& out, const CollectionStats& stats) {
   out.end_object();
 }
 
-// A process keeps its open files when somebody deletes or replaces their folder. The engine goes on, and
-// confirms rows that no later open finds. Only a look at the folder shows it. Another error, for example
-// too many open files, proves nothing about the folder.
-bool folder_is_gone(const Call& call) {
-  if (VW_PLANT("service.lost_folder_is_ready")) return false;
-  const Result<std::vector<std::string>> names = call.env.fs.list(call.database.folder());
-  if (!names.ok()) return names.status().code() == Code::kNotFound;
-  return std::ranges::find(names.value(), "LOCK") == names->end();
-}
-
 void write_purge(JsonWriter& out, const Stats& stats) {
   if (stats.purge_target == 0) return out.null();
   const bool done = stats.purged_seq >= stats.purge_target;
@@ -93,9 +83,10 @@ struct State {
   std::string reason;  // empty if all is well
 };
 State state_of(const Call& call, const Stats& stats) {
-  if (folder_is_gone(call)) {
-    return {"folder_gone", "the folder " + call.database.folder() + " was deleted, moved or replaced. The program still has its files open, but new writes are lost when it ends"};
-  }
+  // The engine itself looks only before a write. The user of an idle database must learn it too, and
+  // that another open would not help. Another error, for example no memory, says nothing about the folder.
+  const Status folder = call.database.folder_status();
+  if (folder.code() == Code::kIoError && !VW_PLANT("service.lost_folder_is_ready")) return {"folder_gone", folder.message()};
   if (stats.read_only) return {"read_only", stats.read_only_reason};
   return {"ready", ""};
 }

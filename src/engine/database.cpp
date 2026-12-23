@@ -122,6 +122,7 @@ class Database::Impl {
   const pid_t process = ::getpid();
   Shared shared;
   OpenFolders::Key key;
+  mutable std::mutex lock_mutex;  // protects `lock` from a close() during folder_status()
   std::unique_ptr<FolderLock> lock;
   RecoveryReport report;
   std::unique_ptr<Jobs> jobs;
@@ -203,7 +204,10 @@ Status Database::close() {
   OpenFolders::instance().set(impl_->key, nullptr);
   const Status status = no_throw([&] { return impl_->jobs->stop(); });
   impl_->shared.files.watch(nullptr);
-  impl_->lock.reset();
+  {
+    std::lock_guard guard(impl_->lock_mutex);
+    impl_->lock.reset();
+  }
   OpenFolders::instance().remove(impl_->key);
   return status;
 }
@@ -317,7 +321,13 @@ Result<SearchResponse> Database::search(const std::string& collection, const Sea
   });
 }
 
-const std::string& Database::folder() const { return impl_->shared.folder; }
+Status Database::folder_status() const {
+  return no_throw([&]() -> Status {
+    VW_TRY(impl_->usable());
+    std::lock_guard guard(impl_->lock_mutex);
+    return impl_->lock == nullptr ? invalid("the database is closed") : impl_->lock->still_here();
+  });
+}
 
 Stats Database::stats() const {
   Stats out;
