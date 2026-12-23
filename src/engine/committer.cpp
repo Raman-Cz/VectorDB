@@ -131,11 +131,15 @@ Status Committer::log_and_apply(Group& group, const std::vector<Waiting*>& membe
     result.replaced = is_set ? 0 : applied.replaced;
     result.deleted = applied.deleted;
   }
-  if (!log_.has_unsynced()) view_.durable_seq = state_.seq();
+  const auto show_durable = [&] {
+    if (!log_.has_unsynced()) view_.durable_seq = state_.seq();
+  };
+  if (VW_PLANT("engine.durable_before_visible")) show_durable();
   if (group.logged() > 0) {
     memtable_bytes_ = state_.growing_bytes();
     publish_view();
   }
+  show_durable();  // after the rows, so nobody sees a durable_seq above the seq
   return {};
 }
 

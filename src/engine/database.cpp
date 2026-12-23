@@ -130,13 +130,14 @@ class Database::Impl {
 
 void Database::Impl::fill(Stats& out) const {
   const View& numbers = jobs->view();
+  // These three never pass the seq. So they are read before it, because all of them can rise meanwhile.
+  out.durable_seq = numbers.durable_seq;
+  out.flushed_seq = numbers.flushed_seq;
+  out.purged_seq = numbers.purged_seq;
   const auto view = numbers.get();
   out.read_only = shared.health.read_only();
   out.read_only_reason = shared.health.reason();
   out.seq = view->snapshot.seq;
-  out.durable_seq = numbers.durable_seq;
-  out.flushed_seq = numbers.flushed_seq;
-  out.purged_seq = numbers.purged_seq;
   out.waiting_memtables = numbers.waiting_memtables;
   out.epoch = jobs->epoch();
   out.job_error = jobs->job_error();
