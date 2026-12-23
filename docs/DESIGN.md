@@ -342,6 +342,7 @@ A backup needs no flush. It costs up to 256 MiB of log for each live log.
 - After a power cut, some drives report a read error for a block that they were writing. The database then refuses to open, because a read error can also hide confirmed data. `salvage` reads the rest.
 - A file that somebody else wrote with correct checksums can hold an index that does not fit its rows. This can give wrong answers, but no access outside of memory. The check command compares the index with the rows.
 - If other programs fill the disk, an open can fail, because it must write the rows of the log. No data is lost. Free some space and open again.
+- `salvage` reads a whole log group at once. A group of 64 MiB with millions of tiny requests needs about 1.1 GiB of memory there. The open and the check read one request at a time.
 - A backup has the same database id and file numbers as the original. Do not copy single files from one folder to the other.
 - Do not place the folder in a synced or network folder.
 - Close the database before you move its folder. The engine notices a moved or exchanged folder, but a gap of some microseconds stays between its question and the change of the name after it.

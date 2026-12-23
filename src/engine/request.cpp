@@ -155,17 +155,27 @@ struct Writer {
 
 void write_request(ByteWriter& out, const Request& request) { std::visit(Writer{out}, request); }
 
-Result<std::vector<Request>> read_requests(ByteSpan payload, uint32_t count) {
+Status for_each_request(ByteSpan payload, uint32_t count, const std::function<Status(Request)>& take) {
   ByteReader in(payload);
-  std::vector<Request> requests;
+  std::vector<Request> kept;  // only for a planted bug
   for (uint32_t i = 0; i < count; ++i) {
     // A hostile count ends here at the first missing byte, before anything large is reserved.
     auto request = read_request(in);
     if (!request.ok()) return request.status();
     if (!in.ok()) return damaged("request " + std::to_string(i) + " of a log group is incomplete or breaks a rule");
-    requests.push_back(std::move(request).value());
+    if (VW_PLANT("engine_memory.group_stays_in_memory")) kept.push_back(request.value());
+    VW_TRY(take(std::move(request).value()));
   }
   if (!in.at_end() && !VW_PLANT("engine.extra_bytes_accepted")) return damaged("a log group has extra bytes after its last request");
+  return {};
+}
+
+Result<std::vector<Request>> read_requests(ByteSpan payload, uint32_t count) {
+  std::vector<Request> requests;
+  VW_TRY(for_each_request(payload, count, [&](Request request) {
+    requests.push_back(std::move(request));
+    return Status();
+  }));
   return requests;
 }
 

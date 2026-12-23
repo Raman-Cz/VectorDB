@@ -181,23 +181,28 @@ class Opening {
       return damaged("group " + std::to_string(header.group) + " starts with request " + std::to_string(header.first_seq) +
                      ", expected " + std::to_string(state_.seq() + 1));
     }
-    VW_ASSIGN(std::vector<Request> requests, read_requests(payload, header.count));
     if (VW_PLANT("engine.replay_deletes_first")) {
+      VW_ASSIGN(std::vector<Request> requests, read_requests(payload, header.count));
       std::ranges::stable_partition(requests, [](const Request& r) { return std::holds_alternative<DeleteRows>(r); });
+      for (Request& request : requests) VW_TRY(apply_request(std::move(request), header.time_ms));
+      return {};
     }
-    for (Request& request : requests) {
-      auto change = state_.check_logged(std::move(request));
-      if (!change.ok()) return change.status().with_context("request " + std::to_string(state_.seq() + 1));
-      Reservation memory;
-      if (const auto* put = std::get_if<PutRows>(&change->request)) {
-        // The rows were accepted once, so they are never refused now. The budget may be passed.
-        uint64_t bytes = 0;
-        for (size_t i = 0; i < put->rows.size(); ++i) bytes += stored_bytes(put->rows[i]);
-        memory = shared_.budget->force(bytes);
-      }
-      state_.apply(std::move(change).value(), header.time_ms, std::move(memory));
-      ++opened_.report.replayed_requests;
+    return for_each_request(payload, header.count, [&](Request request) { return apply_request(std::move(request), header.time_ms); });
+  }
+
+  // A fault can come after some requests of the group. Then the open fails, and all this memory goes away.
+  Status apply_request(Request request, uint64_t time_ms) {
+    auto change = state_.check_logged(std::move(request));
+    if (!change.ok()) return change.status().with_context("request " + std::to_string(state_.seq() + 1));
+    Reservation memory;
+    if (const auto* put = std::get_if<PutRows>(&change->request)) {
+      // The rows were accepted once, so they are never refused now. The budget may be passed.
+      uint64_t bytes = 0;
+      for (size_t i = 0; i < put->rows.size(); ++i) bytes += stored_bytes(put->rows[i]);
+      memory = shared_.budget->force(bytes);
     }
+    state_.apply(std::move(change).value(), time_ms, std::move(memory));
+    ++opened_.report.replayed_requests;
     return {};
   }
 
