@@ -64,6 +64,12 @@ store::Manifest seed_manifest(uint32_t segments) {
     if (i > 0) entry.oldest_mark_ms = 5;
     manifest.segments.push_back(entry);
   }
+  // In a large segment, a few marks are stored as numbers and not as bits.
+  if (segments > 1) {
+    manifest.segments[0].row_count = 1000;
+    manifest.segments[0].marks = {0, 7, 999};
+    manifest.segments[0].oldest_mark_ms = 1;
+  }
   return manifest;
 }
 
@@ -89,7 +95,7 @@ void vector_seeds() {
       codes.write(code_bytes);
       ByteWriter graph_bytes;
       must(index::Graph::build(vectors.set, codes, {.links = 4, .build_effort = 20}, pool)).write(graph_bytes);
-        ByteWriter numbers;
+      ByteWriter numbers;
       for (const float number : vectors.numbers) numbers.put(number);
       const Section params{"params", c.write()};
       const Section code_part{"codes", code_bytes.take()};

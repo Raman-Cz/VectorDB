@@ -65,7 +65,7 @@ module_of() {  # the source files whose coverage a target is there for
     text_index) echo src/text ;;
     tokenizer) echo src/text src/base/utf8.cpp ;;
     field_index | filter) echo src/filter ;;
-    fields) echo src/engine/segment*.cpp ;;
+    fields) echo src/engine/segment_sections.h src/filter/stored_value.cpp src/filter/value.cpp src/filter/prepared.cpp ;;
     log) echo src/wal ;;
     *) echo src/engine ;;
   esac
