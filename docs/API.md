@@ -236,11 +236,13 @@ Answer
 **Quality** measures the recall of the graph against an exact scan.
 ```json
 {"recall": 0.991, "range": [0.984, 0.995], "lowest_5_percent": 0.9,
- "sample_size": 100, "enough_data": true, "graph_searches": 100,
+ "sample_size": 100, "enough_data": true, "stopped_early": false, "graph_searches": 100,
  "queries_from": "stored_rows", "field": "v1", "k": 10}
 ```
 - `field` is the vector field. Without it, the report takes the default field. `samples` is 1 to 10,000, and 100 if you leave it out.
 - `range` holds the true recall with a probability of 95%. `lowest_5_percent` is the recall that 95% of the queries reach.
+- `time_limit_ms` is at least 1, and 30,000 if you leave it out. When the time is over, the report ends: `stopped_early` is true, and `sample_size` says how many queries it really compared.
+- At most 2 reports run at once. The next one gets `resource_exhausted`.
 - `enough_data` is false below 100 queries. Without any query, `recall`, `range` and `lowest_5_percent` are null.
 - If `graph_searches` is 0, no search used a graph, so the recall of 1 says nothing about graphs.
 - Give your own `queries` if you can (`queries_from` is then `request`). Stored rows are easier to find than real questions.

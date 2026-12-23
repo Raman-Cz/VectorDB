@@ -13,6 +13,7 @@
 namespace vw::service {
 
 struct Call {
+  Clock& clock;
   Database& database;
   Stopper& stopper;
   const std::string& backup_folder;
@@ -44,6 +45,8 @@ CallResult delete_rows(Call& call);
 CallResult get_rows(Call& call);
 CallResult list_rows(Call& call);
 
+// "time_limit_ms", or the default. A user forgets to set a limit, so there always is one.
+Status read_time_limit(Fields& fields, uint32_t& limit_ms);
 CallResult search(Call& call);
 CallResult quality(Call& call);
 

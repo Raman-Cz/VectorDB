@@ -17,7 +17,7 @@ namespace {
 
 struct OpenDatabase {
   OpenDatabase(std::shared_ptr<Database> the_database, std::string backup_folder)
-      : database(the_database), service(std::move(the_database), std::move(backup_folder)) {}
+      : database(the_database), service(real_env().clock, std::move(the_database), std::move(backup_folder)) {}
   std::shared_ptr<Database> database;
   service::Service service;
 };

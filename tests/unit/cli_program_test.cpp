@@ -18,7 +18,7 @@ auto count_lines(const std::string& text) { return std::ranges::count(text, '\n'
 // A database with the collection "docs" and some rows, made by the engine itself.
 void make_database(const std::string& folder, int rows) {
   const auto database = must(Database::open(real_env(), folder));
-  service::Service service(database);
+  service::Service service(real_env().clock, database);
   REQUIRE(service.call("collections/create", kDocs).ok());
   json list = json::array();
   for (int i = 0; i < rows; ++i) {

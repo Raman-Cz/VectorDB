@@ -341,7 +341,7 @@ TEST_CASE("after a close, every call is an error, and none shows an empty databa
       {"search", {{"vector", {1, 2}}}},
       {"admin/backup", {{"name", "copy"}}},
   };
-  world.service.emplace(world.db, "backups");
+  world.service.emplace(world.env.clock, world.db, "backups");
   for (const std::string& name : service::Service::call_names()) {
     CAPTURE(name);
     json body = bodies.contains(name) ? bodies.at(name) : json::object();

@@ -120,7 +120,7 @@ class HttpServer::Impl {
 
     options_.database.lock_note = address_;
     VW_ASSIGN(database_, Database::open(env_, folder, options_.database));
-    service_.emplace(database_, options_.backup_folder, options_.all_answers);
+    service_.emplace(env_.clock, database_, options_.backup_folder, options_.all_answers);
     for (const std::unique_ptr<Listener>& listener : listeners_) add_handlers(*listener);
     for (const std::unique_ptr<Listener>& listener : listeners_) listener->start();
     return {};

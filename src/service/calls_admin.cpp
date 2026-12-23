@@ -180,13 +180,10 @@ CallResult purge_with(const std::function<Result<uint64_t>()>& start, const std:
     return one_number("target_seq", target);
   }
   // We ask for the place first. After an error, no purge has started.
-  if (!stopper.take_place()) {
-    return Status(Code::kResourceExhausted, std::to_string(Stopper::kPlaces) + " purges wait already. Nothing changed. Start this one without 'wait' and ask GET /v1/stats until 'purged_seq' reaches 'target_seq'");
+  const Place place(stopper.waiting_purges);
+  if (!place.taken() && !VW_PLANT("service.every_purge_may_wait")) {
+    return Status(Code::kResourceExhausted, std::to_string(stopper.waiting_purges.count()) + " purges wait already. Nothing changed. Start this one without 'wait' and ask GET /v1/stats until 'purged_seq' reaches 'target_seq'");
   }
-  const struct Place {
-    Stopper& stopper;
-    ~Place() { stopper.give_place_back(); }
-  } place{stopper};
   VW_ASSIGN(const uint64_t target, start());
   VW_TRY(wait_until_purged(stats, target, stopper));
   return one_number("target_seq", target);
