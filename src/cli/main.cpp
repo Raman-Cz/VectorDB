@@ -19,12 +19,13 @@ struct Command {
 
 const std::vector<Command>& commands() {
   static const std::vector<Command> kCommands = {
-      {"serve", {{"<folder>"}, {"--port", "--backup-dir"}}, serve,
-       "vecwell serve <folder> [--port <number>] [--backup-dir <folder>]\n\n"
+      {"serve", {{"<folder>"}, {"--port", "--backup-dir"}, {"--dashboard"}}, serve,
+       "vecwell serve <folder> [--port <number>] [--backup-dir <folder>] [--dashboard]\n\n"
        "Opens the database in <folder> and answers HTTP requests on 127.0.0.1. It creates the folder\n"
        "if there is none. It prints one line with its address when it is ready. Stop it with Ctrl-C.\n\n"
        "  --port <number>        the port, 7431 if you name none. 0 takes any free port\n"
-       "  --backup-dir <folder>  allows backups, and only below this folder\n\n"
+       "  --backup-dir <folder>  allows backups, and only below this folder\n"
+       "  --dashboard            shows a page about the database at the address of the server\n\n"
        "If the environment variable VECWELL_API_KEY is set, every request except health needs this key.\n"
        "Without it, every program on this machine can use the database.\n"},
       {"check", {{"<folder>"}, {}}, check,

@@ -10,6 +10,7 @@
 #include "httplib/httplib.h"
 #include "server/access.h"
 #include "server/body.h"
+#include "server/dashboard.h"
 #include "service/service.h"
 
 namespace vw::server {
@@ -17,6 +18,7 @@ namespace {
 
 constexpr const char* kJsonType = "application/json";
 constexpr const char* kHealthPath = "/v1/health";
+constexpr const char* kPagePath = "/";
 
 // A connection between two requests holds no thread: the library watches all of them with one
 // thread. At most ServerOptions::max_in_work requests are in work, from the end of the head until the
@@ -138,7 +140,7 @@ class HttpServer::Impl {
     const int port = any ? http_.bind_to_any_port("127.0.0.1") : (http_.bind_to_port("127.0.0.1", options_.port) ? options_.port : -1);
     if (port <= 0) return {Code::kIoError, "cannot listen on 127.0.0.1:" + std::to_string(options_.port) + ". Is the port in use?"};
     address_ = "http://127.0.0.1:" + std::to_string(port);
-    access_.emplace(static_cast<uint16_t>(port), options_.api_key);
+    access_.emplace(static_cast<uint16_t>(port), options_.api_key, options_.dashboard);
 
     options_.database.lock_note = address_;
     VW_ASSIGN(database_, Database::open(env_, folder, options_.database));
@@ -181,9 +183,11 @@ class HttpServer::Impl {
   void add_handlers() {
     // This handler sees every request before its body is read, also one without a route.
     http_.set_pre_routing_handler([this](const httplib::Request& request, httplib::Response& response) {
+      const bool only_reads = request.method == "GET" || request.method == "HEAD";
+      const bool is_page = options_.dashboard && only_reads && request.path == kPagePath;
       std::optional<Refusal> refusal = access_->check(
           {values_of(request, "Host"), values_of(request, "Origin"), values_of(request, "Sec-Fetch-Site"), values_of(request, "Authorization")},
-          request.path != kHealthPath);
+          {.key = !is_page && request.path != kHealthPath, .only_reads = only_reads});
       if (!refusal) refusal = check_shape(request);
       if (!refusal) return httplib::Server::HandlerResponse::Unhandled;
       refuse(response, *refusal);
@@ -195,6 +199,9 @@ class HttpServer::Impl {
     http_.set_exception_handler([](const httplib::Request&, httplib::Response& response, const std::exception_ptr&) {
       response.status = 500;  // the error handler adds the text
     });
+    if (options_.dashboard) {
+      http_.Get(kPagePath, [this](const httplib::Request&, httplib::Response& response) { show_page(response); });
+    }
     for (const Route& route : kRoutes) {
       const auto with_body = [this, &route](const httplib::Request& request, httplib::Response& response, const httplib::ContentReader& reader) {
         answer(route, request, response, &reader);
@@ -209,6 +216,22 @@ class HttpServer::Impl {
     }
   }
 
+  // The page has no data in it. It asks the API for them, as every other client.
+  void show_page(httplib::Response& response) {
+    std::shared_ptr<Place> place = take_place(response);
+    if (!place) return;
+    response.set_header("Content-Security-Policy", std::string(dashboard_policy()));
+    response.set_header("Referrer-Policy", "no-referrer");
+    send(response, "text/html; charset=utf-8", dashboard_page(), std::move(place));
+  }
+
+  // Nothing means that all places are taken, and that the refusal is in `response`.
+  std::shared_ptr<Place> take_place(httplib::Response& response) {
+    std::shared_ptr<Place> place = Place::take(in_work_, options_.max_in_work);
+    if (!place) refuse(response, {429, "resource_exhausted", "the server is busy. Nothing changed. Send the request again later"});
+    return place;
+  }
+
   void answer(const Route& route, const httplib::Request& request, httplib::Response& response, const httplib::ContentReader* reader) {
     std::optional<std::string> collection;
     if (const auto name = request.path_params.find("name"); name != request.path_params.end()) collection = name->second;
@@ -218,10 +241,7 @@ class HttpServer::Impl {
     }
     if (const std::optional<Refusal> refusal = check_body_headers(request)) return refuse(response, *refusal);
     std::shared_ptr<Place> place;
-    if (!route.always_answers) {
-      place = Place::take(in_work_, options_.max_in_work);
-      if (!place) return refuse(response, {429, "resource_exhausted", "the server is busy. Nothing changed. Send the request again later"});
-    }
+    if (!route.always_answers && !(place = take_place(response))) return;
     BodyBuffer body(all_bodies_, env_.clock, options_.body_time_limit_ms, stopping_);
     body.expect(request.get_header_value_u64("Content-Length"));
     if (reader != nullptr) {

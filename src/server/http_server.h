@@ -19,6 +19,7 @@ struct ServerOptions {
   uint16_t port = kDefaultPort;  // 0 takes any free port
   std::string api_key;           // empty: no key is needed
   std::string backup_folder;     // empty: backups are refused
+  bool dashboard = false;        // shows the page of dashboard.h at `/`
   Options database = {};         // the server writes its address into lock_note
   // From the end of the head to the last byte of the body. The head has 5 s, and one more silence of
   // 5 s can follow the last check, so a request has 30 s in total.

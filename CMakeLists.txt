@@ -72,6 +72,12 @@ vw_module(service base engine)
 target_link_libraries(vw_service PRIVATE vw_extern)  # nlohmann/json
 vw_module(server base engine service)
 target_link_libraries(vw_server PRIVATE vw_extern)  # cpp-httplib
+set(vw_page ${PROJECT_SOURCE_DIR}/src/server/dashboard.html)
+set(vw_embed ${PROJECT_SOURCE_DIR}/tools/embed_dashboard.cmake)
+set(vw_page_source ${PROJECT_BINARY_DIR}/generated/dashboard_page.cpp)
+add_custom_command(OUTPUT ${vw_page_source} DEPENDS ${vw_page} ${vw_embed} VERBATIM
+  COMMAND ${CMAKE_COMMAND} -DPAGE=${vw_page} -DOUT=${vw_page_source} -P ${vw_embed})
+target_sources(vw_server PRIVATE ${vw_page_source})
 
 file(GLOB vw_cli_sources CONFIGURE_DEPENDS src/cli/*.cpp)
 add_executable(vecwell ${vw_cli_sources})
