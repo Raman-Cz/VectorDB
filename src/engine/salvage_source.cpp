@@ -1,6 +1,7 @@
 #include "engine/salvage_source.h"
 
 #include <algorithm>
+#include <set>
 #include <utility>
 
 #include "base/plant.h"
@@ -61,19 +62,21 @@ class Finder {
 
   // Nearly always, all files say the same. A file of another database is left out by its reader.
   void find_identities() {
-    std::map<store::Id16, uint64_t> ids;
+    std::map<store::Id16, std::vector<std::string>> files;
     std::map<store::Id16, uint64_t> secrets;
     for (const uint64_t number : segments_) {
-      const auto file = fs_.open_read(join_path(folder_, store::file_name(store::FileKind::kSegment, number)));
+      const std::string name = store::file_name(store::FileKind::kSegment, number);
+      const auto file = fs_.open_read(join_path(folder_, name));
       const auto id = file.ok() ? store::database_id_of_file(*file.value()) : std::nullopt;
-      if (id.has_value()) ++ids[*id];
+      if (id.has_value()) files[*id].push_back(name);
     }
     for (LogSource& log : logs_) {
-      const auto file = fs_.open_read(join_path(folder_, wal::log_name(log.number)));
+      const std::string name = wal::log_name(log.number);
+      const auto file = fs_.open_read(join_path(folder_, name));
       if (file.ok()) log.identity = wal::identity_of_log(*file.value());
-      if (log.identity.has_value()) ++ids[log.identity->database_id];
+      if (log.identity.has_value()) files[log.identity->database_id].push_back(name);
     }
-    out_.database_id = most_common(ids);
+    take_database(files);
     for (const LogSource& log : logs_) {
       if (log.identity.has_value() && log.identity->database_id == out_.database_id) ++secrets[log.identity->secret];
     }
@@ -81,6 +84,18 @@ class Finder {
       if (log.identity.has_value()) log.identity->database_id = out_.database_id;  // the reader compares it with the header
       else if (!secrets.empty() && !VW_PLANT("engine.salvage_needs_own_secret")) log.identity = wal::Identity{out_.database_id, most_common(secrets)};
     }
+  }
+
+  void take_database(const std::map<store::Id16, std::vector<std::string>>& files) {
+    std::map<store::Id16, uint64_t> counts;
+    uint64_t all = 0;
+    for (const auto& [id, names] : files) all += counts[id] = names.size();
+    out_.database_id = most_common(counts);
+    if (counts.size() < 2 || VW_PLANT("engine.second_database_not_noted")) return;
+    const std::vector<std::string>& taken = files.at(out_.database_id);
+    problems_.note("The folder", "it holds files of " + std::to_string(counts.size()) + " databases. The one with the most files was taken: " +
+                                     count_of(taken.size(), "file") + ", for example " + taken.front() + ". Left out: " +
+                                     count_of(all - taken.size(), "file"));
   }
 
   static store::Id16 most_common(const std::map<store::Id16, uint64_t>& counts) {
@@ -94,6 +109,33 @@ class Finder {
       if (VW_PLANT("engine.salvage_ignores_marks")) entry.marks.clear();
       out_.segments.push_back({entry.number, entry.collection, 0, entry.row_count, std::move(entry.marks)});
     }
+    if (!VW_PLANT("engine.unnamed_segment_not_noted")) note_other_segments();
+  }
+
+  // A crash can leave such a file. It is also there if somebody put an old MANIFEST back, and then it
+  // can hold rows that are nowhere else. Nobody can tell the two apart, so the user must know it.
+  void note_other_segments() {
+    std::set<uint64_t> named;
+    for (const SegmentSource& segment : out_.segments) named.insert(segment.number);
+    for (const uint64_t number : segments_) {
+      if (named.contains(number)) continue;
+      const std::string name = store::file_name(store::FileKind::kSegment, number);
+      const std::string start = "MANIFEST does not name this segment, so it was not used. ";
+      const auto remains = store::SegmentRemains::open(fs_, folder_, out_.database_id, number);
+      const auto origin = remains.ok() ? origin_of(*remains.value()) : Result<sections::Origin>(remains.status());
+      if (!origin.ok()) {
+        problems_.note(name, start + "It cannot be read: " + reason_of(origin.status(), name));
+        continue;
+      }
+      problems_.note(name, start + "It has " + count_of(remains.value()->row_count(), "row") + ", and its newest request has seq " +
+                               std::to_string(origin->newest_seq) +
+                               ". A crash can leave such a file. But if MANIFEST is an older copy, newer rows are in this file");
+    }
+  }
+
+  static Result<sections::Origin> origin_of(const store::SegmentRemains& remains) {
+    VW_ASSIGN(const Bytes bytes, remains.extra(sections::kOrigin));
+    return sections::Origin::read(bytes);
   }
 
   // Without a manifest, each segment says itself what it holds.
@@ -105,8 +147,7 @@ class Finder {
         problems_.add(name, "the file cannot be used: " + reason_of(remains.status(), name) + ". Lost: all rows in it");
         continue;
       }
-      const auto bytes = remains.value()->extra(sections::kOrigin);
-      auto origin = bytes.ok() ? sections::Origin::read(bytes.value()) : Result<sections::Origin>(bytes.status());
+      auto origin = origin_of(*remains.value());
       if (!origin.ok()) {
         problems_.add(name, "the part that names the collection and its fields cannot be read. Lost: " +
                                 count_of(remains.value()->row_count(), "row"));

@@ -23,7 +23,7 @@ class SalvageWriter {
  public:
   explicit SalvageWriter(Problems& problems) : problems_(problems) {}
 
-  Status open(Env& env, const std::string& folder, const std::map<uint64_t, store::Schema>& collections);
+  Status open(Env& env, const std::string& folder, uint64_t memory_budget, const std::map<uint64_t, store::Schema>& collections);
   // `file` is where the row comes from. A later call for the same id replaces the row.
   Status put(uint64_t collection, const std::string& file, Row row);
   Status remove(uint64_t collection, const std::string& id);
@@ -54,6 +54,7 @@ class SalvageWriter {
   std::shared_ptr<Database> database_;
   std::map<uint64_t, store::Schema> collections_;  // those that were created
   Batch batch_;
+  uint64_t batch_bytes_ = 0;  // a batch with more is written
 };
 
 }  // namespace vw

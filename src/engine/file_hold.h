@@ -42,7 +42,8 @@ struct LogPart {
 
 // What a FileHold needs of the newest log.
 enum class HoldLog {
-  kSynced,   // for a copy, which must hold every request that survives a power cut
+  kSynced,   // for a copy, which must hold every request that survives a power cut. The manifest on
+             // hold then names the last group as durable
   kAsItIs,   // for a check, which must not change the disk, and must work on a read-only database
 };
 

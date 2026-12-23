@@ -53,7 +53,8 @@ class Replay {
   }
 
   Status write_segments_before(uint64_t seq) {
-    for (; next_segment_ < source_.segments.size() && source_.segments[next_segment_].newest_seq < seq; ++next_segment_) {
+    const uint64_t late = VW_PLANT("engine.segment_one_request_late") ? 1 : 0;
+    for (; next_segment_ < source_.segments.size() && source_.segments[next_segment_].newest_seq + late < seq; ++next_segment_) {
       const SegmentSource& segment = source_.segments[next_segment_];
       const store::Schema* schema = schema_of(segment.collection);
       if (const auto dropped = source_.dropped.find(segment.collection); dropped != source_.dropped.end()) {
@@ -115,12 +116,13 @@ class Replay {
   std::map<std::string, uint64_t> values_without_field_;
 };
 
-Result<uint64_t> write_new_database(Env& env, const std::string& source, TargetFolder& target, SalvageWriter& writer, Problems& problems) {
+Result<uint64_t> write_new_database(Env& env, const std::string& source, TargetFolder& target, uint64_t memory_budget,
+                                    SalvageWriter& writer, Problems& problems) {
   SalvageFs fs(env.fs);
   VW_ASSIGN(SalvageSource found, find_source(fs, source, problems));
   Replay replay(fs, source, std::move(found), writer, problems);
   target.release_lock();
-  VW_TRY(writer.open(env, target.path(), replay.collections()));
+  VW_TRY(writer.open(env, target.path(), memory_budget, replay.collections()));
   VW_TRY(replay.run());
   return writer.finish();
 }
@@ -129,14 +131,15 @@ Result<uint64_t> write_new_database(Env& env, const std::string& source, TargetF
 
 namespace {
 
-Result<SalvageReport> salvage_folder(Env& env, const std::string& source, const std::string& target) {
+Result<SalvageReport> salvage_folder(Env& env, const std::string& source, const std::string& target, uint64_t memory_budget) {
   VW_ASSIGN(const std::string folder, env.fs.full_path(without_last_slashes(source)));
-  const auto lock = look_lock(env.fs, folder);  // without a LOCK file, nobody has it open
+  auto lock = look_lock(env.fs, folder);  // without a LOCK file, nobody has it open
   if (!lock.ok() && lock.status().code() != Code::kNotFound && !VW_PLANT("engine.salvage_of_open_source")) return lock.status();
+  if (lock.ok() && VW_PLANT("engine.source_not_kept_locked")) lock.value().reset();
   VW_ASSIGN(TargetFolder claimed, TargetFolder::claim(env.fs, folder, target));
   Problems problems;
   SalvageWriter writer(problems);
-  const auto rows = no_throw([&] { return write_new_database(env, folder, claimed, writer, problems); });
+  const auto rows = no_throw([&] { return write_new_database(env, folder, claimed, memory_budget, writer, problems); });
   if (rows.ok()) return SalvageReport{rows.value(), problems.take(), problems.take_notes()};
   writer.close();
   return claimed.give_up(rows.status().with_context("nothing was salvaged"));
@@ -144,8 +147,8 @@ Result<SalvageReport> salvage_folder(Env& env, const std::string& source, const 
 
 }  // namespace
 
-Result<SalvageReport> salvage(Env& env, const std::string& source, const std::string& target) {
-  return no_throw([&] { return salvage_folder(env, source, target); });
+Result<SalvageReport> salvage(Env& env, const std::string& source, const std::string& target, uint64_t memory_budget) {
+  return no_throw([&] { return salvage_folder(env, source, target, memory_budget); });
 }
 
 }  // namespace vw

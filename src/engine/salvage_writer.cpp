@@ -1,5 +1,6 @@
 #include "engine/salvage_writer.h"
 
+#include <algorithm>
 #include <utility>
 
 #include "base/plant.h"
@@ -26,10 +27,13 @@ uint64_t size_of(const Row& row) {
 
 }  // namespace
 
-Status SalvageWriter::open(Env& env, const std::string& folder, const std::map<uint64_t, store::Schema>& collections) {
+Status SalvageWriter::open(Env& env, const std::string& folder, uint64_t memory_budget, const std::map<uint64_t, store::Schema>& collections) {
   Options options;
   options.manual = true;  // no threads: with_space() asks for the flushes
   options.lock_note = "salvage";
+  options.memory_budget = memory_budget;
+  // Before a put, the engine reserves 48 times the bytes of its texts (request_memory.h).
+  batch_bytes_ = std::min(kBatchBytes, memory_budget / 256);
   VW_ASSIGN(database_, Database::open(env, folder, options));
   for (const auto& [number, schema] : collections) VW_TRY(create(schema));
   return {};
@@ -49,7 +53,7 @@ Status SalvageWriter::create(const store::Schema& schema) {
 
 Status SalvageWriter::put(uint64_t collection, const std::string& file, Row row) {
   if (!collections_.contains(collection)) return {};  // create() has reported it
-  const bool full = batch_.rows.size() >= kBatchRows || batch_.bytes >= kBatchBytes;
+  const bool full = batch_.rows.size() >= kBatchRows || batch_.bytes >= batch_bytes_;
   if (full || batch_.collection != collection || batch_.file != file || !batch_.removed.empty() || batch_.ids.contains(row.id)) {
     VW_TRY(write_batch());
   }
@@ -124,7 +128,7 @@ Status SalvageWriter::put_parts(const std::string& collection, const std::string
 Status SalvageWriter::with_space(const std::function<Status()>& call) {
   const Status first = call();
   if (first.code() != Code::kResourceExhausted) return first;
-  VW_TRY(database_->flush().status());
+  if (!VW_PLANT("engine.salvage_without_flush")) VW_TRY(database_->flush().status());
   return call();
 }
 

@@ -88,13 +88,15 @@ class Database {
 // and nobody can open it during that time. `target` is a new or an empty folder.
 // Another owner has the source open: kLocked. After any error, the new files are deleted. Only a
 // returned report means that the new database is complete: if the process is stopped before, the
-// target can hold a part of the rows.
+// target can hold a part of the rows. The new database must fit into `memory_budget`, else
+// kResourceExhausted.
 struct SalvageReport {
   uint64_t rows = 0;
   std::vector<std::string> problems;  // one line for each thing that could not be read
   std::vector<std::string> notes;     // what a crash leaves too, but it can also mean that requests are lost
 };
-Result<SalvageReport> salvage(Env& env, const std::string& source, const std::string& target);
+Result<SalvageReport> salvage(Env& env, const std::string& source, const std::string& target,
+                              uint64_t memory_budget = Options().memory_budget);
 
 // Checks the files of a folder that nobody has open. Database::check() is for a database that is
 // open. This one lists every fault, not only the first, and it changes nothing on the disk.

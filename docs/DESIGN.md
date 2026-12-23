@@ -320,8 +320,8 @@ This means "no file in this folder holds these rows". It says nothing about back
 
 **Backup**
 1. The committer syncs the log. In the same step it holds the current manifest, its files, its live logs and the length of the newest log. Nothing on hold is deleted.
-2. Copy the files, and the logs up to that length, to a new folder. Sync them. Copy the manifest last. Sync the folder and its parent.
-3. Open the copy once and check it. This normal recovery applies the log.
+2. Copy the files, and the logs up to that length, to a new folder. Write a seal behind the newest log of the copy, never into the source: a failed write there would stop the source. Sync the files. Copy the manifest last. Sync the folder and its parent. The manifest of the copy names the seal as safe. So an open notices if the end of the log is missing.
+3. Check every byte of the copy like the check of an open database: one segment at a time, and each request of the logs. The memory comes from the budget of the source. *An open of the copy would hold all rows in memory a second time. The review measured 357 MiB with a budget of 256 MiB.* The first real open of the copy applies the log.
 
 *The logs belong to the copy. The manifest can hold a mark whose new row is only in the log. With an empty log, that row would vanish from the copy.*
 A backup needs no flush. It costs up to 256 MiB of log for each live log.
@@ -334,8 +334,10 @@ Both checks also look for an id that is visible in two places of one collection.
 *Limit: a deleted row whose mark is lost is visible once. No check can tell it from a good row.*
 
 **Salvage** reads whatever is valid, writes a new folder, and lists what it could not read. A state that a crash can leave is a note, not a problem: a newest log without a seal, or one whose header was never whole. The note names the last seq that was found.
+A segment that the manifest does not name is a note too, with its number of rows and its newest seq. A crash can leave such a file, and an old manifest that somebody put back looks the same. In the second case, the file can hold rows that are nowhere else. An open deletes it in both cases.
+The caller gives the memory budget. The new database must fit into it.
 
-**Salvage without a manifest** uses every segment, and every log in which a group has a right proof. The secret comes from the log headers (D32). The list of deleted rows is lost, so deleted rows can come back, and the report says so. The order comes from the segments themselves: each one stores the seq of its newest request. If no secret is left, the logs give no rows.
+**Salvage without a manifest** uses every segment, and every log in which a group has a right proof. The secret comes from the log headers (D32). The list of deleted rows is lost, so deleted rows can come back, and the report says so. The order comes from the segments themselves: each one stores the seq of its newest request. If no secret is left, the logs give no rows. If the folder holds files of two databases, salvage takes the one with more files, and a note says so.
 
 ## 13. One owner
 

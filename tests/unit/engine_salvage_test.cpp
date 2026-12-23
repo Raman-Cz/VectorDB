@@ -7,6 +7,7 @@
 #include "base/plant.h"
 #include "build_kind.h"
 #include "engine_test_full.h"
+#include "engine_test_other_fs.h"
 #include "engine_test_salvage.h"
 #include "fs/look_lock.h"
 
@@ -98,17 +99,42 @@ TEST_CASE("a source that is open is refused, and one without a LOCK file is take
   CHECK_FALSE(m.fs.content("db/LOCK").has_value());
 }
 
+namespace {
+
+// Tries to take the lock of the source at the creation of each file.
+class OpenDuringFs final : public OtherFs {
+ public:
+  OpenDuringFs(Fs& disk, std::string source) : OtherFs(disk), source_(std::move(source)) {}
+  Result<std::unique_ptr<File>> create(const std::string& path) override {
+    ++tried;
+    refused += disk_.lock(source_, "a second program").status().code() == Code::kLocked ? 1 : 0;
+    return OtherFs::create(path);
+  }
+  int tried = 0;
+  int refused = 0;
+
+ private:
+  const std::string source_;
+};
+
+}  // namespace
+
 TEST_CASE("nobody can open the source during a salvage") {
-  // The new database is on the same disk. While it is written, an open of the source is refused.
   const TempFolder folder;
   const std::string source = join_path(folder.path(), "db");
   auto db = must(Database::open(real_env(), source, manual_options()));
   must(db->create_collection(docs_spec()));
   REQUIRE_OK(db->close());
   db.reset();
-  const auto lock = must(look_lock(real_env().fs, source));  // what salvage does first
+  auto lock = must(look_lock(real_env().fs, source));  // what salvage does first
   CHECK_CODE(Database::open(real_env(), source, manual_options()).status(), Code::kLocked);
   CHECK_CODE(salvage(real_env(), source, join_path(folder.path(), "new")).status(), Code::kLocked);
+  lock.reset();
+  OpenDuringFs fs(real_env().fs, source);
+  Env env{fs, real_env().clock, real_env().random};
+  must(salvage(env, source, join_path(folder.path(), "new")));
+  CHECK(fs.tried >= 2);
+  CHECK(fs.refused == fs.tried);
 }
 
 TEST_CASE("the target must be new or empty, and outside of the source") {
@@ -223,6 +249,35 @@ TEST_CASE("more data than two memtables can hold") {
   const SalvageReport report = must(salvage(m.env, "db", "new"));
   CHECK(report.problems.empty());
   CHECK(report.rows == kLargeRows);
+}
+
+TEST_CASE("the caller gives the memory budget of a salvage") {
+  constexpr uint64_t kBudget = uint64_t{8} << 20;
+  SalvageMachine m;
+  std::string text;
+  while (text.size() < 20'000) text += "word" + std::to_string(text.size() % 97) + " ";
+  for (int i = 0; i < 1000; i += 100) {  // 20 MB of texts
+    std::vector<Row> rows;
+    for (int k = i; k < i + 100; ++k) rows.push_back({SalvageMachine::row_name(k), {}, {{"body", text}}, {}});
+    must(m.db->put("docs", rows));
+  }
+  m.close();
+  // A flush gives the memory of the texts back. So a small budget is enough for them.
+  const SalvageReport report = must(salvage(m.env, "db", "new", kBudget));
+  CHECK_MESSAGE(report.problems.empty(), all_lines(report));
+  CHECK(report.rows == 1000);
+  // The vectors of a database stay in memory. If they do not fit, there is no new database.
+  REQUIRE_OK(m.open());
+  CollectionSpec spec;
+  spec.name = "vectors";
+  spec.vectors = {{"v", 4096, Metric::kDot, ""}};
+  must(m.db->create_collection(spec));
+  for (int i = 0; i < 1000; i += 100) must(m.db->put("vectors", large_rows(i, 100, 4096)));  // 16 MB
+  m.close();
+  const Status status = salvage(m.env, "db", "small", kBudget).status();
+  CHECK_CODE(status, Code::kResourceExhausted);
+  CHECK_CODE(m.fs.list("small").status(), Code::kNotFound);
+  CHECK(must(salvage(m.env, "db", "normal")).rows == 2000);
 }
 
 }  // namespace vw::test

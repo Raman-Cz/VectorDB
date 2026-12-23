@@ -102,6 +102,36 @@ RowPart<std::vector<float>> SegmentRemains::Vectors::read(uint32_t row) {
   return {std::move(values), false, 0};
 }
 
+namespace {
+
+// A list of starts has one number more than there are rows.
+std::optional<uint32_t> rows_of_list(const ContainerReader& file, const std::string& starts) {
+  const auto length = file.length(starts);
+  if (!length.ok() || length.value() < sizeof(uint64_t) || length.value() % sizeof(uint64_t) != 0) return std::nullopt;
+  const uint64_t rows = length.value() / sizeof(uint64_t) - 1;
+  if (rows > format::kMaxRows) return std::nullopt;
+  return static_cast<uint32_t>(rows);
+}
+
+// The lengths of the two lists are in the footer, and a damaged footer can hold a wrong one. The
+// number in the section `rows` has a checksum, so it decides which list is right. It never decides
+// alone: the work must grow with the size of the file only.
+std::optional<uint32_t> find_row_count(const ContainerReader& file, std::vector<std::string>& faults) {
+  const auto by_ids = rows_of_list(file, format::kIdStarts);
+  if (!by_ids.has_value() || VW_PLANT("store.row_counts_not_compared")) return by_ids;
+  const auto by_metadata = rows_of_list(file, format::kMetadataStarts);
+  const auto stored = SectionWindow(file, format::kRows).number<uint32_t>(0);
+  if (by_metadata == by_ids && stored.value_or(*by_ids) == *by_ids) return by_ids;
+  const uint32_t rows = stored.has_value() && stored == by_metadata ? *stored : stored == by_ids ? *by_ids
+                        : std::max(*by_ids, by_metadata.value_or(0));
+  const auto text = [](const std::optional<uint32_t>& count) { return count.has_value() ? std::to_string(*count) : "unknown"; };
+  faults.push_back("the parts of the file do not agree on the number of rows. The list of ids: " + text(by_ids) + ". The list of metadata: " +
+                   text(by_metadata) + ". The stored number: " + text(stored) + ". Used: " + std::to_string(rows));
+  return rows;
+}
+
+}  // namespace
+
 Result<std::unique_ptr<SegmentRemains>> SegmentRemains::open(Fs& fs, const std::string& folder, const Id16& database_id,
                                                              uint64_t number) {
   const std::string name = file_name(FileKind::kSegment, number);
@@ -109,14 +139,9 @@ Result<std::unique_ptr<SegmentRemains>> SegmentRemains::open(Fs& fs, const std::
   std::vector<std::string> faults;
   const FileIdentity identity = {FileKind::kSegment, database_id, number};
   VW_ASSIGN(auto reader, ContainerReader::open_damaged(std::move(file), identity, faults));
-  // The list of the ids has one number more than there are rows. Its length is in the footer, so the
-  // section `rows` is not needed.
-  const auto starts = reader.length(format::kIdStarts);
-  const bool valid = starts.ok() && starts.value() >= sizeof(uint64_t) && starts.value() % sizeof(uint64_t) == 0 &&
-                     starts.value() / sizeof(uint64_t) - 1 <= format::kMaxRows;
-  if (!valid) return damaged(name + ": the number of rows is not known");
-  const auto rows = static_cast<uint32_t>(starts.value() / sizeof(uint64_t) - 1);
-  return std::make_unique<SegmentRemains>(Token(), std::move(reader), std::move(faults), rows);
+  const auto rows = find_row_count(reader, faults);
+  if (!rows.has_value()) return damaged(name + ": the number of rows is not known");
+  return std::make_unique<SegmentRemains>(Token(), std::move(reader), std::move(faults), *rows);
 }
 
 Result<Bytes> SegmentRemains::extra(const std::string& name) const { return file_.read(format::kExtra + name); }

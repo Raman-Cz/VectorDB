@@ -188,6 +188,31 @@ TEST_CASE("the object with a graph shares the marks and the file with the object
   CHECK(in_use.expired());
 }
 
+TEST_CASE("a segment can have a graph for each vector field") {
+  const store::Schema schema = graph_schema();
+  std::mt19937_64 random(3);
+  std::normal_distribution<float> normal;
+  ThreadPool pool(0);
+  Memtable table(kKey);
+  set_metrics(table, schema);
+  Pick pick{&table, {}};
+  for (uint32_t i = 0; i < 300; ++i) {
+    std::vector<float> first(kDim);
+    for (float& x : first) x = normal(random);
+    const std::vector<float> second = {normal(random), normal(random)};
+    pick.rows.push_back(table.add(prepared({"r" + std::to_string(i), {{1, first}, {2, second}}, {}, {}}), 1));
+  }
+  SimFs fs(1);
+  REQUIRE_OK(fs.create_folder("db"));
+  const store::SegmentEntry entry = write_content(fs, 1, schema.collection, must(build_content(schema, {pick}, kKey, pool)));
+  std::shared_ptr<Segment> segment = must(Segment::open(fs, "db", kDatabase, entry, schema, kKey));
+  for (const uint32_t field : {1U, 2U}) {
+    must(write_graph_file(fs, "db", kDatabase, 10 + field, must(segment->build_graph(field, pool, nullptr))));
+    segment = must(segment->with_graph(fs, "db", field, 10 + field));
+  }
+  CHECK(segment->graph_files() == std::map<uint32_t, uint64_t>{{1, 11}, {2, 12}});
+}
+
 TEST_CASE("`method` says what gave the hits, and an answer from a graph is not exact") {
   GraphWorld world;
   const auto with_graph = must(world.with(world.graph, 9));
