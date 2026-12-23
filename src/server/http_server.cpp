@@ -57,6 +57,14 @@ std::string address_of(const Route& route, const std::string& collection) {
   return address;
 }
 
+// Every other request needs the key, also one for an address that does not exist. Else the answers would
+// tell a stranger what this server is.
+bool is_open_to_all(const httplib::Request& request) {
+  if (request.method == "HEAD" && VW_PLANT("server.head_needs_no_key")) return true;
+  if (!request.path.starts_with("/v1/") && VW_PLANT("server.other_paths_need_no_key")) return true;
+  return request.path == kHealthPath;
+}
+
 // The library decodes escapes before it looks for the route, so "docs%2F" could become another name.
 bool is_plain(std::string_view target) {
   const bool printable = std::ranges::all_of(target, [](char letter) { return letter > ' ' && letter < '\x7f' && letter != '%' && letter != '\\'; });
@@ -174,7 +182,7 @@ class HttpServer::Impl {
       const bool is_page = options_.dashboard && only_reads && request.path == kPagePath;
       std::optional<Refusal> refusal = access_->check(
           {values_of(request, "Host"), values_of(request, "Origin"), values_of(request, "Sec-Fetch-Site"), values_of(request, "Authorization")},
-          {.key = !is_page && request.path != kHealthPath, .only_reads = only_reads});
+          {.key = !is_page && !is_open_to_all(request), .only_reads = only_reads});
       if (!refusal) refusal = check_shape(request);
       if (!refusal) return httplib::Server::HandlerResponse::Unhandled;
       refuse(response, *refusal);

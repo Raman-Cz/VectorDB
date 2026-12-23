@@ -75,7 +75,7 @@ Status not_open() { return invalid("this database is not open"); }
 
 // Hands a text to C. The caller gives it back to vecwell_free().
 void give(std::string_view text, char** answer, size_t* answer_length) noexcept {
-  if (answer_length != nullptr) *answer_length = 0;
+  if (answer_length != nullptr && !VW_PLANT("capi_memory.old_length_stays")) *answer_length = 0;
   if (answer != nullptr) {
     *answer = static_cast<char*>(std::malloc(text.size() + 1));
     if (*answer == nullptr) return;
@@ -95,7 +95,7 @@ int guarded(char** answer, size_t* answer_length, const Function& function) noex
   } catch (...) {  // almost certainly no memory, so this path needs none except for the answer
     give(R"({"error":{"code":"internal","message":"the library failed. If this was a write, nobody knows its outcome"}})", answer,
          answer_length);
-    return VECWELL_ERROR;
+    return VW_PLANT("capi_memory.exception_is_a_success") ? VECWELL_OK : VECWELL_ERROR;
   }
 }
 

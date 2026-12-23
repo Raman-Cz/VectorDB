@@ -91,7 +91,7 @@ TEST_CASE("a writer that gets no memory gives back what it has and ignores the r
   CHECK(limit->used() == 0);
 }
 
-TEST_CASE("16 clients that ask for 60 MiB each: 8 answers fit into 512 MiB, and the others are refused") {
+TEST_CASE("16 clients that ask for 60 MiB each: only 8 answers fit into 512 MiB, and the others are refused") {
   World world;
   const std::string request = ask_for_60_mib(world).dump();
   std::vector<std::future<Answer>> calls;
@@ -108,10 +108,16 @@ TEST_CASE("16 clients that ask for 60 MiB each: 8 answers fit into 512 MiB, and 
     CHECK(code_of(answer) == "resource_exhausted");
     CHECK(answer.json.size() < 1000);
   }
-  // At the last refusal, less than 60 MiB were free for it. So the others held more than 7 answers.
+  CHECK(served.size() <= 8);
+  // Two calls can refuse each other, because both still hold their part while they fail. One after the
+  // other, the answers take every place that is left.
+  while (true) {
+    Answer next = world.service->call("rows/get", request);
+    if (!next.ok()) break;
+    REQUIRE(served.size() < 8);
+    served.push_back(std::move(next));
+  }
   CHECK(served.size() == 8);
-
-  CHECK_FALSE(world.service->call("rows/get", request).ok());
   world.ask("health");
   world.ask("stats");
   CHECK(world.ask("rows/get", {{"collection", "docs"}, {"ids", {"nope"}}}).at("missing").size() == 1);  // a small one still fits

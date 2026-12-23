@@ -127,13 +127,12 @@ TEST_CASE("a second signal ends a stop that waits for a slow client") {
   const int port = program.wait_for_port();
   REQUIRE(port > 0);
   REQUIRE(ask(port, "/v1/collections", R"({"name": "docs", "text": ["body"]})").status == 200);
-  json rows = json::array();
+  // Small requests, and a text without words: a checked build on a busy machine is slow.
   json ids = json::array();
-  for (int i = 0; i < 30; ++i) {
+  for (int i = 0; i < 20; ++i) {
     ids.push_back(std::to_string(i));
-    rows.push_back({{"id", ids.back()}, {"text", std::string(1'000'000, 'a')}});
+    REQUIRE(ask(port, kPut, json{{"rows", {{{"id", ids.back()}, {"text", std::string(1'000'000, ' ')}}}}, {"durability", "os"}}.dump()).status == 200);
   }
-  REQUIRE(ask(port, kPut, json{{"rows", rows}}.dump()).status == 200);
   const std::string body = json{{"ids", ids}, {"include", {"text"}}}.dump();
   RawClient slow(port);
   slow.send("POST /v1/collections/docs/rows/get HTTP/1.1\r\nHost: localhost:" + std::to_string(port) +

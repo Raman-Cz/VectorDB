@@ -1,6 +1,7 @@
 // The two addresses of the server, and the end of a connection after a refusal.
 #include <atomic>
 #include <chrono>
+#include <new>
 #include <thread>
 
 #include "server/workers.h"
@@ -140,4 +141,13 @@ TEST_CASE("the pool refuses a job when enough jobs wait, and does the others bef
   workers.shutdown();
   CHECK(done == 3);
   CHECK_FALSE(workers.enqueue(job));
+}
+
+TEST_CASE("a job that throws ends only itself") {
+  std::atomic<int> done = 0;
+  server::Workers workers(1, 10);
+  CHECK(workers.enqueue([] { throw std::bad_alloc(); }));
+  CHECK(workers.enqueue([&] { ++done; }));
+  workers.shutdown();
+  CHECK(done == 1);
 }

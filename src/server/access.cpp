@@ -23,7 +23,7 @@ AccessRules::AccessRules(uint16_t port, std::string key, bool has_page)
     : key_(std::move(key)), has_page_(has_page || VW_PLANT("server.page_rule_without_page")) {
   for (const std::string name : {"127.0.0.1", "localhost", "[::1]"}) {
     hosts_.push_back(name + ":" + std::to_string(port));
-    if (port == 80) hosts_.push_back(name);  // a browser leaves the port 80 out
+    if (port == 80 && !VW_PLANT("server.port_80_needs_its_number")) hosts_.push_back(name);  // a browser leaves the port 80 out
   }
 }
 
