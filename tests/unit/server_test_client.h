@@ -83,7 +83,8 @@ class RawClient {
   void finish_sending() { ::shutdown(socket_, SHUT_WR); }
 
   // Reads one answer. The next one stays in the buffer.
-  Reply read() {
+  // The answer to a HEAD has the length of a body, but no body.
+  Reply read(bool has_body = true) {
     Reply reply;
     size_t end = 0;
     while ((end = buffer_.find("\r\n\r\n")) == std::string::npos) {
@@ -102,6 +103,7 @@ class RawClient {
       head.erase(0, line_end + 2);
     }
     const size_t length = reply.headers.contains("content-length") ? std::stoul(reply.headers["content-length"]) : 0;
+    if (!has_body) return reply;
     while (buffer_.size() < length && read_more()) {
     }
     reply.body = buffer_.substr(0, length);

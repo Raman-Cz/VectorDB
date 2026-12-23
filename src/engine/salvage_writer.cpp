@@ -3,6 +3,7 @@
 #include <utility>
 
 #include "base/plant.h"
+#include "engine/no_throw.h"
 #include "engine/catalog.h"
 
 namespace vw {
@@ -146,8 +147,10 @@ Result<uint64_t> SalvageWriter::finish() {
   for (const auto& [number, schema] : collections_) VW_TRY(add_metadata_fields(schema));
   VW_TRY(database_->flush().status());
   VW_TRY(database_->check());
+  const Stats stats = database_->stats();
+  VW_TRY(stats.error);
   uint64_t rows = 0;
-  for (const auto& [name, stats] : database_->stats().collections) rows += stats.rows;
+  for (const auto& [name, collection] : stats.collections) rows += collection.rows;
   VW_TRY(database_->close());
   return rows;
 }

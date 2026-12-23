@@ -202,6 +202,7 @@ Status Database::close() {
   if (impl_->closed.exchange(true)) return {};
   OpenFolders::instance().set(impl_->key, nullptr);
   const Status status = no_throw([&] { return impl_->jobs->stop(); });
+  impl_->shared.files.watch(nullptr);
   impl_->lock.reset();
   OpenFolders::instance().remove(impl_->key);
   return status;
@@ -332,6 +333,7 @@ Stats Database::stats() const {
   });
   if (told.ok()) return out;
   Stats empty;
+  empty.read_only = impl_->shared.health.read_only();
   empty.error = told;
   return empty;
 }
@@ -375,7 +377,8 @@ Status Database::check() const {
   return no_throw([&]() -> Status {
     VW_TRY(impl_->usable());
     VW_ASSIGN(const auto hold, impl_->jobs->hold_files(HoldLog::kAsItIs));
-    return check_files(impl_->shared, *hold);
+    VW_TRY(check_files(impl_->shared, *hold));
+    return check_ids(impl_->shared, impl_->view()->snapshot);
   });
 }
 Status Database::backup(const std::string& target_folder) {

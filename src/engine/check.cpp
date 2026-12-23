@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <utility>
 
+#include "base/checksum.h"
 #include "base/plant.h"
+#include "engine/double_ids.h"
 #include "engine/read_only_fs.h"
 #include "engine/request.h"
 #include "engine/segment.h"
@@ -158,7 +160,7 @@ class Checker {
     const auto apply = [&](const wal::GroupHeader& header, ByteSpan payload) -> Status {
       const std::string group = where + ": group " + std::to_string(header.group);
       if (header.first_seq != seq + 1) return damaged(group + " starts with a wrong request number");
-      VW_TRY(read_requests(payload, header.count).status().with_context(group));
+      VW_TRY(for_each_request(payload, header.count, [](const Request&) { return Status(); }).with_context(group));
       seq += header.count;
       return {};
     };
@@ -182,6 +184,20 @@ class Checker {
 }  // namespace
 
 Status check_files(Shared& shared, const FileHold& hold) { return Checker(shared, hold).run(); }
+
+Status check_ids(const Shared& shared, const Snapshot& snapshot) {
+  if (VW_PLANT("engine.open_check_ignores_double_ids")) return {};
+  const auto hash = [&](std::string_view id) { return siphash(as_bytes(id), shared.key); };
+  for (const auto& [name, view] : snapshot.collections) {
+    VisibleRows rows{name, {}, snapshot.seq};
+    for (const auto& source : view->sources) rows.sources.push_back(source.get());
+    // As for a merge: deletes must still have room.
+    const auto lines = find_double_ids(rows, hash, *shared.budget, shared.options.memory_budget / 64);
+    if (!lines.ok()) return lines.status().with_context("every file is good, but the search for ids that are visible twice was left out");
+    if (!lines->empty()) return damaged(lines->front());
+  }
+  return {};
+}
 
 Status check_graph_file(const Shared& shared, std::shared_ptr<Segment>& segment, const store::Schema& schema, uint32_t field, uint64_t number) {
   Fs& fs = shared.env.fs;

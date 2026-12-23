@@ -42,6 +42,10 @@ class File {
 class FolderLock {
  public:
   virtual ~FolderLock() = default;
+  // Is the LOCK file at the path of this lock still the file that we hold? If somebody has moved the
+  // folder, or put another one in its place, the answer is an error that names the folder. After
+  // that, every path into the folder leads to somebody else's files. A success needs no memory.
+  virtual Status still_here() const = 0;
 };
 
 class Fs {

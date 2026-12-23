@@ -32,8 +32,9 @@ uint64_t live_bytes(const Rewrite& work);
 std::vector<LiveSegment> choose_sources(const Collection& collection, MergeRule rule, const Shared& shared,
                                         uint64_t now_ms, const std::function<bool(const LiveSegment&)>& may_use);
 
-// kResourceExhausted: the disk or the memory budget is full. The errors, and what happens to the
-// file, are those of write_new_segment().
+// kResourceExhausted: the disk or the memory budget is full. Rewrite::must_go: the budget is no reason
+// to wait, and the use can go above the limit. The errors, and what happens to the file, are those of
+// write_new_segment().
 Result<RewriteResult> build_rewrite(Shared& shared, Rewrite work);
 
 // Puts the file of a result that will not be published into Shared::unused.

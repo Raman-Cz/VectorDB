@@ -13,6 +13,7 @@
 #include "base/plant.h"
 #include "engine/catalog.h"
 #include "engine/flush.h"
+#include "engine/no_throw.h"
 #include "engine/state.h"
 
 namespace vw {
@@ -25,6 +26,15 @@ struct Files {
   uint64_t highest = 0;
 };
 
+// Nobody reaches this by normal use: an epoch rises by at most 2^20 with each open. Above it, the
+// next numbers could be too high for the manifest (its limit is 2^62), or start again at 0.
+constexpr uint64_t kHighestNumber = uint64_t{1} << 61;
+
+Status check_number(const std::string& file, const std::string& what, uint64_t number) {
+  if (number <= kHighestNumber || VW_PLANT("engine.any_number_is_possible")) return {};
+  return damaged(file + ": " + what + " " + std::to_string(number) + " is not possible. Nothing was changed");
+}
+
 Result<Files> list_files(Shared& shared) {
   VW_ASSIGN(const std::vector<std::string> names, shared.env.fs.list(shared.folder));
   Files out;
@@ -35,6 +45,7 @@ Result<Files> list_files(Shared& shared) {
     const uint64_t data = store::parse_name(name).number;
     if (log != 0) out.logs.push_back(log);
     if (data != 0) out.data.emplace_back(name, data);
+    VW_TRY(check_number(name, "the file number", std::max(log, data)));
     out.highest = std::max({out.highest, log, data});
   }
   return out;
@@ -48,28 +59,33 @@ class Opening {
     VW_TRY(fs_.create_folder(shared_.folder));
     const std::string note = "process " + std::to_string(::getpid()) + (shared_.options.lock_note.empty() ? "" : ", ") + shared_.options.lock_note;
     VW_ASSIGN(opened_.lock, fs_.lock(shared_.folder, note));                                     // step 1
+    shared_.files.watch(opened_.lock.get());
     VW_ASSIGN(files_, list_files(shared_));
     VW_ASSIGN(manifest_, files_.has_manifest ? store::read_manifest(fs_, shared_.folder) : start_new_database());  // step 2
-    VW_TRY(read_data());                                                                          // steps 3 and 4
+    VW_TRY(read_segments());                                                                      // step 3
+    VW_TRY(read_log());                                                                           // step 4
     VW_TRY(write_manifest_again());                                                               // step 5
     VW_TRY(delete_orphans());
     VW_TRY(write_state());                                                                        // steps 6 to 8
     return std::move(opened_);
   }
 
-  Status only_read() {
+  Status only_read(const std::function<void(const State&)>& look) {
     VW_ASSIGN(files_, list_files(shared_));
     if (!files_.has_manifest) return check_no_data_files();
     VW_ASSIGN(manifest_, store::read_manifest(fs_, shared_.folder));
-    return read_data();
+    VW_TRY(read_segments());
+    if (!VW_PLANT("engine.segments_not_looked_at_alone")) look(state_);
+    VW_TRY(read_log());
+    look(state_);
+    return {};
   }
 
  private:
-  Status read_data() {
+  Status read_segments() {
     shared_.database_id = manifest_.database_id;
     shared_.env.random.fill(shared_.key);
-    VW_TRY(open_segments());
-    return read_log();
+    return open_segments();
   }
 
   // A folder with data files is never a new database, whatever has happened to its manifest.
@@ -149,6 +165,8 @@ class Opening {
   Status read_log() {
     next_group_ = manifest_.first_group;
     epoch_ = manifest_.epoch;
+    VW_TRY(check_number("MANIFEST", "the epoch", manifest_.epoch));
+    VW_TRY(check_number("MANIFEST", "the file number", manifest_.next_file_number));
     if (manifest_.oldest_log == 0) return check_no_requests();
     const auto apply = [&](const wal::GroupHeader& header, ByteSpan payload) { return apply_group(header, payload); };
     const auto report = wal::read_logs(fs_, shared_.folder, {manifest_.database_id, manifest_.secret}, manifest_.oldest_log,
@@ -156,6 +174,7 @@ class Opening {
     if (!report.ok() && VW_PLANT("engine.log_error_is_the_end")) return {};
     if (!report.ok()) return report.status().with_context("read the log");
     next_group_ = report->next_group;
+    VW_TRY(check_number(report->last_epoch_file, "the epoch", report->last_epoch));
     epoch_ = std::max(epoch_, report->last_epoch);
     files_.highest = std::max(files_.highest, report->last_number);
     opened_.report.dropped_file = report->dropped_file;
@@ -180,23 +199,28 @@ class Opening {
       return damaged("group " + std::to_string(header.group) + " starts with request " + std::to_string(header.first_seq) +
                      ", expected " + std::to_string(state_.seq() + 1));
     }
-    VW_ASSIGN(std::vector<Request> requests, read_requests(payload, header.count));
     if (VW_PLANT("engine.replay_deletes_first")) {
+      VW_ASSIGN(std::vector<Request> requests, read_requests(payload, header.count));
       std::ranges::stable_partition(requests, [](const Request& r) { return std::holds_alternative<DeleteRows>(r); });
+      for (Request& request : requests) VW_TRY(apply_request(std::move(request), header.time_ms));
+      return {};
     }
-    for (Request& request : requests) {
-      auto change = state_.check_logged(std::move(request));
-      if (!change.ok()) return change.status().with_context("request " + std::to_string(state_.seq() + 1));
-      Reservation memory;
-      if (const auto* put = std::get_if<PutRows>(&change->request)) {
-        // The rows were accepted once, so they are never refused now. The budget may be passed.
-        uint64_t bytes = 0;
-        for (size_t i = 0; i < put->rows.size(); ++i) bytes += stored_bytes(put->rows[i]);
-        memory = shared_.budget->force(bytes);
-      }
-      state_.apply(std::move(change).value(), header.time_ms, std::move(memory));
-      ++opened_.report.replayed_requests;
+    return for_each_request(payload, header.count, [&](Request request) { return apply_request(std::move(request), header.time_ms); });
+  }
+
+  // A fault can come after some requests of the group. Then the open fails, and all this memory goes away.
+  Status apply_request(Request request, uint64_t time_ms) {
+    auto change = state_.check_logged(std::move(request));
+    if (!change.ok()) return change.status().with_context("request " + std::to_string(state_.seq() + 1));
+    Reservation memory;
+    if (const auto* put = std::get_if<PutRows>(&change->request)) {
+      // The rows were accepted once, so they are never refused now. The budget may be passed.
+      uint64_t bytes = 0;
+      for (size_t i = 0; i < put->rows.size(); ++i) bytes += stored_bytes(put->rows[i]);
+      memory = shared_.budget->force(bytes);
     }
+    state_.apply(std::move(change).value(), time_ms, std::move(memory));
+    ++opened_.report.replayed_requests;
     return {};
   }
 
@@ -213,9 +237,7 @@ class Opening {
   // it must be safe. It stays what it was: its marks and schemas belong to its flushed_seq.
   Status write_manifest_again() {
     shared_.next_file = std::max(manifest_.next_file_number, VW_PLANT("engine.file_number_from_manifest") ? 1 : files_.highest + 1);
-    const uint64_t step = epoch_step();
-    if (epoch_ > UINT64_MAX - step) return damaged("the epoch " + std::to_string(epoch_) + " is not possible");
-    manifest_.epoch = epoch_ + (VW_PLANT("engine.epoch_not_raised") ? 0 : step);
+    manifest_.epoch = epoch_ + (VW_PLANT("engine.epoch_not_raised") ? 0 : epoch_step());
     if (VW_PLANT("engine.new_marks_in_old_manifest")) manifest_.segments = state_.entries(manifest_.flushed_seq);
     ++manifest_.generation;
     manifest_.next_file_number = shared_.next_file.load();
@@ -271,7 +293,6 @@ class Opening {
     return error;
   }
 
-
   Shared& shared_;
   Fs& fs_;
   State state_;
@@ -285,7 +306,14 @@ class Opening {
 
 }  // namespace
 
-Result<Opened> open_folder(Shared& shared) { return Opening(shared).run(); }
-Status try_open(Shared& shared) { return Opening(shared).only_read(); }
+Result<Opened> open_folder(Shared& shared) {
+  auto opened = Opening(shared).run();
+  if (!opened.ok()) shared.files.watch(nullptr);  // the lock is gone
+  // The next open starts from the disk again. So a change without memory is only a failed try here.
+  if (opened.status().code() == Code::kOutcomeUnknown) return no_memory();
+  return opened;
+}
+
+Status try_open(Shared& shared, const std::function<void(const State&)>& look) { return Opening(shared).only_read(look); }
 
 }  // namespace vw

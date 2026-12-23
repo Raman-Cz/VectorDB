@@ -49,8 +49,9 @@ Status salvage(const Arguments& arguments) {
   VW_ASSIGN(const SalvageReport report, vw::salvage(real_env(), arguments.values[0], arguments.values[1]));
   std::string text;
   for (const std::string& problem : report.problems) text += problem + "\n";
+  for (const std::string& note : report.notes) text += "Note: " + note + "\n";
   VW_TRY(write_out(text + std::to_string(report.rows) + " rows are in " + arguments.values[1] + "\n"));
-  if (report.problems.empty()) return {};
+  if (report.problems.empty() || VW_PLANT("cli.lost_rows_have_exit_code_0")) return {};
   return {Code::kDamaged, "a part of the database is lost. The lines above say which"};
 }
 

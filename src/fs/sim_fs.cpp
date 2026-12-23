@@ -11,16 +11,27 @@ namespace vw {
 
 class SimLock final : public FolderLock {
  public:
-  SimLock(SimFs& fs, uint64_t life, SimFs::NodePtr node) : fs_(fs), life_(life), node_(std::move(node)) {}
+  SimLock(SimFs& fs, uint64_t life, SimFs::NodePtr node, std::string path)
+      : fs_(fs), life_(life), node_(std::move(node)), path_(std::move(path)) {}
   ~SimLock() override {
     std::lock_guard guard(fs_.mutex_);
     if (life_ == fs_.life_) fs_.locks_.erase(node_);
+  }
+
+  // It is no operation: it has no number and is not in the trace.
+  Status still_here() const override {
+    std::lock_guard guard(fs_.mutex_);
+    if (fs_.stopped_ || life_ != fs_.life_) return fs_.stopped_error();
+    const auto now = fs_.names_now_.find(path_);
+    if (now != fs_.names_now_.end() && now->second == node_) return {};
+    return {Code::kIoError, "another file is now at " + path_ + ", or none"};
   }
 
  private:
   SimFs& fs_;
   uint64_t life_;
   SimFs::NodePtr node_;
+  std::string path_;
 };
 
 SimFs::SimFs(uint64_t seed) : random_(seed) {
@@ -256,7 +267,7 @@ Result<std::unique_ptr<FolderLock>> SimFs::lock(const std::string& folder, const
     if (!names_now_.contains(path)) return Status(Code::kNotFound, path + " does not exist");
     const NodePtr node = names_now_.at(path);
     locks_.insert(node);
-    return std::unique_ptr<FolderLock>(std::make_unique<SimLock>(*this, life_, node));
+    return std::unique_ptr<FolderLock>(std::make_unique<SimLock>(*this, life_, node, path));
   }
   // Two steps: create the file if it is missing, then write the note.
   const Step step = begin_name_change("lock " + folder);
@@ -271,7 +282,7 @@ Result<std::unique_ptr<FolderLock>> SimFs::lock(const std::string& folder, const
   node->cache.clear();
   put(*node, node->cache, node->pending.back());
   locks_.insert(node);
-  return std::unique_ptr<FolderLock>(std::make_unique<SimLock>(*this, life_, node));
+  return std::unique_ptr<FolderLock>(std::make_unique<SimLock>(*this, life_, node, path));
 }
 
 }  // namespace vw

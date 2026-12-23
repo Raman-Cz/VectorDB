@@ -12,6 +12,20 @@ namespace vw::test {
 inline std::atomic<int64_t> allocations_left{INT64_MAX};
 inline std::atomic<int64_t> failures_left{0};
 
+// Only allocations of threads with `counted` can fail. Every thread starts with true.
+inline thread_local bool counted = true;
+
+class Counting {
+ public:
+  explicit Counting(bool on) : before_(counted) { counted = on; }
+  ~Counting() { counted = before_; }
+  Counting(const Counting&) = delete;
+  Counting& operator=(const Counting&) = delete;
+
+ private:
+  bool before_;
+};
+
 // While it lives, allocation number `number` from now on fails, counted from 1 over all threads,
 // and so do the next `times - 1` ones.
 class FailingNew {
@@ -31,7 +45,7 @@ class FailingNew {
 };
 
 inline void* allocate(std::size_t bytes) {
-  if (allocations_left.fetch_sub(1) <= 1 && failures_left.fetch_sub(1) > 0) throw std::bad_alloc();
+  if (counted && allocations_left.fetch_sub(1) <= 1 && failures_left.fetch_sub(1) > 0) throw std::bad_alloc();
   void* memory = std::malloc(bytes == 0 ? 1 : bytes);
   if (memory == nullptr) throw std::bad_alloc();
   return memory;

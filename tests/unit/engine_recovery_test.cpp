@@ -368,10 +368,41 @@ TEST_CASE("a request from the log that cannot fit the state is damage") {
   schema.name = "third";
   schema.version = 6;
   CHECK(code_of(SetSchema{schema}) == Code::kDamaged);
+  for (const uint64_t skipped : {uint64_t{4}, UINT64_MAX}) {  // found by the fuzz target "requests"
+    schema.collection = skipped;
+    CHECK(code_of(SetSchema{schema}) == Code::kDamaged);
+  }
   schema.collection = 3;
   CHECK(code_of(SetSchema{schema}) == Code::kOk);
   schema.name = "docs";  // the name of another collection
   CHECK(code_of(SetSchema{schema}) == Code::kDamaged);
+}
+
+// Found by the fuzz target "requests": the next number was too high for the manifest, or 0 again.
+TEST_CASE("a file number or an epoch that nobody can reach is damage, and the message names the file") {
+  DocsMachine m;
+  fill(m);
+  m.process_kill();
+  for (const char* name : {"18446744073709551614.wal", "18446744073709551614.seg", "2305843009213693953.graph"}) {
+    CAPTURE(name);
+    REQUIRE_OK(must(m.fs.create("db/" + std::string(name)))->sync(SyncKind::kFull));
+    check_refused(m, Code::kDamaged);
+    CHECK(m.open().message().find(name) != std::string::npos);
+    delete_file(m, name);
+  }
+  const store::Manifest manifest = must(store::read_manifest(m.fs, "db"));
+  const wal::Identity identity{manifest.database_id, manifest.secret};
+  const uint64_t next_group = manifest.first_group + 3;  // fill() has written three groups into the log
+  for (const uint64_t epoch : {UINT64_MAX, (uint64_t{1} << 61) + 1}) {
+    CAPTURE(epoch);
+    must(wal::LogWriter::create(m.fs, "db", identity, 90, epoch, next_group));
+    check_refused(m, Code::kDamaged);
+    CHECK(m.open().message().find("00000090.wal: the epoch " + std::to_string(epoch)) != std::string::npos);
+    delete_file(m, "00000090.wal");
+  }
+  must(wal::LogWriter::create(m.fs, "db", identity, 90, uint64_t{1} << 61, next_group));
+  REQUIRE_OK(m.open());
+  CHECK(m.db->stats().epoch > uint64_t{1} << 61);
 }
 
 TEST_CASE("a backup and its original get different epochs, and every epoch rises") {

@@ -39,6 +39,8 @@ class Backup {
     Options options = shared_.options;
     options.manual = true;  // no threads
     options.lock_note = "check of a new backup";
+    // The check needs some memory of its own. A full budget must never prevent a backup.
+    if (!VW_PLANT("engine.full_budget_stops_backup")) options.memory_budget = std::max(options.memory_budget, 2 * shared_.budget->used());
     const std::string where = "the check of the copy";
     auto copy = Database::open(shared_.outside, target_.path(), options);
     if (!copy.ok()) return copy.status().with_context(where);
@@ -51,8 +53,10 @@ class Backup {
  private:
   static Status check_copy(const Database& copy, uint64_t seq) {
     if (VW_PLANT("engine.backup_not_checked")) return {};
-    if (copy.stats().seq != seq) {
-      return damaged("it ends with request " + std::to_string(copy.stats().seq) + ", expected " + std::to_string(seq));
+    const Stats stats = copy.stats();
+    VW_TRY(stats.error);
+    if (stats.seq != seq) {
+      return damaged("it ends with request " + std::to_string(stats.seq) + ", expected " + std::to_string(seq));
     }
     return copy.check();
   }

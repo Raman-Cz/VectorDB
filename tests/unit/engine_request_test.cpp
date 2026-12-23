@@ -47,6 +47,13 @@ TEST_CASE("requests come back as they were, alone and together") {
   CHECK(must(read_requests(stored(all), static_cast<uint32_t>(all.size()))) == all);
   for (const Request& request : all) CHECK(must(read_requests(stored({request}), 1)) == std::vector<Request>{request});
   CHECK(must(read_requests({}, 0)).empty());
+  int taken = 0;
+  const Status stopped = for_each_request(stored(all), static_cast<uint32_t>(all.size()), [&](const Request& request) {
+    CHECK(request == all[static_cast<size_t>(taken)]);
+    return ++taken == 2 ? Status(Code::kIoError, "enough") : Status();
+  });
+  CHECK_CODE(stopped, Code::kIoError);
+  CHECK(taken == 2);
 }
 
 TEST_CASE("the number of requests must fit the bytes exactly") {

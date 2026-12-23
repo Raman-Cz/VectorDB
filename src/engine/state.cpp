@@ -55,7 +55,11 @@ Status State::check_logged_schema(const store::Schema& schema) const {
   const uint64_t seq = seq_ + 1;
   if (const Collection* known = find(schema.collection)) return check_next_schema(known->schema.get(), schema, seq);
   VW_TRY(check_next_schema(nullptr, schema, seq));
-  if (schema.collection < next_collection_) return damaged("the log creates a collection with a number that was used before");
+  // The committer gives these numbers one after the other, and each one that it takes is in the log.
+  const bool next = schema.collection == next_collection_ || (schema.collection > next_collection_ && VW_PLANT("engine.any_new_collection_number"));
+  if (!next) {
+    return damaged("the log creates a collection with the number " + std::to_string(schema.collection) + ", expected " + std::to_string(next_collection_));
+  }
   if (names_.contains(schema.name)) return damaged("the log creates the collection " + schema.name + ", which exists");
   return {};
 }

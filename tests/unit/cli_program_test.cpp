@@ -70,10 +70,14 @@ TEST_CASE("a mistake in the name of a folder never creates a database") {
     CHECK_FALSE(result.err.empty());
     CHECK_FALSE(exists(folder));
   }
-  const Finished empty = run({"check", temp.path()});
-  CHECK(empty.code == 1);
-  CHECK(empty.err.find("there is no database") != std::string::npos);
-  CHECK_FALSE(exists(temp.path() + "/MANIFEST"));
+  for (const std::vector<std::string>& words : std::vector<std::vector<std::string>>{
+           {"check", temp.path()}, {"export", temp.path(), "docs"}, {"import", temp.path(), "docs"}}) {
+    const Finished empty = run(words);
+    CAPTURE(words[0]);
+    CHECK(empty.code == 1);
+    CHECK_MESSAGE(empty.err.find("there is no database") != std::string::npos, empty.err);
+    CHECK_FALSE(exists(temp.path() + "/MANIFEST"));
+  }
 }
 
 TEST_CASE("wrong settings of serve") {
@@ -202,4 +206,44 @@ TEST_CASE("salvage of a healthy database gives the same rows") {
   CHECK_MESSAGE(saved.code == 0, saved.err);
   CHECK(saved.out == "10 rows are in " + temp.path() + "/new\n");
   CHECK(run({"export", temp.path() + "/new", "docs"}).out == run({"export", temp.path() + "/db", "docs"}).out);
+}
+
+TEST_CASE("a salvage after a kill has a note, and one with losses is an error") {
+  const TempFolder temp;
+  const std::string folder = temp.path() + "/db";
+  make_database(folder, 10);
+  const std::string killed = temp.path() + "/killed";
+  {
+    // A copy of the files of an open database is what a kill leaves.
+    const auto database = must(Database::open(real_env(), folder));
+    must(database->flush());
+    service::Service service(real_env(), database);
+    REQUIRE(service.call("rows/put", R"({"collection": "docs", "rows": [{"id": "last", "text": "x"}]})").ok());
+    std::filesystem::copy(folder, killed);
+  }
+  const Finished noted = run({"salvage", killed, temp.path() + "/new"});
+  CHECK_MESSAGE(noted.code == 0, noted.err);
+  CHECK_MESSAGE(noted.out.starts_with("Note: "), noted.out);
+  CHECK_MESSAGE(noted.out.ends_with("\n11 rows are in " + temp.path() + "/new\n"), noted.out);
+
+  for (const auto& entry : std::filesystem::directory_iterator(killed)) {
+    if (entry.path().extension() != ".seg") continue;
+    std::string bytes = read_file(entry.path());
+    const size_t at = bytes.find("line\n5");
+    REQUIRE(at != std::string::npos);
+    bytes[at] = 'X';
+    write_file(entry.path(), bytes);
+  }
+  const Finished lost = run({"salvage", killed, temp.path() + "/new2"});
+  CHECK(lost.code == 1);
+  CHECK_FALSE(lost.out.starts_with("Note: "));
+  CHECK_MESSAGE(lost.err.find("a part of the database is lost") != std::string::npos, lost.err);
+}
+
+TEST_CASE("a line without an end stops an import before it fills the memory") {
+  const TempFolder temp;
+  make_database(temp.path() + "/db", 1);
+  const Finished result = run({"import", temp.path() + "/db", "docs"}, std::string((size_t{64} << 20) + 2, 'a'));
+  CHECK(result.code == 1);
+  CHECK_MESSAGE(result.err.find("line 1 is longer than 64 MiB") != std::string::npos, result.err);
 }
