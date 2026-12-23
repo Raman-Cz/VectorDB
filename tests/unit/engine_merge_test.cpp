@@ -346,9 +346,11 @@ TEST_CASE("a merge reserves its share of the memory before it starts, and gives 
   must(bench.commit(bench.remove({"r1"})));
   {
     const uint64_t left = bench.shared.budget->limit() - bench.shared.budget->used() - bench.shared.options.memory_budget / 64;
-    const Reservation others = must(bench.shared.budget->reserve(left - 1000));
+    const Reservation others = must(bench.shared.budget->reserve(left - 100));
     const uint64_t operations = bench.fs.operations();
-    CHECK_CODE(build_rewrite(bench.shared, bench.next_rewrite()).status(), Code::kResourceExhausted);
+    const Status refused = build_rewrite(bench.shared, bench.next_rewrite()).status();
+    CHECK_CODE(refused, Code::kResourceExhausted);
+    CHECK(refused.message().starts_with("a merge has not started: memory budget is full: "));  // stats show it
     CHECK(bench.fs.operations() == operations);  // no file was started
   }
   REQUIRE_OK(bench.committer().publish_job(bench.build_next_job()));
@@ -356,6 +358,41 @@ TEST_CASE("a merge reserves its share of the memory before it starts, and gives 
   uint64_t memory = 0;
   for (const auto& source : bench.view()->snapshot.collections.at("docs")->sources) memory += source->memory_bytes();
   CHECK(bench.shared.budget->used() == memory);
+}
+
+TEST_CASE("a merge without memory is not started, stats say why, and it runs when there is memory again") {
+  DocsMachine m;
+  std::vector<Row> rows;
+  for (int i = 1; i <= 100; ++i) {
+    rows.push_back(numbered_row("r" + std::to_string(i), i));
+    rows.back().metadata["m"] = value(std::string(1000, 'm'));
+  }
+  must(m.db->put("docs", rows));
+  must(m.db->flush());
+  std::vector<std::string> gone;
+  for (int i = 1; i <= 30; ++i) gone.push_back("r" + std::to_string(i));
+  must(m.db->remove("docs", gone));
+  must(m.db->flush());
+  const std::vector<std::string> files = m.files_like(".seg");
+
+  // The next open gets a smaller budget. The segment alone fills most of it.
+  const uint64_t large_budget = m.options.memory_budget;
+  m.options.memory_budget = m.db->stats().memory_used * 5 / 4;
+  REQUIRE_OK(m.open());
+  const std::string before = contents(*m.db);
+  CHECK_CODE(m.db->run_step(Step::kMergeBuild), Code::kResourceExhausted);
+  CHECK(m.db->stats().job_error.find("a merge has not started: memory budget is full") != std::string::npos);
+  CHECK_FALSE(m.db->stats().read_only);
+  CHECK(m.files_like(".seg") == files);
+  CHECK(contents(*m.db) == before);
+
+  m.options.memory_budget = large_budget;
+  REQUIRE_OK(m.open());
+  REQUIRE_OK(m.db->run_step(Step::kMergeBuild));
+  REQUIRE_OK(m.db->run_step(Step::kMergePublish));
+  CHECK(m.db->stats().job_error.empty());
+  CHECK(m.files_like(".seg") != files);
+  CHECK(contents(*m.db) == before);
 }
 
 TEST_CASE("a merge that fails waits longer after each failure") {

@@ -21,16 +21,11 @@ namespace vw {
 
 // Rows that go into a new segment, in this order. Each id may occur once over all picks. A caller
 // takes the numbers from visible_rows(seq) of one seq, and the schema as it was at this seq.
+// PickedContent makes the segment from them. A flush picks from one memtable, a merge from segments.
 struct Pick {
   const RowSource* source = nullptr;
   std::vector<uint32_t> rows;
 };
-// Makes the content of a segment file with codes, field indexes and keyword lists for the fields
-// of the schema. Fields that the schema does not know are left out. A flush, a merge, a purge and
-// salvage all use this one function. A flush picks from one memtable, a merge from segments.
-// kDamaged: a picked row breaks the schema, for example a declared field with a value of another type.
-Result<store::SegmentContent> build_content(const store::Schema& schema, const std::vector<Pick>& picks,
-                                            const HashKey& key, ThreadPool& pool);
 
 class Segment final : public RowSource {
   struct Token {};  // only open() and with_graph() can make a segment
@@ -86,7 +81,7 @@ class Segment final : public RowSource {
   std::span<const float> vector(uint32_t field, uint32_t row) const override;
   Result<std::optional<std::string>> text(uint32_t field, uint32_t row) const override;
   Result<std::unique_ptr<TextReader>> open_texts() const override;
-  bool has_text(uint32_t field, uint32_t row) const override;
+  std::optional<uint64_t> text_size(uint32_t field, uint32_t row) const override;
   uint64_t written_seq(uint32_t row) const override;
   bool visible(uint32_t row, uint64_t seq) const override;
   Bitmap visible_rows(uint64_t seq, uint32_t rows) const override;
@@ -97,9 +92,11 @@ class Segment final : public RowSource {
   const text::Source* text_source(uint32_t field) const override;
   std::shared_lock<std::shared_mutex> text_lock() const override;
   uint64_t memory_bytes() const override;
+  uint64_t build_bytes(const store::Schema& schema) const override;
 
  private:
-  static Result<std::shared_ptr<const Rows>> read_rows(Fs& fs, const std::string& folder, const store::Id16& database_id,
+  static Result<std::shared_ptr<const Rows>> read_rows(Fs& fs, const std::string& folder,
+                                                       const store::Id16& database_id,
                                                        const store::SegmentEntry& entry, const store::Schema& schema,
                                                        const HashKey& key);
   Result<std::optional<std::string>> checked_text(uint32_t row, Result<std::optional<std::string>> text) const;

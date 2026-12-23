@@ -1,9 +1,10 @@
 // A disk that counts the open files and the reads, and that refuses too many open files, as an
-// operating system does (often at 256).
+// operating system does (often at 256). It can also call a function at each read and write.
 #pragma once
 
 #include <algorithm>
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -18,6 +19,8 @@ class CountingFs final : public ForwardFs {
   int open_files() const { return open_; }
   int most_open_files() const { return most_; }
   int reads() const { return reads_; }
+  // Only while no other thread uses the disk. An empty function ends it.
+  void watch(std::function<void()> look) { look_ = std::move(look); }
 
   Result<std::unique_ptr<File>> create(const std::string& path) override { return wrap(path, &Fs::create); }
   Result<std::unique_ptr<File>> create_or_replace(const std::string& path) override { return wrap(path, &Fs::create_or_replace); }
@@ -32,9 +35,13 @@ class CountingFs final : public ForwardFs {
     CountedFile& operator=(const CountedFile&) = delete;
     Result<size_t> read_at(uint64_t offset, std::span<uint8_t> out) override {
       ++owner_.reads_;
+      if (owner_.look_) owner_.look_();
       return file_->read_at(offset, out);
     }
-    Status write_at(uint64_t offset, ByteSpan bytes) override { return file_->write_at(offset, bytes); }
+    Status write_at(uint64_t offset, ByteSpan bytes) override {
+      if (owner_.look_) owner_.look_();
+      return file_->write_at(offset, bytes);
+    }
     Status sync(SyncKind kind) override { return file_->sync(kind); }
     Result<uint64_t> size() override { return file_->size(); }
 
@@ -52,6 +59,7 @@ class CountingFs final : public ForwardFs {
   }
 
   const int limit_;
+  std::function<void()> look_;
   std::atomic<int> open_{0};
   std::atomic<int> most_{0};
   std::atomic<int> reads_{0};

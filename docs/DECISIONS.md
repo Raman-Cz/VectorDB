@@ -173,10 +173,11 @@ Each entry has four parts: the choice, the reason, the rejected option with its 
 - **Change our mind if** ids no longer fit in memory. Then a table on disk is needed.
 
 ### D29. Memtables and segments look the same to a reader
-- **Choice:** one interface (`RowSource`) for every place that holds rows. A search, a flush, a merge, a purge and `salvage` use only this interface. One function builds the content of every new segment.
+- **Choice:** one interface (`RowSource`) for every place that holds rows. A search, a flush, a merge, a purge and `salvage` use only this interface. One class (`PickedContent`) builds the content of every new segment.
 - **Why:** each rule then exists once. A row that is wrong in a merge would also be wrong in a flush, where the model test finds it sooner.
 - **Rejected: a special path for each case.** It can be faster, for example by copying whole sections in a merge. It doubles the places where a row can get lost.
-- **Cost:** a merge computes codes and keyword lists again.
+- **The keyword index of a new segment** is joined from the indexes of its sources, word by word. Splitting the texts again would be simpler, but the words of 1,000,000 texts need more than 1 GiB of memory. The tests build each index in both ways and compare the bytes.
+- **Cost:** a merge computes codes and field indexes again.
 
 ### D30. Several text fields: the scores are added
 - **Why:** it is the simplest rule that a user can check by hand, and each field keeps its own statistics.

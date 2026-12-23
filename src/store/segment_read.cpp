@@ -46,9 +46,11 @@ Result<std::unique_ptr<SegmentReader>> SegmentReader::open(Fs& fs, const std::st
   VW_ASSIGN(auto file, fs.open_read(path));
   VW_ASSIGN(const uint64_t size, file->size());
   if (expected_bytes.has_value() && size != *expected_bytes && !VW_PLANT("store.expected_size_not_compared")) {
-    return damaged(name + " has " + std::to_string(size) + " bytes, and the manifest says " + std::to_string(*expected_bytes));
+    return damaged(name + " has " + std::to_string(size) + " bytes, and the manifest says " +
+                   std::to_string(*expected_bytes));
   }
-  VW_ASSIGN(ContainerReader container, ContainerReader::open(std::move(file), {FileKind::kSegment, database_id, number}));
+  const FileIdentity identity = {FileKind::kSegment, database_id, number};
+  VW_ASSIGN(ContainerReader container, ContainerReader::open(std::move(file), identity));
   auto reader = std::make_unique<SegmentReader>(SegmentReader(fs, path, std::move(container), key));
   VW_TRY(reader->load().with_context(name));
   return reader;
@@ -184,6 +186,11 @@ Result<std::optional<SegmentReader::TextPlace>> SegmentReader::place_of_text(uin
   return std::optional<TextPlace>({starts[row], starts[row + 1] - starts[row]});
 }
 
+std::optional<uint64_t> SegmentReader::text_size(uint32_t field, uint32_t row) const {
+  const auto place = place_of_text(field, row);
+  return place.ok() && place.value() ? std::optional(place.value()->length) : std::nullopt;
+}
+
 Result<std::optional<std::string>> SegmentReader::text(uint32_t field, uint32_t row) const {
   VW_ASSIGN(const std::optional<TextPlace> place, place_of_text(field, row));
   if (!place) return std::optional<std::string>();
@@ -237,6 +244,14 @@ bool SegmentReader::has_extra(const std::string& name) const { return file_.has(
 Result<Bytes> SegmentReader::extra(const std::string& name) const {
   VW_ASSIGN(const ContainerReader file, open_file());
   return file.read(format::kExtra + name);
+}
+
+uint64_t SegmentReader::largest_extra() const {
+  uint64_t largest = 0;
+  for (const std::string& name : file_.names()) {
+    if (name.starts_with(format::kExtra)) largest = std::max(largest, file_.length(name).value());
+  }
+  return largest;
 }
 
 Status SegmentReader::check_all() const {

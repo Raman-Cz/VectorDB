@@ -5,6 +5,7 @@
 #include "filter/check.h"
 #include "filter/compare.h"
 #include "filter/filter.h"
+#include "filter/stored_value.h"
 
 namespace vw::filter {
 
@@ -100,16 +101,6 @@ const char* field_type_name(FieldType type) {
   return "unknown";
 }
 
-bool accepts(FieldType type, const Value& value) {
-  if (std::holds_alternative<std::nullptr_t>(value.data)) return true;
-  switch (type) {
-    case FieldType::kString: return std::holds_alternative<std::string>(value.data);
-    case FieldType::kInt: return std::holds_alternative<int64_t>(value.data);
-    case FieldType::kFloat:
-      return std::holds_alternative<double>(value.data) || std::holds_alternative<int64_t>(value.data);
-    case FieldType::kBool: return std::holds_alternative<bool>(value.data);
-  }
-  return false;
-}
+bool accepts(FieldType type, const Value& value) { return accepts(type, view_of(value)); }
 
 }  // namespace vw::filter

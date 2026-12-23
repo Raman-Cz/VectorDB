@@ -13,6 +13,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -41,6 +42,31 @@ struct SegmentContent {
   std::map<uint32_t, VectorColumn> vectors;                           // vector field id -> column
   std::map<std::string, Bytes> extra;  // named index bytes, for example "codes.3"; 1 to 122 bytes
 };
+
+// The same content, one part at a time. The writer asks for the parts in the order of these
+// functions, and for the rows of a part in rising order. So a source can read or compute a part when
+// it is needed, and a large segment never has to be in memory as a whole.
+class ContentSource {
+ public:
+  using Output = std::function<Status(ByteSpan)>;
+  virtual ~ContentSource() = default;
+  virtual uint32_t row_count() const = 0;
+  virtual std::string_view id(uint32_t row) const = 0;    // any row at any time; valid as long as the source
+  virtual ByteSpan metadata(uint32_t row) const = 0;
+  virtual std::vector<uint32_t> text_fields() const = 0;  // rising
+  // Nothing: the row has no text. This is asked for all rows before the first text.
+  virtual std::optional<uint64_t> text_size(uint32_t field, uint32_t row) const = 0;
+  virtual Result<std::string> text(uint32_t field, uint32_t row) = 0;  // only for a row with a text
+  virtual std::vector<std::pair<uint32_t, uint32_t>> vector_fields() const = 0;  // field and dimension, rising
+  virtual Result<VectorColumn> vectors(uint32_t field) = 0;
+  virtual std::vector<std::string> extra_names() const = 0;
+  virtual Status write_extra(const std::string& name, const Output& out) = 0;
+};
+
+// Writes the content into a new empty file and syncs it. Returns its size. The errors are those of the
+// form below, and also those of the source.
+Result<uint64_t> write_segment(std::unique_ptr<File> file, const Id16& database_id, uint64_t number, const HashKey& key,
+                               ContentSource& content);
 
 // Creates the file, writes and syncs it. Returns its size. The key spreads the ids in the table
 // that finds repeated ones. The table is not stored.
@@ -79,6 +105,7 @@ class SegmentReader {
   // Empty optional: the row has no text in this field, or the segment does not have the field.
   // kDamaged also if the file is not there any more.
   Result<std::optional<std::string>> text(uint32_t field, uint32_t row) const;
+  std::optional<uint64_t> text_size(uint32_t field, uint32_t row) const;  // reads no file
   // For many texts. It opens the file once. This object must outlive the answer.
   Result<SegmentTexts> open_texts() const;
   std::vector<uint32_t> text_fields() const;
@@ -90,6 +117,9 @@ class SegmentReader {
   Result<Bytes> extra(const std::string& name) const;  // missing bytes are kDamaged
   uint64_t memory_bytes() const;
   uint64_t file_size() const { return file_.file_size(); }
+  uint64_t metadata_bytes() const { return metadata_bytes_.size(); }  // of all rows
+  // The size of the longest index bytes. 0 without any.
+  uint64_t largest_extra() const;
   Status check_all() const;
 
  private:

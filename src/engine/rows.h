@@ -7,6 +7,7 @@
 // Fields are named by number here. A number that a source does not know means "no value".
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -90,7 +91,9 @@ class RowSource {
   virtual Result<std::optional<std::string>> text(uint32_t field, uint32_t row) const = 0;
   // Gives the same texts. It is faster for many rows in rising order. The source must outlive it.
   virtual Result<std::unique_ptr<TextReader>> open_texts() const = 0;
-  virtual bool has_text(uint32_t field, uint32_t row) const = 0;  // never reads a file
+  // The bytes of the text. Empty: the row has none. This never reads a file.
+  virtual std::optional<uint64_t> text_size(uint32_t field, uint32_t row) const = 0;
+  bool has_text(uint32_t field, uint32_t row) const { return text_size(field, row).has_value(); }
 
   // The request that wrote the row. A segment knows this only for all its rows together: there it is
   // the newest request that wrote one of them, so it is never too low.
@@ -117,7 +120,21 @@ class RowSource {
   virtual std::shared_lock<std::shared_mutex> text_lock() const = 0;  // empty for a segment
 
   virtual uint64_t memory_bytes() const = 0;
+  // The memory for a new segment with all rows of this source: the segment itself, and the work to
+  // write and to open it. An estimate that is rather too high.
+  virtual uint64_t build_bytes(const store::Schema& schema) const = 0;
 };
+
+// The parts of build_bytes() that both sources compute in the same way.
+// For each row: its mark, and its number in the lists that the build works with.
+inline constexpr uint64_t kBuildRowBytes = 24;
+// The most that the indexes of `fields` fields can take, for rows with so much metadata in all.
+inline uint64_t most_index_bytes(uint64_t rows, uint64_t fields, uint64_t metadata_bytes) {
+  constexpr uint64_t kEntry = 56;         // a string of its own, the start of its rows, and one row
+  constexpr uint64_t kSmallestValue = 5;  // in stored metadata, with its name
+  if (fields == 0) return 0;
+  return std::min(rows * fields, metadata_bytes / kSmallestValue) * kEntry + metadata_bytes;
+}
 
 // What the committer keeps up to date for each collection, for snapshots and stats.
 struct Totals {
