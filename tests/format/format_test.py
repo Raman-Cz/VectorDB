@@ -157,6 +157,7 @@ class FormatTest(unittest.TestCase):
         folder, notes, logs = self.folder / "served", [], set()
         for round_number in range(6):  # each round starts with the folder that the last kill has left
             server = Server(folder)
+            self.addCleanup(server.kill)  # also if a check fails before the kill. A second kill does nothing
             if round_number == 0:
                 server.call("/collections", {"name": "c", "vectors": {"v": {"dim": 3, "metric": "cosine"}}, "text": ["t"]})
             writers = [threading.Thread(target=write_until_the_server_is_gone, args=(server, round_number)) for _ in range(2)]
