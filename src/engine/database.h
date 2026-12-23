@@ -49,6 +49,9 @@ class Database {
   Result<GetResult> get(const std::string& collection, const std::vector<std::string>& ids, Include include) const;
   Result<ListResult> list(const std::string& collection, const ListRequest& request) const;
   Result<SearchResponse> search(const std::string& collection, const SearchRequest& request) const;
+  // The rows of one answer take at most 64 MiB of memory. Above that, get and search give kTooLarge.
+  // A list ends its page, with at least one row, and `next` says where to go on.
+  //
   // The same three calls, but the rows go to `take` and not into the result. 10,000 rows can need
   // 50 GB, so whoever sends them on takes them one by one and stops at its limit.
   Result<GetResult> get(const std::string& collection, const std::vector<std::string>& ids, Include include,
@@ -90,5 +93,17 @@ struct SalvageReport {
   std::vector<std::string> problems;  // one line for each thing that could not be read
 };
 Result<SalvageReport> salvage(Env& env, const std::string& source, const std::string& target);
+
+// Checks the files of a folder that nobody has open. Database::check() is for a database that is
+// open. This one lists every fault, not only the first, and it changes nothing on the disk.
+// Another owner has the folder open: kLocked. No such folder: kNotFound. Damage is no error: it is
+// in the report.
+struct CheckReport {
+  std::string open_error;             // why Database::open() refuses the folder. Empty: it does not
+  std::vector<std::string> problems;  // one line for each fault, also for those that an open does not see
+  std::vector<std::string> notes;     // no faults: what an open would write, cut off or delete
+  bool ok() const { return problems.empty(); }
+};
+Result<CheckReport> check_folder(Env& env, const std::string& folder);
 
 }  // namespace vw

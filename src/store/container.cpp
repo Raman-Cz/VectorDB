@@ -295,11 +295,9 @@ Status ContainerWriter::finish() {
 // --- Reading ---
 
 Result<ContainerReader> ContainerReader::open(std::unique_ptr<File> file, const FileIdentity& expected) {
-  ContainerReader reader;
-  reader.identity_ = expected;
-  VW_TRY(reader.with_name(load(*file, expected, reader)));
-  reader.file_ = std::move(file);
-  return reader;
+  auto layout = load(*file, expected);
+  if (!layout.ok()) return layout.status().with_context(file_name(expected.kind, expected.number));
+  return ContainerReader(std::make_shared<const Layout>(std::move(layout).value()), std::move(file));
 }
 
 Result<ContainerReader> ContainerReader::open_manifest(std::unique_ptr<File> file) {
@@ -312,10 +310,10 @@ Result<ContainerReader> ContainerReader::open_manifest(std::unique_ptr<File> fil
 
 // Puts the name of the file in front of an error message.
 Status ContainerReader::with_name(const Status& status) const {
-  return status.ok() ? status : status.with_context(file_name(identity_.kind, identity_.number));
+  return status.ok() ? status : status.with_context(file_name(layout_->identity.kind, layout_->identity.number));
 }
 
-Status ContainerReader::load(File& file, const FileIdentity& expected, ContainerReader& into) {
+Result<ContainerReader::Layout> ContainerReader::load(File& file, const FileIdentity& expected) {
   VW_ASSIGN(const uint64_t size, file.size());
   if (size < kHeaderSize + sizeof(uint32_t) + kTailSize) {
     return damaged("the file has only " + std::to_string(size) + " bytes, so it is not complete");
@@ -351,11 +349,14 @@ Status ContainerReader::load(File& file, const FileIdentity& expected, Container
   Bytes footer(footer_length);
   VW_TRY(read_exact(file, footer_at, footer));
   if (crc32c(footer) != checksum) return damaged("the footer fails its checksum");
-  into.file_size_ = size;
-  return into.parse_footer(footer, footer_at);
+  Layout layout;
+  layout.identity = expected;
+  layout.file_size = size;
+  VW_TRY(layout.parse_footer(footer, footer_at));
+  return layout;
 }
 
-Status ContainerReader::parse_footer(ByteSpan footer, uint64_t footer_at) {
+Status ContainerReader::Layout::parse_footer(ByteSpan footer, uint64_t footer_at) {
   ByteReader in(footer);
   const auto count = in.get<uint32_t>();
   if (count > kMaxSections) return damaged("the footer lists too many sections");
@@ -367,8 +368,8 @@ Status ContainerReader::parse_footer(ByteSpan footer, uint64_t footer_at) {
     const auto offset = in.get<uint64_t>();
     const auto length = in.get<uint64_t>();
     if (!in.ok() || name.empty()) return damaged("the section list in the footer is broken");
-    if (!by_name_.emplace(name, i).second) return damaged("the footer lists two sections with one name");
-    sections_.push_back({std::string(name), offset, length});
+    if (!by_name.emplace(name, i).second) return damaged("the footer lists two sections with one name");
+    sections.push_back({std::string(name), offset, length});
     if (VW_PLANT("store.section_offset_not_checked")) continue;
     uint64_t end = 0;
     if (offset != next || !add_fits(offset, length, end) || end > footer_at) {
@@ -377,25 +378,25 @@ Status ContainerReader::parse_footer(ByteSpan footer, uint64_t footer_at) {
     next = aligned(end);
   }
   if (next != footer_at && !VW_PLANT("store.section_offset_not_checked")) return damaged("the body is longer than its sections");
-  body_size_ = footer_at - kHeaderSize;
-  const uint64_t chunks = chunk_count(body_size_);
+  body_size = footer_at - kHeaderSize;
+  const uint64_t chunks = chunk_count(body_size);
   if (in.remaining() != chunks * sizeof(uint32_t)) return damaged("the footer has a wrong number of checksums");
-  chunk_checksums_.reserve(chunks);
-  for (uint64_t i = 0; i < chunks; ++i) chunk_checksums_.push_back(in.get<uint32_t>());
+  chunk_checksums.reserve(chunks);
+  for (uint64_t i = 0; i < chunks; ++i) chunk_checksums.push_back(in.get<uint32_t>());
   return in.at_end() ? Status() : damaged("the footer is broken");
 }
 
 Result<const ContainerReader::Section*> ContainerReader::find(const std::string& name) const {
-  const auto it = by_name_.find(name);
-  if (it == by_name_.end()) return with_name(damaged("the section " + name + " is missing"));
-  return &sections_[it->second];
+  const auto it = layout_->by_name.find(name);
+  if (it == layout_->by_name.end()) return with_name(damaged("the section " + name + " is missing"));
+  return &layout_->sections[it->second];
 }
 
 bool ContainerReader::has(const std::string& name) const { return find(name).ok(); }
 
 std::vector<std::string> ContainerReader::names() const {
   std::vector<std::string> out;
-  for (const Section& section : sections_) out.push_back(section.name);
+  for (const Section& section : layout_->sections) out.push_back(section.name);
   return out;
 }
 
@@ -404,14 +405,17 @@ Result<uint64_t> ContainerReader::length(const std::string& name) const {
   return section->length;
 }
 
-uint64_t ContainerReader::chunk_length(uint64_t index) const { return std::min(kChunkSize, body_size_ - index * kChunkSize); }
+uint64_t ContainerReader::chunk_length(uint64_t index) const {
+  return std::min(kChunkSize, layout_->body_size - index * kChunkSize);
+}
 
 // Reads one whole chunk. out.size() is its length.
 Status ContainerReader::read_chunk(uint64_t index, std::span<uint8_t> out) const {
+  VW_CHECK(has_file());
   const uint64_t at = kHeaderSize + index * kChunkSize;
   const Status status = read_exact(*file_, at, out);
   if (!status.ok()) return VW_PLANT("store.read_error_called_damage") ? damaged("cannot read") : with_name(status);
-  if (crc32c(out) != chunk_checksums_[index] && !VW_PLANT("store.chunk_not_checked")) {
+  if (crc32c(out) != layout_->chunk_checksums[index] && !VW_PLANT("store.chunk_not_checked")) {
     return with_name(damaged("the bytes " + std::to_string(at) + " to " + std::to_string(at + out.size() - 1) +
                              " fail their checksum"));
   }
@@ -467,14 +471,24 @@ Result<Bytes> ContainerReader::read_part(const std::string& name, uint64_t offse
   return out;
 }
 
+Result<ContainerReader::Range> ContainerReader::chunk_around(const std::string& section, uint64_t offset) const {
+  VW_ASSIGN(const Section* found, find(section));
+  if (offset >= found->length) return invalid("the position is outside of section " + section);
+  const uint64_t index = (found->offset + offset - kHeaderSize) / kChunkSize;
+  const uint64_t begin = std::max(found->offset, kHeaderSize + index * kChunkSize);
+  const uint64_t end = std::min(found->offset + found->length, kHeaderSize + (index + 1) * kChunkSize);
+  return Range{begin - found->offset, end - begin};
+}
+
 Status ContainerReader::check_all() const {
-  ContainerReader now;
-  VW_TRY(with_name(load(*file_, identity_, now)));
-  if (now.sections_ != sections_ || now.chunk_checksums_ != chunk_checksums_ || now.body_size_ != body_size_) {
+  VW_CHECK(has_file());
+  const auto now = load(*file_, layout_->identity);
+  if (!now.ok()) return with_name(now.status());
+  if (now.value() != *layout_) {
     return with_name(damaged("the file changed after it was opened"));
   }
   Bytes chunk;
-  for (uint64_t index = 0; index < chunk_checksums_.size(); ++index) {
+  for (uint64_t index = 0; index < layout_->chunk_checksums.size(); ++index) {
     chunk.resize(chunk_length(index));
     VW_TRY(read_chunk(index, chunk));
   }

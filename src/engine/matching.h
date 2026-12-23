@@ -30,7 +30,7 @@ Result<Matching> match_rows(const CollectionView& view, uint64_t seq, const std:
 // counts as "has".
 struct UnknownFields {
   std::vector<std::string> names;
-  bool stopped = false;  // names that were not looked for to the end are left out
+  bool stopped = false;  // some rows were not looked at, so no name is known to be unknown
 };
 UnknownFields unknown_fields(const CollectionView& view, const Matching& rows, const filter::Filter& filter,
                              const std::function<bool()>& should_stop);
@@ -43,6 +43,7 @@ const Field* field_named(const std::vector<Field>& fields, const std::string& na
   }
   return nullptr;
 }
-Result<const store::VectorField*> vector_field_named(const store::Schema& schema, const std::string& name);  // kNotFound
+// kNotFound if there is none.
+Result<const store::VectorField*> vector_field_named(const store::Schema& schema, const std::string& name);
 
 }  // namespace vw

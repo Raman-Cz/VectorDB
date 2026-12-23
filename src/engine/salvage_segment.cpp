@@ -14,11 +14,6 @@ namespace {
 
 using BadPart = store::ContainerReader::BadPart;
 
-std::string name_of(const BadPart& part) {
-  std::string sections;
-  for (const std::string& name : part.sections) sections += (sections.empty() ? "" : ", ") + name;
-  return bytes_from(part.at, part.at + part.bytes) + " (" + sections + ") are damaged. ";
-}
 std::string describe_open_error(const Status& status, const std::string& file) {
   return status.code() == Code::kNotFound ? "the file is missing. " : "the file cannot be used: " + reason_of(status, file) + ". ";
 }
@@ -37,7 +32,7 @@ class Losses {
   void add_wrong_value(const std::string& what) { ++counts_.back()[what]; }
 
   void report(const std::string& file, Problems& problems) const {
-    for (size_t i = 0; i < parts_.size(); ++i) problems.add(file, name_of(parts_[i]) + describe(counts_[i]));
+    for (size_t i = 0; i < parts_.size(); ++i) problems.add(file, name_of(parts_[i]) + ". " + describe(counts_[i]));
     if (!counts_.back().empty()) problems.add(file, "values in it do not fit together. " + describe(counts_.back()));
   }
 
@@ -122,6 +117,12 @@ Status salvage_segment(Fs& fs, const std::string& folder, const store::Id16& dat
   return {};
 }
 
+std::string name_of(const BadPart& part) {
+  std::string sections;
+  for (const std::string& name : part.sections) sections += (sections.empty() ? "" : ", ") + name;
+  return bytes_from(part.at, part.at + part.bytes) + " (" + sections + ") are damaged";
+}
+
 void report_unused_segment(Fs& fs, const std::string& folder, const store::Id16& database_id, const SegmentSource& source,
                            const std::string& collection, Problems& problems) {
   if (VW_PLANT("engine.dropped_segment_not_said")) return;
@@ -133,7 +134,7 @@ void report_unused_segment(Fs& fs, const std::string& folder, const store::Id16&
     return;
   }
   for (const std::string& fault : remains.value()->faults()) problems.add(name, fault);
-  for (const BadPart& part : remains.value()->find_bad_parts()) problems.add(name, name_of(part) + nothing_lost);
+  for (const BadPart& part : remains.value()->find_bad_parts()) problems.add(name, name_of(part) + ". " + nothing_lost);
 }
 
 }  // namespace vw

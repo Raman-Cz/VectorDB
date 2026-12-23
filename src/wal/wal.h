@@ -111,6 +111,9 @@ struct LogReport {
   std::string dropped_file;
   uint64_t dropped_at = 0;
   uint64_t dropped_bytes = 0;  // in this file and all later ones, without zeros at the end
+  // The newest file ends with a seal, as a close leaves it. If not, nothing can show whether the end
+  // of the file is missing. False also if the newest file was ignored because of its header.
+  bool clean_end = false;
 };
 
 // Reads all logs from `oldest_number` on, in order, and calls `apply` for each valid group.

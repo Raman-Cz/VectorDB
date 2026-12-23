@@ -51,7 +51,9 @@ inline const std::string kMetadataBytes = "metadata.bytes";
 inline const std::string kExtra = "extra.";
 inline constexpr uint64_t kFixedSections = 5;
 
-inline std::string text_section(uint32_t field, const char* part) { return "text." + std::to_string(field) + "." + part; }
+inline std::string text_section(uint32_t field, const char* part) {
+  return "text." + std::to_string(field) + "." + part;
+}
 inline std::string vector_section(uint32_t field, const char* part) {
   return "vectors." + std::to_string(field) + "." + part;
 }

@@ -139,10 +139,10 @@ TEST_CASE("a file that cannot be created or opened stops no writing, and the wor
         return Status(Code::kIoError, "too many open files");
       });
       all_background_work(m);
+      m.fs.open_all();  // a read of a text also opens the segment
       CHECK(contents(*m.db) == rows);
       CHECK(m.count(".graph") == expected.count(".graph"));
       CHECK(m.count(".seg") == expected.count(".seg"));  // nothing is left behind
-      m.fs.open_all();
       REQUIRE_OK(m.open());
       CHECK(contents(*m.db) == rows);
     }

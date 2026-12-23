@@ -12,6 +12,7 @@
 #include "engine/graph_job.h"
 #include "engine/merge.h"
 #include "engine/recovery.h"
+#include "engine_test_counting_fs.h"
 #include "engine_test_machine.h"
 
 namespace vw::test {
@@ -101,9 +102,10 @@ class Bench {
   }
 
   SimFs fs;
+  CountingFs watched{fs};  // the engine uses this one
   SimClock clock;
   SimRandom random{1};
-  Env env{fs, clock, random};
+  Env env{watched, clock, random};
   Shared shared;
   Opened opened;
 

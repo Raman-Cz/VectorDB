@@ -184,8 +184,8 @@ struct Stats {
   // it. purge_error is what holds it up. A success of other work does not clear it.
   uint64_t purge_target = 0;
   std::string purge_error;
-  // Old files that wait for their removal, because a backup holds them or the disk refused it. They
-  // can hold deleted rows.
+  // Old files that wait for their removal: a search with an old snapshot or a backup still reads
+  // them, or the disk refused it. They can hold deleted rows.
   uint64_t old_files = 0;
   RecoveryReport recovery;
   std::map<std::string, CollectionStats> collections;
