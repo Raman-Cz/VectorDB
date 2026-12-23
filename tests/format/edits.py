@@ -80,6 +80,12 @@ def delete(*ids, collection=1):
     return struct.pack("<BQQ", 2, collection, len(ids)) + b"".join(map(string, ids))
 
 
+def put(row_id, **metadata):
+    """A row without a vector and without a text. The values are strings."""
+    entries = b"".join(string(key) + b"\x05" + string(value) for key, value in metadata.items())
+    return struct.pack("<BQQ", 1, 1, 1) + string(row_id) + struct.pack("<QQI", 0, 0, len(entries)) + entries
+
+
 def set_schema(**changes):
     """The schema of the sample with some changes. The request has seq 5."""
     s = {"collection": 1, "name": "notes", "version": 5, "next_field": 4, "default": 1,
@@ -180,6 +186,7 @@ ENDS = [
 ]
 
 NEW_TEXT = [(2, "body"), (4, "title")]
+NEW_FIELD = [(3, "year", 2), (4, "title", 1)]
 
 
 def request(data):
@@ -192,8 +199,12 @@ REQUESTS = [
     Case("a delete with a control character in the id", request(delete("a\n")), REFUSED),
     Case("a delete in a collection that does not exist", request(delete("a", collection=2)), REFUSED),
     Case("the vector field is dropped", request(set_schema(default=0, vectors=[])), "a c"),
-    Case("the text field is dropped", request(set_schema(texts=[])), "a c"),
-    Case("the metadata field is dropped: the entries stay", request(set_schema(fields=[])), "a c"),
+    Case("the text field is dropped", request(set_schema(texts=[])), REFUSED),
+    Case("the metadata field is dropped", request(set_schema(fields=[])), REFUSED),
+    Case("a new metadata field", request(set_schema(next_field=5, fields=NEW_FIELD)), "a c"),
+    Case("a new metadata field that fits a row", steps(request(put("d", title="x")), group(7, 6, 5, set_schema(version=6, next_field=5, fields=NEW_FIELD))), "a c d"),
+    Case("a new metadata field that does not fit a row",
+         steps(request(put("d", title="x")), group(7, 6, 5, set_schema(version=6, next_field=5, fields=[(3, "year", 2), (4, "title", 2)]))), REFUSED),
     Case("a new text field", request(set_schema(next_field=5, texts=NEW_TEXT)), "a c"),
     Case("a new collection", request(set_schema(collection=2, name="new")), "a c"),
     Case("the number of a new collection leaves a gap", request(set_schema(collection=3, name="new")), REFUSED),
@@ -207,7 +218,7 @@ REQUESTS = [
     Case("another metric", request(set_schema(vectors=[(1, "v", 2, 3)])), REFUSED),
     Case("another name for a text field", request(set_schema(texts=[(2, "title")])), REFUSED),
     Case("another type for a metadata field", request(set_schema(fields=[(3, "year", 3)])), REFUSED),
-    Case("the number of a dropped field comes back", steps(request(set_schema(texts=[])), group(7, 6, 5, set_schema(version=6))), REFUSED),
+    Case("the number of a dropped field comes back", steps(request(set_schema(default=0, vectors=[])), group(7, 6, 5, set_schema(version=6))), REFUSED),
     Case("a new collection with a number that was used", request(set_schema(collection=1, name="new")), REFUSED),
     Case("a dropped collection comes back", steps(request(struct.pack("<BQ", 4, 1)), group(7, 6, 5, set_schema(version=6))), REFUSED),
     Case("a new collection with a name that is in use", request(set_schema(collection=2)), REFUSED),
@@ -215,6 +226,7 @@ REQUESTS = [
 
 # A planted bug of the engine, and the case that must notice it.
 PLANTS = {
+    "engine.logged_schema_can_drop_any_field": "the text field is dropped",
     "wal.every_wrong_header_refused": "a later log full of zeros",
     "wal.group_epoch_not_compared": "a group has the epoch of another file",
     "wal.header_of_another_epoch_is_proof": "the header of a later log has another epoch",

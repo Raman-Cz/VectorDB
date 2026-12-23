@@ -189,6 +189,9 @@ def check_next_schema(schema, state, name):
     for part in ("vectors", "texts", "fields"):
         need(all(old[part].get(number) == field for number, field in schema[part].items() if number < old["next_field"]),
              f"{name}: a field changes, or the number of a dropped field is used again")
+    need(all(old[part].keys() <= schema[part].keys() for part in ("texts", "fields")), f"{name}: a text field or a metadata field is dropped")
+    for row in known["rows"].values():
+        check_row(row, schema, name)  # a new metadata field must fit the rows
 
 
 def apply_request(data, state):
