@@ -1,4 +1,5 @@
 """Every error code: that it can be reached, and that its class and its text help."""
+import contextlib
 import os
 import pathlib
 import pickle
@@ -148,18 +149,48 @@ def test_a_failed_write_is_outcome_unknown_and_then_read_only(folder):
         assert db.collection("docs").count() - 1 in (stored, stored + 100)
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="needs hdiutil of macOS for a small disk")
-def test_a_full_disk_is_resource_exhausted(tmp_path):
+@pytest.fixture
+def small_disk(tmp_path):
+    """Gives a function that creates a disk of its own with so many MB."""
     disk = tmp_path / "disk"
-    image = str(tmp_path / "small.dmg")
-    create = ["hdiutil", "create", "-quiet", "-size", "120m", "-fs", "APFS", "-volname", "vecwell-test", image]
-    attach = ["hdiutil", "attach", "-quiet", "-nobrowse", "-mountpoint", str(disk), image]
-    if shutil.which("hdiutil") is None or subprocess.call(create) != 0 or subprocess.call(attach) != 0:
-        pytest.skip("cannot create a small disk")
-    try:
-        with vecwell.open(disk / "db") as db:
-            with pytest.raises(vecwell.ResourceExhausted):
-                db.create_collection("docs").put({"id": "a"})
-            assert db.health() == "ready"
-    finally:
+    image = str(tmp_path / "small.sparseimage")
+
+    def create(megabytes):
+        create = ["hdiutil", "create", "-quiet", "-type", "SPARSE", "-size", f"{megabytes}m", "-fs", "APFS", image]
+        attach = ["hdiutil", "attach", "-quiet", "-nobrowse", "-mountpoint", str(disk), image]
+        if shutil.which("hdiutil") is None or subprocess.call(create) != 0 or subprocess.call(attach) != 0:
+            pytest.skip("cannot create a small disk")
+        return disk
+
+    yield create
+    if disk.exists():
         subprocess.call(["hdiutil", "detach", "-quiet", "-force", str(disk)])
+
+
+def test_a_full_disk_is_resource_exhausted(small_disk):
+    with vecwell.open(small_disk(120) / "db") as db:
+        with pytest.raises(vecwell.ResourceExhausted):
+            db.create_collection("docs").put({"id": "a"})
+        assert db.health() == "ready"
+
+
+@pytest.mark.parametrize("free, message", [(30, r"call purge\(\) again"), (12, "disk")])
+def test_a_purge_on_a_full_disk_says_so_and_works_later(small_disk, monkeypatch, free, message):
+    # With 30 MB, the purge can flush, but it cannot write the large segment again. With 12 MB, it
+    # cannot even flush.
+    monkeypatch.setattr(vecwell._database, "ERROR_MUST_LAST", 1.0)
+    disk = small_disk(1500)
+    with vecwell.open(disk / "db") as db:
+        docs = db.create_collection("docs", dim=384)
+        docs.put_many({"id": str(i), "vector": [i % 1000 + 1] * 384} for i in range(20_000))
+        db.flush()
+        docs.delete(["1", "2"])
+        with open(disk / "filler", "wb", buffering=0) as filler, contextlib.suppress(OSError):
+            while shutil.disk_usage(disk).free > free * 1_000_000:
+                filler.write(bytes(2_000_000))
+        with pytest.raises(vecwell.ResourceExhausted, match=message):
+            db.purge(wait=True)
+        assert db.health() == "ready"
+        os.remove(disk / "filler")
+        assert db.purge(wait=True) == db.stats()["purged_seq"]
+        assert docs.count() == 19_998

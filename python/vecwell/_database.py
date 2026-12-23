@@ -11,8 +11,12 @@ from typing import Any, Dict, List, Mapping, Optional, Set, Tuple, Type, Union
 from . import _library
 from ._answers import Schema, Stats, WriteResult
 from ._collection import Collection, names
-from ._errors import AlreadyExists, Damaged, Error, InvalidArgument, Locked, ReadOnly, add_to_message
+from ._errors import AlreadyExists, Damaged, Error, InvalidArgument, Locked, ReadOnly, add_to_message, error_from
 from ._requests import to_json
+
+# The library does not repeat a failed purge by itself, so a wait for it would never end. But the error
+# in stats() can also come from older work, until the purge has done its first step. So we give it time.
+ERROR_MUST_LAST = 10.0  # seconds
 
 Folder = Union[str, "os.PathLike[str]"]
 
@@ -175,16 +179,29 @@ class Database:
         >>> db.purge(wait=True)
         914
         """
+        if wait:
+            # Each purge begins with a flush. If the disk is too full for it, only flush() says so.
+            self.flush()
         target: int = self._call("admin/purge", {})["target_seq"]
+        if wait:
+            self._wait_for_purge(target)
+        return target
+
+    def _wait_for_purge(self, target: int) -> None:
         # The library can wait too. But then Ctrl-C would do nothing until the purge ends.
-        while wait:
+        no_error_at = time.monotonic()
+        while True:
             stats = self.stats()
             if stats["purged_seq"] >= target:
-                break
+                return
             if stats["state"] != "ready":
                 raise ReadOnly(f"the purge cannot finish: {stats.get('reason', '')}")
+            job_error = stats.get("job_error")
+            if job_error is None:
+                no_error_at = time.monotonic()
+            elif time.monotonic() - no_error_at > ERROR_MUST_LAST:
+                raise _purge_failed(job_error)
             time.sleep(0.02)
-        return target
 
     def check(self) -> None:
         """Reads and checks every file of the database. Raises Damaged if one is wrong. Never writes.
@@ -267,6 +284,13 @@ class Database:
     def _change(self, name: str, body: Mapping[str, Any]) -> WriteResult:
         answer = self._call(name, body)
         return WriteResult(seq=answer["seq"], epoch=answer["epoch"])
+
+
+def _purge_failed(job_error: str) -> Error:
+    code, _, message = job_error.partition(": ")
+    error = error_from({"code": code, "message": message})
+    add_to_message(error, "The bytes of deleted rows can still be in the folder. Remove the cause, then call purge() again")
+    return error
 
 
 _open_databases: "weakref.WeakSet[Database]" = weakref.WeakSet()

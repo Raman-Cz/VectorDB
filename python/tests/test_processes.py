@@ -11,7 +11,7 @@ import vecwell
 from conftest import run_program, start_program
 
 START = """
-import os, sys, threading, time, warnings
+import os, signal, sys, threading, time, warnings
 import vecwell
 warnings.simplefilter("ignore", DeprecationWarning)  # Python 3.12 warns of a fork with threads
 db = vecwell.open(sys.argv[1])
@@ -263,6 +263,7 @@ def test_a_call_after_the_end_of_all_databases_is_an_error_and_does_not_hang(fol
 def test_ctrl_c_ends_a_purge_that_waits(folder):
     waiting = start_program(
         program("""
+        signal.signal(signal.SIGINT, signal.default_int_handler)  # a shell switches it off after "&"
         real = db._call
         db._call = lambda name, body: {"target_seq": 10**9} if name == "admin/purge" else real(name, body)
         print("ready", flush=True)
@@ -283,6 +284,7 @@ def test_ctrl_c_ends_a_purge_that_waits(folder):
 def test_ctrl_c_ends_put_many_after_a_complete_request(folder):
     writer = start_program(
         program("""
+        signal.signal(signal.SIGINT, signal.default_int_handler)  # a shell switches it off after "&"
         docs.delete("a")
         print("ready", flush=True)
         try:

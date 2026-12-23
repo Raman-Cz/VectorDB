@@ -257,4 +257,6 @@ class Stats(TypedDict, total=False):
     epoch: int
     recovery: Dict[str, Any]  # what the last open found
     memory: Dict[str, int]
+    job_error: Optional[str]  # why the last merge, graph or purge step failed. None: it did not
+    old_files: int  # files that nobody needs, and that the library could not delete yet
     collections: Dict[str, Dict[str, Any]]  # rows, deleted_rows, segments, graphs, ... of each one

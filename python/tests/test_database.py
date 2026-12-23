@@ -184,11 +184,50 @@ def test_purge_removes_the_bytes(db, docs, folder):
 
 
 def test_a_purge_that_cannot_finish_does_not_wait_for_ever(db, monkeypatch):
-    answers = {"admin/purge": {"target_seq": 9}, "stats": {"state": "read_only", "reason": "disk", "purged_seq": 1}}
+    stats = {"state": "read_only", "reason": "disk", "purged_seq": 1}
+    answers = {"admin/flush": {"seq": 9}, "admin/purge": {"target_seq": 9}, "stats": stats}
     monkeypatch.setattr(db, "_call", lambda name, body: answers[name])
     with pytest.raises(vecwell.ReadOnly, match="disk"):
         db.purge(wait=True)
     answers["stats"] = {"state": "ready", "purged_seq": 9}
+    assert db.purge(wait=True) == 9
+
+
+def test_a_purge_whose_background_work_failed_says_so(db, monkeypatch):
+    stats = {"state": "ready", "purged_seq": 1, "job_error": "resource_exhausted: write 7.seg: the disk is full"}
+    answers = {"admin/flush": {"seq": 9}, "admin/purge": {"target_seq": 9}, "stats": stats}
+    monkeypatch.setattr(db, "_call", lambda name, body: answers[name])
+    monkeypatch.setattr(vecwell._database, "ERROR_MUST_LAST", 0.1)
+    with pytest.raises(vecwell.ResourceExhausted, match="the disk is full.*bytes of deleted rows.*purge.. again"):
+        db.purge(wait=True)
+
+
+def test_a_purge_with_a_failed_write_is_read_only(folder):
+    code, output, errors = run_program(
+        """
+        import resource, sys
+        import vecwell
+        db = vecwell.open(sys.argv[1])
+        docs = db.create_collection("docs", dim=384)
+        docs.put_many({"id": f"{i}", "vector": [i + 1] * 384} for i in range(4000))
+        db.flush()
+        docs.delete(["1", "2"])
+        # The purge must write the segment again, and the operating system refuses such a large file.
+        resource.setrlimit(resource.RLIMIT_FSIZE, (1_000_000, resource.RLIM_INFINITY))
+        try:
+            db.purge(wait=True)
+        except vecwell.ReadOnly:
+            print(docs.count())
+        """,
+        folder,
+    )
+    assert (code, output, errors) == (0, "3998\n", "")
+
+
+def test_an_old_error_does_not_end_the_wait_for_a_purge(db, monkeypatch):
+    old = {"state": "ready", "purged_seq": 1, "job_error": "io_error: an old merge"}
+    stats = iter([old, old, {"state": "ready", "purged_seq": 9, "job_error": None}])
+    monkeypatch.setattr(db, "_call", lambda name, body: next(stats) if name == "stats" else {"seq": 9, "target_seq": 9})
     assert db.purge(wait=True) == 9
 
 
