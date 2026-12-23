@@ -97,7 +97,7 @@ TEST_CASE("a backup takes only a new or empty folder outside of the database") {
   REQUIRE_OK(m.db->backup("db2"));  // only the start of the name is equal
   const Bytes manifest = *m.fs.content("db2/MANIFEST");
   CHECK_CODE(m.db->backup("db2"), Code::kAlreadyExists);
-  CHECK(*m.fs.content("db2/MANIFEST") == manifest);
+  CHECK(m.fs.content("db2/MANIFEST") == manifest);
 
   REQUIRE_OK(m.fs.create_folder("notes"));
   REQUIRE_OK(must(m.fs.create("notes/todo.txt"))->write_at(0, bytes_of("x")));
