@@ -3,9 +3,11 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <map>
 #include <mutex>
+#include <thread>
 #include <utility>
 
 #include "engine/backup.h"
@@ -45,7 +47,18 @@ class OpenFolders {
     entries_[key] = {{}, ::getpid()};
     return nullptr;
   }
-  // A null pointer: nobody gets this database any more, but the folder is still in use.
+  // Both happen in one step, so an open never gives a database that is closed. The folder is still in
+  // use then, and an open waits for remove(). False: somebody else has closed it before.
+  bool close(const Key& key, std::atomic<bool>& closed) {
+    if (VW_PLANT("engine.close_in_two_steps") && !closed.exchange(true)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      closed = false;
+    }
+    std::lock_guard lock(mutex_);
+    if (closed.exchange(true)) return false;
+    if (const auto it = entries_.find(key); it != entries_.end()) it->second.database.reset();
+    return true;
+  }
   void set(const Key& key, const std::shared_ptr<Database>& database) {
     {
       std::lock_guard lock(mutex_);
@@ -200,8 +213,7 @@ Result<std::shared_ptr<Database>> Database::open(Env& env, const std::string& fo
 
 Status Database::close() {
   if (impl_->forked()) return impl_->usable();
-  if (impl_->closed.exchange(true)) return {};
-  OpenFolders::instance().set(impl_->key, nullptr);
+  if (!OpenFolders::instance().close(impl_->key, impl_->closed)) return {};
   const Status status = no_throw([&] { return impl_->jobs->stop(); });
   impl_->shared.files.watch(nullptr);
   impl_->lock.reset();

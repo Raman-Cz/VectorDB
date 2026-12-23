@@ -31,3 +31,20 @@ TEST_CASE("stats never show a durable, flushed or purged seq above the seq, and 
   CHECK(wrong == 0);
   CHECK(looks > 100);
 }
+
+TEST_CASE("an open after the beginning of a close waits, and gives a database that works") {
+  Threaded t(threaded(1 << 20));
+  for (int round = 0; round < 100; ++round) {
+    CAPTURE(round);
+    must(t.db->put("docs", {numbered_row("a", round)}));
+    const std::shared_ptr<Database> old = t.db;
+    std::thread closer([&] { static_cast<void>(old->close()); });
+    while (old->stats().error.ok()) std::this_thread::yield();
+    t.db = must(Database::open(t.env, "db", t.options));
+    CHECK(t.db != old);
+    CHECK(t.db->put("docs", {numbered_row("b", round)}).ok());
+    REQUIRE_OK(old->close());  // a second close changes nothing
+    CHECK(must(Database::open(t.env, "db", t.options)) == t.db);
+    closer.join();
+  }
+}
