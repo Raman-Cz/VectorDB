@@ -2,10 +2,10 @@
 // Promise: no exception leaves it, and a wrong pointer or a closed database is an error where we can
 // see it.
 // Design: docs/API.md section 1.
-#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <new>
 
 #include "base/plant.h"
 #include "service/fields.h"
@@ -77,7 +77,7 @@ Status not_open() { return invalid("this database is not open"); }
 void give(std::string_view text, char** answer, size_t* answer_length) noexcept {
   if (answer_length != nullptr && !VW_PLANT("capi_memory.old_length_stays")) *answer_length = 0;
   if (answer != nullptr) {
-    *answer = static_cast<char*>(std::malloc(text.size() + 1));
+    *answer = static_cast<char*>(::operator new(text.size() + 1, std::nothrow));
     if (*answer == nullptr) return;
     std::memcpy(*answer, text.data(), text.size());
     (*answer)[text.size()] = '\0';
@@ -185,6 +185,6 @@ int vecwell_close(vecwell_db db, char** answer, size_t* answer_length) {
   });
 }
 
-void vecwell_free(char* answer) { std::free(answer); }
+void vecwell_free(char* answer) { ::operator delete(answer); }
 
 const char* vecwell_version(void) { return VW_VERSION; }

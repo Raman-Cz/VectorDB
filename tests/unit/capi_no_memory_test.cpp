@@ -71,14 +71,25 @@ int fail_each_allocation(const Function& function) {
       return errors;
     }
     // A part of the code can do without the memory, and then the call is a success.
-    if (tried.result == VECWELL_ERROR) {
-      ++errors;
-      CHECK((tried.code == "internal" || tried.code == "resource_exhausted"));
-    }
+    if (tried.result == VECWELL_ERROR) ++errors;
+    if (tried.result == VECWELL_ERROR && tried.has_answer) CHECK((tried.code == "internal" || tried.code == "resource_exhausted"));
   }
 }
 
 }  // namespace
+
+TEST_CASE("without memory for the text of an answer, the answer is NULL and its length is 0") {
+  int lost_answers = 0;
+  for (int number = 1;; ++number) {
+    CAPTURE(number);
+    // This call never reaches a database, so each round needs the same memory. try_with() checks the length.
+    const Tried tried = try_with(number, [](char** answer, size_t* length) { return vecwell_call(0, "health", "{}", 2, answer, length); });
+    CHECK(tried.result == VECWELL_ERROR);
+    if (!tried.failed) break;
+    if (!tried.has_answer) ++lost_answers;
+  }
+  CHECK(lost_answers == 1);
+}
 
 TEST_CASE("without memory, every call is an error, and the database goes on") {
   const TempFolder temp;
@@ -159,7 +170,7 @@ TEST_CASE("a check without memory is an error, and no fault of the database") {
   int wrong_faults = 0;
   CHECK(fail_each_allocation([&](char** answer, size_t* length) {
           const int result = vecwell_check_folder(folder.c_str(), answer, length);
-          if (result == VECWELL_OK && std::strstr(*answer, "\"ok\":true") == nullptr) ++wrong_faults;
+          if (result == VECWELL_OK && *answer != nullptr && std::strstr(*answer, "\"ok\":true") == nullptr) ++wrong_faults;
           return result;
         }) > 0);
   CHECK(wrong_faults == 0);
