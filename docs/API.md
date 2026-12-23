@@ -5,7 +5,7 @@ If the code and this file disagree, one of them has a bug.
 
 ## 1. Rules for every call
 
-- The server listens on `http://127.0.0.1:7431`. `vecwell serve <folder> --port 8000` takes another port. If the machine has IPv6, the server has the same port on `[::1]` too.
+- `vecwell serve <folder>` starts the server. It creates the folder if there is none, and it listens on `http://127.0.0.1:7431`. `--port 8000` takes another port. If the machine has IPv6, the server has the same port on `[::1]` too.
 - Bodies are JSON in UTF-8. The path prefix is `/v1`.
 - An empty body means `{}`.
 - An address with a part behind `?`, or with `%`, `\`, `//`, `..` or a byte outside of printable ASCII, is refused. No name of a collection needs one of them. A slash at the end makes another address: `/v1/collections/docs/` is `not_found`.
@@ -13,12 +13,18 @@ If the code and this file disagree, one of them has a bug.
 - Unknown keys in a body are refused. A typo must not be ignored.
 - Numbers must be finite. NaN and infinity are refused.
 - The C call is `vecwell_call(db, "rows/put", json)`. The body adds `"collection": "docs"`. The HTTP path carries the name instead, and then the body must not have it.
+- The C interface has three more functions with data. `vecwell_put_vectors()` and `vecwell_set_vectors()` take the vectors as raw floats, and `vecwell_check_folder()` checks a folder that nobody has open. `include/vecwell.h` describes them.
+- The numbers of a vector are 32-bit floats. An answer has enough digits to read the same float again. A client that reads a 64-bit number first and then rounds it can get the next float in very rare cases: 1 of 305,585,006 tested floats.
 
-**Error answer**
-```json
-{"error": {"code": "invalid_argument", "message": "vector 'v1' has 383 numbers, expected 384", "row": 2}}
+**A first request** with `curl`:
+```sh
+vecwell serve ./my-data
+curl http://127.0.0.1:7431/v1/collections -H 'Content-Type: application/json' -d '{"name": "first"}'
 ```
-`row` is the position in `rows`, and the first row is 0. It is only there if one row is wrong.
+
+**The examples** show a request, the HTTP status and the answer. Together they are one story: start a server with an empty folder, and send them in the order of this file. The test `tests/unit/cli_api_examples_test.cpp` does this with the real program and compares each answer. Only `epoch`, `memory.used` and the folder of a backup are different on your machine.
+
+**An error** has the shape `{"error": {"code": "...", "message": "...", "row": 1}}`. Section 3 has an example. `row` is the position in `rows`, and the first row is 0. It is only there if one row is wrong.
 
 | Code | HTTP | Meaning |
 |---|---:|---|
@@ -39,51 +45,120 @@ If the code and this file disagree, one of them has a bug.
 
 ## 2. Collections and fields
 
-**Create:** `POST /v1/collections`
-```json
+**Create:**
+```http
+POST /v1/collections
 {"name": "docs",
- "vectors": {"v1": {"dim": 384, "metric": "cosine", "model": "my-model-1"}},
+ "vectors": {"v1": {"dim": 2, "metric": "cosine", "model": "my-model-1"}},
  "default_vector": "v1",
  "text": ["body"],
  "fields": {"tenant": "string", "year": "int"}}
-```
-Answer: `{"name": "docs", "seq": 1, "epoch": 3}`. `drop` and a change of the fields answer with the same keys.
 
+HTTP 200
+{"name": "docs", "seq": 1, "epoch": 3}
+```
+`drop` and a change of the fields answer with the same keys.
+
+- `dim` is how many numbers each vector has. The examples use 2, so that they are short. A real model has some hundreds.
 - A name has 1 to 64 characters: letters, digits, `_`, `-`.
 - `metric`: `cosine`, `dot` or `l2`. `model` is optional text that we store and return.
 - `default_vector` may be left out when there is one vector field.
 - `fields` lists metadata that gets an index. Types: `string`, `int`, `float`, `bool`. Other metadata is stored and can be filtered, but more slowly.
 - A declared field refuses a value of another type. This stops `7` and `"7"` from mixing.
 
-**List, show, drop:** `GET /v1/collections`, `GET /v1/collections/docs`, `DELETE /v1/collections/docs`
+**Change fields:** each request has exactly one action.
+```http
+POST /v1/collections
+{"name": "notes", "vectors": {"v1": {"dim": 2, "metric": "dot"}}}
 
-- `show` answers in the shape of the body for `create`, with all changes since then. It is a correct body for a new `create`.
-- `list` answers `{"collections": [...]}`, with one such object for each collection.
+HTTP 200
+{"name": "notes", "seq": 2, "epoch": 3}
 
-**Change fields:** `POST /v1/collections/docs/fields`, with exactly one action
-```json
-{"add_vector": {"name": "v2", "dim": 1024, "metric": "cosine", "model": "my-model-2"}}
+POST /v1/collections/notes/fields
+{"add_vector": {"name": "v2", "dim": 3, "metric": "cosine", "model": "my-model-2"}}
+
+HTTP 200
+{"name": "notes", "seq": 3, "epoch": 3}
+
+POST /v1/collections/notes/fields
 {"default_vector": "v2"}
+
+HTTP 200
+{"name": "notes", "seq": 4, "epoch": 3}
+
+POST /v1/collections/notes/fields
 {"drop_vector": "v1"}
+
+HTTP 200
+{"name": "notes", "seq": 5, "epoch": 3}
+
+POST /v1/collections/notes/fields
 {"add_text": "title"}
+
+HTTP 200
+{"name": "notes", "seq": 6, "epoch": 3}
+
+POST /v1/collections/notes/fields
 {"add_field": {"name": "lang", "type": "string"}}
+
+HTTP 200
+{"name": "notes", "seq": 7, "epoch": 3}
 ```
 - The default vector field cannot be dropped. If a collection starts without a vector field, the first one that is added becomes the default.
 - A vector field, a text field and a metadata field may have the same name.
 - `default_vector` is refused while rows lack the new vector. The answer gives their number. `"force": true` switches anyway.
 - `add_field` is refused if a stored row has a value of another type. The answer names one such row.
 
+**Show, drop, list:**
+```http
+GET /v1/collections/notes
+
+HTTP 200
+{"name": "notes",
+ "vectors": {"v2": {"dim": 3, "metric": "cosine", "model": "my-model-2"}},
+ "default_vector": "v2",
+ "text": ["title"],
+ "fields": {"lang": "string"}}
+
+DELETE /v1/collections/notes
+
+HTTP 200
+{"name": "notes", "seq": 8, "epoch": 3}
+
+GET /v1/collections
+
+HTTP 200
+{"collections": [{"name": "docs",
+                  "vectors": {"v1": {"dim": 2, "metric": "cosine", "model": "my-model-1"}},
+                  "default_vector": "v1",
+                  "text": ["body"],
+                  "fields": {"tenant": "string", "year": "int"}}]}
+```
+- `show` answers in the shape of the body for `create`, with all changes since then. It is a correct body for a new `create`.
+- `list` has one such object for each collection.
+
 ## 3. Writing rows
 
-**Put:** `POST /v1/collections/docs/rows/put`
-```json
+**Put:**
+```http
+POST /v1/collections/docs/rows/put
 {"rows": [{"id": "a",
-           "vectors": {"v1": [0.1, 0.2]},
-           "text": {"body": "hello"},
-           "metadata": {"tenant": "t1", "year": 2026}}],
+           "vectors": {"v1": [3, 4]},
+           "text": {"body": "hello world"},
+           "metadata": {"tenant": "t1", "year": 2026}},
+          {"id": "b", "vector": [4, 3], "text": "error E1234", "metadata": {"tenant": "t1", "year": 2019}},
+          {"id": "c", "vector": [0, 1]}],
  "durability": "disk"}
+
+HTTP 200
+{"seq": 9, "epoch": 3, "durability": "disk", "inserted": 3, "replaced": 0}
+
+POST /v1/collections/docs/rows/put
+{"rows": [{"id": "d", "vector": [1, 0]}, {"id": "e", "vector": [1, 0, 0]}]}
+
+HTTP 400
+{"error": {"code": "invalid_argument", "message": "row e: vector 'v1': the vector has 3 numbers, but the field needs 2", "row": 1}}
 ```
-Answer: `{"seq": 912, "epoch": 3, "durability": "disk", "inserted": 1, "replaced": 0}`. The C function `vecwell_put_vectors` answers with the same keys.
 
 - **Short forms:** `"vector": [...]` means the default vector field. `"text": "hello"` is allowed when the collection has one text field.
 - One request is applied completely or not at all.
@@ -92,47 +167,83 @@ Answer: `{"seq": 912, "epoch": 3, "durability": "disk", "inserted": 1, "replaced
 - `durability`: `disk` (default) or `os`. `disk` survives a power cut. `os` survives a killed process, except after a failed sync of the disk.
 - Creating, changing and dropping a collection always reaches `disk`.
 - `epoch` goes up at each open of the database, by a step of any size. After a power cut, a lost `os` write can leave its `seq` to a new write. So only `epoch` and `seq` together are unique. Every write answer has both.
-- A write that changes nothing gets no `seq` of its own: it answers with the current one. With `disk`, everything up to this `seq` is on the disk before the answer, also earlier `os` writes.
+- A write that finds no row to change gets no `seq` of its own: it answers with the current one. An example is a delete of ids that do not exist. With `disk`, everything up to this `seq` is on the disk before the answer, also earlier `os` writes.
 - For `cosine`, the row keeps the unit vector, and `get` returns this one. If you put this vector again, its last bit can change.
 
-**Set:** `POST .../rows/set`. The body looks like `put`. Named parts change, and other parts stay.
+**Set:** the body looks like `put`. Named parts change, and other parts stay.
+```http
+POST /v1/collections/docs/rows/set
+{"rows": [{"id": "b", "metadata": {"year": null, "lang": "de"}}, {"id": "zz", "text": "hi"}]}
+
+HTTP 200
+{"seq": 10, "epoch": 3, "durability": "disk", "changed": 1, "missing": ["zz"]}
+```
+- `missing` has the ids that no row has. `set` does not create them.
+- `changed` counts the rows that exist. We do not compare the old and the new values, so a row with only an `id` counts too, and the request takes a new `seq`.
 - In `metadata`, each named key changes. The value `null` removes the key. To store a null, use `put`.
 - If an id appears twice in one request, the last one wins, and the first one has no effect.
 - `"vectors": {"v1": null}` removes that vector.
-- Answer: `{"seq": 913, "epoch": 3, "durability": "disk", "changed": 1, "missing": ["zz"]}`. A missing row is not created.
 
-**Delete:** `POST .../rows/delete`
-```json
-{"ids": ["a", "b"]}
+**Delete:** by ids or by a filter. A dry run counts the rows and changes nothing.
+```http
+POST /v1/collections/docs/rows/delete
+{"ids": ["c", "zz"]}
+
+HTTP 200
+{"seq": 11, "epoch": 3, "durability": "disk", "deleted": 1}
+
+POST /v1/collections/docs/rows/delete
 {"filter": {"eq": ["tenant", "t1"]}, "dry_run": true}
+
+HTTP 200
+{"matching": 2}
 ```
-- Answer: `{"seq": 914, "epoch": 3, "durability": "disk", "deleted": 2}`. A dry run answers `{"matching": 37}` and changes nothing.
 - `deleted` is the true number of rows that existed.
 - A filter for a delete may use declared fields only: another name gives `not_found`. An empty filter is refused.
 
 ## 4. Reading rows
 
-**Get:** `POST .../rows/get` with `{"ids": ["a", "zz"], "include": ["vectors", "text", "metadata"]}`
-```json
+**Get:**
+```http
+POST /v1/collections/docs/rows/get
+{"ids": ["a", "zz"], "include": ["vectors", "text", "metadata"]}
+
+HTTP 200
 {"rows": [{"id": "a",
            "vectors": {"v1": [0.6, 0.8]},
-           "text": {"body": "hello"},
+           "text": {"body": "hello world"},
            "metadata": {"tenant": "t1", "year": 2026}}],
- "missing": ["zz"], "seq": 914}
+ "missing": ["zz"], "seq": 11}
 ```
+The row was written with `[3, 4]`. For `cosine`, it keeps the vector with length 1.
 
 **`include`** names the parts of each row in the answer: `vectors`, `text`, `metadata`.
 - Without `include`, `get` gives all three parts. `list` and `search` give only the id, and `search` adds the scores.
 - `"include": []` gives no part.
 - A part that you asked for is always there. If the row does not have it, it is an empty object.
 
-**List:** `POST .../rows/list`
-```json
-{"filter": {"eq": ["tenant", "t1"]}, "missing_vector": "v2", "limit": 100, "after": "a", "include": ["text"]}
-```
-Answer: `{"rows": [], "next": "k", "total": 1200, "unknown_fields": [], "seq": 914}`
+**List:**
+```http
+POST /v1/collections/docs/rows/list
+{"filter": {"eq": ["tenant", "t1"]}, "limit": 1, "include": ["text"]}
 
+HTTP 200
+{"rows": [{"id": "a", "text": {"body": "hello world"}}], "next": "a", "total": 2, "unknown_fields": [], "seq": 11}
+
+POST /v1/collections/docs/rows/list
+{"filter": {"eq": ["tenant", "t1"]}, "limit": 1, "after": "a", "include": ["text"]}
+
+HTTP 200
+{"rows": [{"id": "b", "text": {"body": "error E1234"}}], "next": null, "total": 2, "unknown_fields": [], "seq": 11}
+
+POST /v1/collections/docs/rows/list
+{"missing_vector": "v1"}
+
+HTTP 200
+{"rows": [], "next": null, "total": 0, "unknown_fields": [], "seq": 11}
+```
 - Rows come in id order (by bytes). `after` is the last id of the page before. `next` is null if no more row matches.
+- `missing_vector` gives only the rows without a value in this vector field.
 - **A page can have fewer rows than `limit`.** It ends after the row that brings the answer to 16 MiB, so it always has at least one. Only `next` says if more rows exist.
 - A `get` or a `search` whose answer passes 64 MiB gives `too_large`. Ask for fewer rows, or leave out vectors or text with `include`.
 - `get` gives one answer for each id of the request, also if an id is repeated. An id that no row can have is an error.
@@ -141,26 +252,37 @@ Answer: `{"rows": [], "next": "k", "total": 1200, "unknown_fields": [], "seq": 9
 
 ## 5. Searching
 
-`POST .../search`
-```json
-{"vector": [0.1, 0.2], "vector_field": "v1",
- "text": "error E1234", "text_fields": ["body"],
- "k": 10, "filter": {"eq": ["tenant", "t1"]},
- "exact": false, "effort": 100, "time_limit_ms": 1000,
- "include": ["metadata"]}
-```
-- Give `vector`, `text` or both. Both means a hybrid search.
-- `exact: true` never uses the graph.
-- `effort` is how many candidates the graph search keeps (10 to 4096). More is slower and more accurate.
+```http
+POST /v1/collections/docs/search
+{"vector": [1, 0]}
 
-Answer
-```json
-{"results": [{"id": "a", "score": 0.0325, "vector_score": 0.91, "text_score": 7.2, "metadata": {"tenant": "t1"}}],
+HTTP 200
+{"results": [{"id": "b", "score": 0.8, "vector_score": 0.8}, {"id": "a", "score": 0.6, "vector_score": 0.6}],
+ "returned": 2, "expected": 2,
+ "exact": true, "method": "scan", "stopped_early": false,
+ "rows_without_vector": 0, "unknown_fields": [],
+ "seq": 11}
+
+POST /v1/collections/docs/search
+{"vector": [1, 0], "vector_field": "v1",
+ "text": "error E1234", "text_fields": ["body"],
+ "k": 1, "filter": {"eq": ["tenant", "t1"]},
+ "exact": false, "effort": 100, "time_limit_ms": 5000,
+ "include": ["metadata"]}
+
+HTTP 200
+{"results": [{"id": "b", "metadata": {"tenant": "t1", "lang": "de"}, "score": 0.0327869, "vector_score": 0.8, "text_score": 1.3862944}],
  "returned": 1, "expected": 1,
  "exact": true, "method": "scan", "stopped_early": false,
  "rows_without_vector": 0, "unknown_fields": [],
- "seq": 914}
+ "seq": 11}
 ```
+- Give `vector`, `text` or both. Both means a hybrid search.
+- Without `include`, a hit has only its id and its scores.
+- `k` is how many hits you want. It is 10 if you leave it out.
+- `time_limit_ms` is at least 1, and 10,000 if you leave it out. When the time is over, the search answers with the hits that it has, and `stopped_early` is true.
+- `exact: true` never uses the graph.
+- `effort` is how many candidates the graph search keeps (10 to 4096). More is slower and more accurate.
 
 | Field | Meaning |
 |---|---|
@@ -174,6 +296,7 @@ Answer
 
 - Equal scores are ordered by id (by bytes).
 - A query text without any word is an error.
+- A word is a run of letters and digits. Only whole words match: `hell` does not find `hello`. Upper and lower case are the same. In Chinese, Japanese and Korean text, each pair of characters is a word.
 - **Several text fields:** each field gets its own BM25 score, from the rows that have a text in this field. The scores are added.
 - **Hybrid:** each list gives its best `max(100, 4 × k)` rows. A row scores `1 / (60 + rank)` in each list, and the two are added.
 - `vector_score` and `text_score` are there if the row is in the best list of that side.
@@ -182,8 +305,12 @@ Answer
 
 ## 6. Filters
 
-```json
-{"and": [{"eq": ["tenant", "t1"]}, {"gte": ["year", 2020]}, {"not": {"in": ["lang", ["de", "fr"]]}}]}
+```http
+POST /v1/collections/docs/rows/list
+{"filter": {"and": [{"eq": ["tenant", "t1"]}, {"gte": ["year", 2020]}, {"not": {"in": ["lang", ["de", "fr"]]}}]}}
+
+HTTP 200
+{"rows": [{"id": "a"}], "next": null, "total": 1, "unknown_fields": [], "seq": 11}
 ```
 
 | Filter | True when |
@@ -207,32 +334,72 @@ Answer
 
 ## 7. Operation
 
-| Call | Body | Answer |
-|---|---|---|
-| `GET /v1/stats` | | see below |
-| `GET /v1/health` | | `{"state": "ready"}`, `{"state": "read_only"}` or `{"state": "folder_gone"}`, all with HTTP 200 |
-| `POST /v1/collections/docs/quality` | `{"samples": 100, "k": 10, "field": "v1"}` or `{"queries": [[0.1, 0.2]], "k": 10}` | see below |
-| `POST /v1/admin/flush` | `{}` | `{"seq": 914}` |
-| `POST /v1/admin/merge` | `{}` | `{}`. Starts merges and answers at once |
-| `POST /v1/admin/purge` | `{"wait": false}` | `{"target_seq": 914}`. Done when `purged_seq >= target_seq` |
-| `POST /v1/admin/check` | `{}` | `{"ok": true}`, or the error `damaged`. Reads and checks every live file. Never writes |
-| `POST /v1/admin/backup` | `{"name": "2026-12-22"}` | `{"name": "2026-12-22", "folder": "/backups/2026-12-22"}`. Writes below the folder given by `--backup-dir`. Refused without that option |
+| Call | What it does |
+|---|---|
+| `GET /v1/health` | Says if the database works. The state is `ready`, `read_only` or `folder_gone`, all with HTTP 200 |
+| `GET /v1/stats` | Gives the numbers of the database, see below |
+| `POST /v1/admin/flush` | Writes everything from memory to files |
+| `POST /v1/admin/merge` | Starts merges and answers at once |
+| `POST /v1/admin/purge` | Removes deleted rows from the disk. It is done when `purged_seq >= target_seq` |
+| `POST /v1/admin/check` | Reads and checks every live file. It never writes. A fault gives the error `damaged` |
+| `POST /v1/admin/backup` | Writes a copy below the folder of `--backup-dir`. Refused without that option |
+| `POST /v1/collections/docs/quality` | Measures the recall of the graph, see below |
+
+```http
+GET /v1/health
+
+HTTP 200
+{"state": "ready"}
+
+POST /v1/admin/flush
+{}
+
+HTTP 200
+{"seq": 11}
+
+POST /v1/admin/merge
+{}
+
+HTTP 200
+{}
+
+POST /v1/admin/purge
+{"wait": true}
+
+HTTP 200
+{"target_seq": 11}
+
+POST /v1/admin/check
+{}
+
+HTTP 200
+{"ok": true}
+
+POST /v1/admin/backup
+{"name": "2026-12-22"}
+
+HTTP 200
+{"name": "2026-12-22", "folder": "/backups/2026-12-22"}
+```
+- `check` needs 8 bytes of memory for each row to look for an id that is visible twice. If the memory budget has no room, the answer is `resource_exhausted`. This is no damage: the message says that every file is good, and that only this last part was left out.
 
 **Stats**
-```json
+```http
+GET /v1/stats
+
+HTTP 200
 {"state": "ready",
- "seq": 914, "durable_seq": 914, "flushed_seq": 900, "purged_seq": 750, "epoch": 3,
- "recovery": {"replayed_requests": 12, "dropped_bytes": 40, "dropped_file": "00000007.wal", "dropped_at": 8192,
-              "removed_orphans": 0, "damaged_graphs": 0},
- "memory": {"used": 52428800, "budget": 4294967296, "waiting_memtables": 0},
+ "seq": 11, "durable_seq": 11, "flushed_seq": 11, "purged_seq": 11, "epoch": 3,
+ "recovery": {"replayed_requests": 0, "dropped_bytes": 0, "removed_orphans": 0, "damaged_graphs": 0},
+ "memory": {"used": 4096, "budget": 4294967296, "waiting_memtables": 0},
  "job_error": null, "old_files": 0,
- "purge": {"target_seq": 914, "done": false, "error": null, "tries_again": false},
- "collections": {"docs": {"rows": 1200, "deleted_rows": 30, "segments": 2, "graphs": 1, "untrusted_graphs": 0,
-                          "rows_with_vector": {"v1": 1200}}}}
+ "purge": {"target_seq": 11, "done": true, "error": null, "tries_again": false},
+ "collections": {"docs": {"rows": 2, "deleted_rows": 0, "segments": 1, "graphs": 0, "untrusted_graphs": 0,
+                          "rows_with_vector": {"v1": 2}}}}
 ```
 - If `state` is not `ready`, the key `reason` says why.
 - `folder_gone` means that somebody deleted, moved or replaced the folder of the running database. Its files stay open, so all calls still answer, but new writes are lost when the program ends. Read the rows that you need, write them to another database, and stop the program.
-- `dropped_file` and `dropped_at` are only there if `dropped_bytes` is not 0.
+- If `dropped_bytes` is not 0, `recovery` also names the place, for example `"dropped_file": "00000007.wal", "dropped_at": 8192`.
 - `job_error` says why the last merge, graph build or step of a purge failed. It is null if it worked. The database tries again by itself.
 - `purge` is the newest purge. It is null if nobody has asked for one since the open.
   - `done` is true when `purged_seq` has reached `target_seq`.
@@ -241,11 +408,25 @@ Answer
 - `old_files` is the number of old files that wait for their removal, because a backup reads them or the disk refused it. They can hold deleted rows.
 
 **Quality** measures the recall of the graph against an exact scan.
-```json
-{"recall": 0.991, "range": [0.984, 0.995], "lowest_5_percent": 0.9,
- "sample_size": 100, "enough_data": true, "stopped_early": false, "graph_searches": 100,
+```http
+POST /v1/collections/docs/quality
+{"samples": 100, "k": 10, "field": "v1"}
+
+HTTP 200
+{"recall": 1, "range": [0.3423802, 1], "lowest_5_percent": 1,
+ "sample_size": 2, "enough_data": false, "stopped_early": false, "graph_searches": 0,
  "queries_from": "stored_rows", "field": "v1", "k": 10}
+
+POST /v1/collections/docs/quality
+{"queries": [[1, 0]], "k": 1}
+
+HTTP 200
+{"recall": 1, "range": [0.206549, 1], "lowest_5_percent": 1,
+ "sample_size": 1, "enough_data": false, "stopped_early": false, "graph_searches": 0,
+ "queries_from": "request", "field": "v1", "k": 1}
 ```
+This example has 2 rows, so no search used a graph. A useful report has `enough_data` true and `graph_searches` above 0.
+
 - `field` is the vector field. Without it, the report takes the default field. `samples` is 1 to 10,000, and 100 if you leave it out.
 - `range` holds the true recall with a probability of 95%. `lowest_5_percent` is the recall that 95% of the queries reach.
 - `time_limit_ms` is at least 1, and 30,000 if you leave it out. When the time is over, the report ends: `stopped_early` is true, and `sample_size` says how many queries it really compared.
@@ -283,6 +464,7 @@ Answer
 | Id | 1 to 512 bytes, valid UTF-8, no control characters |
 | Vector fields in a collection | 16 |
 | Numbers in a vector | 1 to 8,192 |
+| Length of a vector for `dot` and `l2` | 1e18. A longer one is `invalid_argument` |
 | Metadata of one row | 1 MiB, depth 16 |
 | Text of one row | 4 MiB |
 | `k` | 1 to 1,000 |

@@ -31,7 +31,7 @@ endif()
 # The tests of the command line start the real program.
 file(GLOB files CONFIGURE_DEPENDS unit/cli_*_test.cpp)
 vw_test_program(test_cli SOURCES ${files} LINK vw_server LABELS unit)
-target_compile_definitions(test_cli PRIVATE VW_PROGRAM="$<TARGET_FILE:vecwell>")
+target_compile_definitions(test_cli PRIVATE VW_PROGRAM="$<TARGET_FILE:vecwell>" VW_API_DOCUMENT="${PROJECT_SOURCE_DIR}/docs/API.md")
 add_dependencies(test_cli vecwell)
 
 # The tests of the C interface use the shared library, as other programs do. capi_example.c proves
