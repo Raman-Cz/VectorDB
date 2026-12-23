@@ -62,11 +62,7 @@ Status Database::Impl::save(const State& next, Durability level, const std::stri
     return cause;
   };
   const Result<std::unique_ptr<File>> file = env.fs.create_or_replace(temporary);
-  if (!file.ok()) {
-    const bool full = file.status().code() == Code::kResourceExhausted;
-    if (!full && !os && !copy && !VW_PLANT("model.goes_on_after_failed_create")) read_only = file.status().message();
-    return give_up(file.status());
-  }
+  if (!file.ok()) return give_up(file.status());
   if (const Status written = fill(*file.value(), toy::write_state(next)); !written.ok()) return give_up(written);
   const auto sync_file = [&]() -> Status {
     return os || VW_PLANT("model.no_sync") ? Status() : file.value()->sync(SyncKind::kFull);
