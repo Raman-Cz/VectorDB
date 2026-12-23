@@ -47,6 +47,12 @@ class Database {
   Result<GetResult> get(const std::string& collection, const std::vector<std::string>& ids, Include include) const;
   Result<ListResult> list(const std::string& collection, const ListRequest& request) const;
   Result<SearchResponse> search(const std::string& collection, const SearchRequest& request) const;
+  // The same three calls, but the rows go to `take` and not into the result. 10,000 rows can need
+  // 50 GB, so whoever sends them on takes them one by one and stops at its limit.
+  Result<GetResult> get(const std::string& collection, const std::vector<std::string>& ids, Include include,
+                        const TakeRow& take) const;
+  Result<ListResult> list(const std::string& collection, const ListRequest& request, const TakeRow& take) const;
+  Result<SearchResponse> search(const std::string& collection, const SearchRequest& request, const TakeHit& take) const;
   Stats stats() const;
 
   // Returns when every request up to the returned seq is in sealed files.

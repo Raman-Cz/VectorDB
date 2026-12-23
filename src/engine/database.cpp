@@ -207,21 +207,32 @@ Result<uint64_t> Database::count_where(const std::string& collection, const filt
 }
 
 Result<GetResult> Database::get(const std::string& collection, const std::vector<std::string>& ids, Include include) const {
-  VW_TRY(impl_->usable());
-  const auto view = impl_->view();
-  return get_rows(view->snapshot, collection, ids, include);
+  return get(collection, ids, include, TakeRow());
 }
-
 Result<ListResult> Database::list(const std::string& collection, const ListRequest& request) const {
-  VW_TRY(impl_->usable());
-  const auto view = impl_->view();
-  return list_rows(view->snapshot, collection, request);
+  return list(collection, request, TakeRow());
+}
+Result<SearchResponse> Database::search(const std::string& collection, const SearchRequest& request) const {
+  return search(collection, request, TakeHit());
 }
 
-Result<SearchResponse> Database::search(const std::string& collection, const SearchRequest& request) const {
+Result<GetResult> Database::get(const std::string& collection, const std::vector<std::string>& ids, Include include,
+                                const TakeRow& take) const {
   VW_TRY(impl_->usable());
   const auto view = impl_->view();
-  return search_rows(view->snapshot, collection, request, impl_->shared.env.clock);
+  return get_rows(view->snapshot, collection, ids, include, take);
+}
+
+Result<ListResult> Database::list(const std::string& collection, const ListRequest& request, const TakeRow& take) const {
+  VW_TRY(impl_->usable());
+  const auto view = impl_->view();
+  return list_rows(view->snapshot, collection, request, take);
+}
+
+Result<SearchResponse> Database::search(const std::string& collection, const SearchRequest& request, const TakeHit& take) const {
+  VW_TRY(impl_->usable());
+  const auto view = impl_->view();
+  return search_rows(view->snapshot, collection, request, impl_->shared.env.clock, take);
 }
 
 Stats Database::stats() const {
