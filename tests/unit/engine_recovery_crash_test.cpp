@@ -136,7 +136,7 @@ TEST_CASE("A2-3: after a failed sync or write of the log, nothing is written, pu
         if (m.db->stats().flushed_seq < m.db->stats().seq) CHECK_CODE(m.db->flush().status(), Code::kReadOnly);
         CHECK(m.db->possible_steps().empty());
         CHECK(contents(*m.db) == before);  // reads go on
-        REQUIRE_OK(m.db->close());
+        CHECK_CODE(m.db->close(), Code::kReadOnly);
         CHECK(m.fs.operations() == operations);
         // The request may be in the log; a step of the background work failed; or an earlier step
         // had failed, and this request is surely not in the log.

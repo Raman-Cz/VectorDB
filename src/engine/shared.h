@@ -15,6 +15,7 @@
 #include "base/checksum.h"
 #include "base/thread_pool.h"
 #include "engine/file_hold.h"
+#include "engine/new_file_fs.h"
 #include "engine/types.h"
 #include "fs/fs.h"
 #include "store/container.h"
@@ -88,7 +89,8 @@ class UnusedFiles {
 
 struct Shared {
   Shared(Env& the_env, std::string the_folder, const Options& the_options)
-      : env(the_env), folder(std::move(the_folder)), options(the_options),
+      : outside(the_env), files(the_env.fs), env{files, the_env.clock, the_env.random},
+        folder(std::move(the_folder)), options(the_options),
         budget(std::make_shared<MemoryBudget>(the_options.memory_budget)),
         pool(the_options.manual ? 0 : the_options.workers) {}
 
@@ -105,7 +107,9 @@ struct Shared {
     return max_segment_bytes() + options.memory_budget / 64;
   }
 
-  Env& env;
+  Env& outside;  // as the caller gave it, for a second database in another folder
+  NewFileFs files;
+  Env env;       // the same with `files`: a failed create is like a full disk
   const std::string folder;
   const Options options;
   const std::shared_ptr<MemoryBudget> budget;  // shared, because a row source can outlive this object

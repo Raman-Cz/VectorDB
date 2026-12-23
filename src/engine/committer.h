@@ -30,7 +30,7 @@ namespace vw {
 
 inline constexpr uint64_t kSyncAfterMs = 1000;  // an `os` write is safe from a power cut after this
 inline constexpr uint64_t kSealAfterMs = 200;   // without writes
-inline constexpr uint64_t kRetryAfterMs = 1000; // after a flush that met a full disk
+inline constexpr uint64_t kRetryAfterMs = 1000; // after a flush that failed
 inline constexpr uint64_t kLongestWaitMs = 3'600'000;  // between two tries of a merge that fails
 inline constexpr uint64_t kLongestDeleteWaitMs = 60'000;  // between two tries to delete an old file
 inline constexpr size_t kMaxSealed = 2;         // sealed memtables that wait for their flush
@@ -111,9 +111,9 @@ class Committer {
   void add_sealed(std::shared_ptr<const SealedSet> sealed);
   // kResourceExhausted: nothing changed, and the same result can be published later.
   Status publish_flush(FlushResult& flush);
-  // The last flush failed, and the engine goes on. After a full disk, puts and sets are refused
-  // until a flush works again; after another error, only when they would have to wait for it. The
-  // files that it leaves are deleted.
+  // The last flush failed, and the engine goes on. After kResourceExhausted, puts and sets are
+  // refused until a flush works again; after another error, only when they would have to wait for
+  // it. The files that it leaves are deleted.
   Status note_failed_flush(const Status& error);
 
   // --- The merge queue: one job at a time. ---
@@ -153,6 +153,8 @@ class Committer {
   // Remembers an error after which nobody may write.
   Status stop_on(const Status& error);
   bool memtable_is_full() const;
+  // The last flush had no space for a file, or could not create one.
+  bool flush_needs_space() const { return flush_error_.code() == Code::kResourceExhausted; }
   void write_group(Group& group, const std::vector<Waiting*>& members, bool sync);
   void publish_view();
   Status publish_manifest(store::Manifest next);
@@ -186,8 +188,7 @@ class Committer {
   std::optional<uint64_t> first_removal_ms_;
   uint64_t memtable_bytes_ = 0;
   bool memory_is_short_ = false;     // the last group has refused a request for this reason
-  bool disk_full_ = false;
-  Status flush_error_;               // of the last flush
+  Status flush_error_;               // of the last flush, or of the last try to begin one
 
   // Segments that left the database, and that a snapshot may still use. Its open file keeps the
   // bytes on the disk, also after the delete.
