@@ -57,6 +57,19 @@ constexpr Route kRoutes[] = {
     {"POST", "/v1/admin/backup", "admin/backup"},
 };
 
+// The only address that leads to this call.
+std::string address_of(const Route& route, const std::string& collection) {
+  std::string address = route.path;
+  if (const size_t at = address.find(":name"); at != std::string::npos) address.replace(at, 5, collection);
+  return address;
+}
+
+// The library decodes escapes before it looks for the route, so "docs%2F" could become another name.
+bool is_plain(std::string_view target) {
+  const bool printable = std::ranges::all_of(target, [](char letter) { return letter > ' ' && letter < '\x7f' && letter != '%' && letter != '\\'; });
+  return printable && target.find("//") == std::string_view::npos && target.find("..") == std::string_view::npos;
+}
+
 std::vector<std::string> values_of(const httplib::Request& request, const char* name) {
   std::vector<std::string> values;
   const auto [begin, end] = request.headers.equal_range(name);
@@ -197,6 +210,12 @@ class HttpServer::Impl {
   }
 
   void answer(const Route& route, const httplib::Request& request, httplib::Response& response, const httplib::ContentReader* reader) {
+    std::optional<std::string> collection;
+    if (const auto name = request.path_params.find("name"); name != request.path_params.end()) collection = name->second;
+    // The library is generous: it also takes "docs/" for "docs". A DELETE could then hit the wrong one.
+    if (request.target != address_of(route, collection.value_or("")) && !VW_PLANT("server.similar_address_accepted")) {
+      return refuse(response, refusal_of_library(request, 404));
+    }
     if (const std::optional<Refusal> refusal = check_body_headers(request)) return refuse(response, *refusal);
     std::shared_ptr<Place> place;
     if (!route.always_answers) {
@@ -209,8 +228,6 @@ class HttpServer::Impl {
       const bool complete = (*reader)([&](const char* bytes, size_t size) { return body.add({bytes, size}); });
       if (!complete) return refuse(response, body.refusal());
     }
-    std::optional<std::string> collection;
-    if (const auto name = request.path_params.find("name"); name != request.path_params.end()) collection = name->second;
     struct Finished {
       service::Answer answer;
       std::shared_ptr<Place> place;
@@ -244,6 +261,9 @@ class HttpServer::Impl {
   // without our time limit and without a place. This check runs before that.
   static std::optional<Refusal> check_shape(const httplib::Request& request) {
     if (request.target.find('?') != std::string::npos) return Refusal{400, "invalid_argument", "the address must not have a part behind '?'"};
+    if (!is_plain(request.target) && !VW_PLANT("server.odd_address_accepted")) {
+      return Refusal{400, "invalid_argument", "the address must have printable ASCII letters only, without '%', '\\', '//' and '..'. No name of a collection needs them"};
+    }
     // The library would also read the sizes of the chunks without us.
     if (request.has_header("Transfer-Encoding") && !VW_PLANT("server.chunked_body_accepted")) {
       return Refusal{400, "invalid_argument", "the request must say the size of its body in 'Content-Length', without 'Transfer-Encoding'"};

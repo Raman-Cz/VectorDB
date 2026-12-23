@@ -60,8 +60,40 @@ TEST_CASE("an unknown path or method is not_found in JSON") {
     CHECK_FALSE(reply.code().empty());
   }
   CHECK(world.get("/v1/nothing").code() == "not_found");
-  CHECK(world.get("/v1/collections/docs%2Frows").status == 404);
   CHECK(world.get("/v1/stats?x=1").status == 400);
+}
+
+TEST_CASE("an address with an escape or another odd byte never reaches a collection") {
+  const ServerWorld world;
+  world.create_docs();
+  const std::string docs = "/v1/collections/docs";
+  CHECK(world.post(docs + "/rows/put", R"({"rows": [{"id": "a"}]})").status == 200);
+  const uint64_t seq = world.server->database().stats().seq;
+  const auto refused = [&](const std::string& method, const std::string& target, const std::string& body = "") {
+    CAPTURE(method);
+    CAPTURE(target);
+    std::string text = method + " " + target + " HTTP/1.1\r\nHost: " + world.host + "\r\n";
+    if (method == "POST") text += "Content-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) + "\r\n";
+    const Reply reply = world.raw(text + "\r\n" + body);
+    CHECK(reply.status == 400);
+    CHECK(reply.code() == "invalid_argument");
+  };
+  // The library turns %2F into "/" before it looks for the route. So "docs/" would drop "docs".
+  for (const std::string& end : {"%2F", "%2f", "%u0064", "%00", "%", "%64", "%2e", "//", "/..", "\\", "\x7f", "\xc3\xa9", "?", "?x=1", "#a", "%3f"}) {
+    refused("DELETE", docs + end);
+    refused("GET", docs + end);
+    refused("POST", docs + end, "{}");
+  }
+  for (const std::string& target : {"/v1/collections/%64ocs", "/v1/collections/%u0064ocs", "/v1/collections//docs", "/v1/collections/x/../docs", "//v1/collections/docs",
+                                    "/v1/collections/docs%2Frows%2Fput", "/v1/collections/docs/rows%2Fput", "/v1/collections%2Fdocs", "/v1\\collections/docs"}) {
+    refused("DELETE", target);
+    refused("GET", target);
+    refused("POST", target, R"({"rows": [{"id": "stolen"}]})");
+  }
+  // These have a correct form, but no collection has such a name. The library takes "docs/" for "docs".
+  for (const std::string& end : {"/", "/.", ".", "/rows/"}) CHECK(world.raw("DELETE " + docs + end + " HTTP/1.1\r\nHost: " + world.host + "\r\n\r\n").status == 404);
+  CHECK(world.server->database().stats().seq == seq);
+  CHECK(world.get(docs).status == 200);
 }
 
 TEST_CASE("broken requests get an answer and close the connection") {
