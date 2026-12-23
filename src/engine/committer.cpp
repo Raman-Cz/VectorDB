@@ -29,36 +29,47 @@ Status Committer::stop_on(const Status& error) noexcept {
 
 void Committer::commit(std::deque<Waiting*>& waiting) {
   std::vector<Waiting*> members;
+  size_t at = 0;
   bool filled = false;
   const Status done = no_throw([&] {
     VW_ASSIGN(const uint64_t free_disk, shared_.env.fs.free_space(shared_.folder));
     const std::shared_ptr<const Published> view = view_.get();
     Group group(state_, *view, shared_, free_disk);
     bool sync = false;
-    VW_TRY(fill_group(waiting, group, members, sync));
+    VW_TRY(fill_group(waiting, at, group, members, sync));
     filled = true;
     return members.empty() ? Status() : write_group(group, members, sync);
   });
   if (done.ok()) return;
   // Nothing of the group is in the log.
   for (Waiting* member : members) member->refuse(done);
-  if (filled || waiting.empty()) return;
+  if (filled || at >= waiting.size()) return;
   // This call was perhaps half evaluated, so it cannot wait for another try. Its answer also makes
   // sure that the queue gets shorter each time.
-  waiting.front()->refuse(done);
-  waiting.pop_front();
+  waiting[at]->refuse(done);
+  waiting.erase(waiting.begin() + static_cast<std::ptrdiff_t>(at));
 }
 
-Status Committer::fill_group(std::deque<Waiting*>& waiting, Group& group, std::vector<Waiting*>& members, bool& sync) {
-  while (!waiting.empty()) {
-    Waiting& next = *waiting.front();
+bool Committer::can_commit(const std::deque<Waiting*>& waiting) const {
+  if (waiting.empty() || !puts_must_wait()) return !waiting.empty();
+  if (VW_PLANT("engine.deletes_wait_behind_a_put")) return is_delete(waiting.front()->call);
+  return std::ranges::any_of(waiting, [](const Waiting* call) { return is_delete(call->call); });
+}
+
+Status Committer::fill_group(std::deque<Waiting*>& waiting, size_t& at, Group& group, std::vector<Waiting*>& members, bool& sync) {
+  while (at < waiting.size()) {
+    Waiting& next = *waiting[at];
     // Later, nothing may fail between the queue and the group.
     if (members.size() == members.capacity()) members.reserve(2 * members.size() + 16);
     Result<bool> added = false;
     if (!is_delete(next.call) && flush_needs_space()) {
       added = Status(Code::kResourceExhausted, "puts are refused until a flush works again. The last one failed: " + flush_error_.message());
     } else if (!is_delete(next.call) && puts_must_wait()) {
-      if (!shared_.options.manual && flush_error_.ok()) break;
+      if (!shared_.options.manual && flush_error_.ok()) {
+        if (VW_PLANT("engine.deletes_wait_behind_a_put")) break;
+        ++at;
+        continue;
+      }
       // A wait could last for ever.
       const std::string why = flush_error_.ok() ? "nobody else runs it in manual mode" : "the last one failed: " + flush_error_.to_string();
       added = Status(Code::kResourceExhausted, "two memtables wait for their flush, and " + why);
@@ -66,7 +77,7 @@ Status Committer::fill_group(std::deque<Waiting*>& waiting, Group& group, std::v
       added = group.offer(next.call);
     }
     if (added.ok() && !added.value()) break;
-    waiting.pop_front();
+    waiting.erase(waiting.begin() + static_cast<std::ptrdiff_t>(at));
     if (added.ok()) {
       members.push_back(&next);
       sync = sync || next.level == Durability::kDisk;

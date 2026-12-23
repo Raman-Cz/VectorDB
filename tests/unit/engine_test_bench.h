@@ -49,6 +49,11 @@ class Bench {
     queue_.push_back(&waiting);
     return waiting.answer.get_future();
   }
+  // Commits one group. Returns the number of calls that still wait.
+  size_t commit_once() {
+    committer().commit(queue_);
+    return queue_.size();
+  }
   // Commits everything that waits. Returns the number of groups.
   int commit_all() {
     int groups = 0;

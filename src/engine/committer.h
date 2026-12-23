@@ -82,9 +82,12 @@ class Committer {
   // `manifest` is the one on the disk.
   Committer(Shared& shared, State state, store::Manifest manifest, wal::LogWriter log, std::vector<uint64_t> old_logs);
 
-  // Commits one group from the front of `waiting`, and answers every call that it takes. A call
-  // that must wait for a flush stays in the queue.
+  // Commits one group from `waiting`, and answers every call that it takes. A put or a set that must
+  // wait for a flush stays in the queue, and the deletes and drops behind it pass, in their order.
+  // Calls that run at the same time have no promised order, so nobody can see a wrong one.
   void commit(std::deque<Waiting*>& waiting);
+  // commit() would take or refuse at least one of these now.
+  bool can_commit(const std::deque<Waiting*>& waiting) const;
   // Two sealed memtables wait and the third is full. Only deletes go on.
   bool puts_must_wait() const { return memtable_is_full() && sealed_.size() >= kMaxSealed; }
 
@@ -166,8 +169,9 @@ class Committer {
   bool memtable_is_full() const;
   // The last flush had no space for a file, or could not create one.
   bool flush_needs_space() const { return flush_error_.code() == Code::kResourceExhausted; }
-  // Takes calls from `waiting` into the group. `members` are those that still need an answer.
-  Status fill_group(std::deque<Waiting*>& waiting, Group& group, std::vector<Waiting*>& members, bool& sync);
+  // Takes calls from `waiting` into the group. `members` are those that still need an answer. The calls
+  // before `at` wait for a flush.
+  Status fill_group(std::deque<Waiting*>& waiting, size_t& at, Group& group, std::vector<Waiting*>& members, bool& sync);
   Status write_group(Group& group, std::vector<Waiting*>& members, bool sync);
   Status log_and_apply(Group& group, const std::vector<Waiting*>& members, bool sync, std::vector<WriteResult>& results);
   void publish_view();
