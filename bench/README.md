@@ -1,7 +1,7 @@
 # Benchmarks and crash runs
 
 We compare vecwell with Qdrant, Chroma and LanceDB on one machine. We publish every result, also the ones that make
-vecwell look bad (`docs/DECISIONS.md`, D25). If a setting is unfair to a product, please tell us: each setting names its
+vecwell look bad (`docs/DECISIONS.md`, D25). One exception for now: of the crash runs, only those of vecwell and Qdrant are here. If a setting is unfair to a product, please tell us: each setting names its
 source in `bench/compare/products/`.
 
 | Folder | Content |

@@ -1,6 +1,6 @@
 # Builds and tests vecwell on macOS (ARM64) and on Ubuntu.
 #
-# THIS FILE WAS NEVER RUN. The project is not on GitHub yet.
+# THIS FILE WAS NEVER RUN. It starts on a push to main or on a pull request, and this code is on the branch vecwell.
 # Checked on 2026-12-23: actionlint finds nothing. The commands of the jobs rules, python and wheel ran by
 # hand on one Mac with ARM64. Of the job tests, only the preset fast ran completely there.
 # The job fuzz did not run. Its targets were changed for the newest engine after that check.

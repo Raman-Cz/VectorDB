@@ -2,7 +2,7 @@
 
 **One local store for text and vectors. Keyword and vector search together. Deleted means gone. It tells you when an answer is incomplete.**
 
-Version 0.1 alpha. Not published. The name is a working name.
+Version 0.1 alpha. The source is public, but there is no release and no package yet. The name is a working name.
 
 A *vector* is a list of numbers that an AI model makes from a text or a picture. Things with a similar meaning get similar vectors.
 A vector database keeps these lists and finds the nearest ones to a question. vecwell also keeps the text and finds words in it.
@@ -32,7 +32,7 @@ What we know about the others is in [docs/research](docs/research), with sources
 ## Quick start
 
 You need a Mac with an Apple chip and the Command Line Tools of Xcode. You also need CMake 3.24 or later, Ninja, and Python 3.9 or later.
-Nothing is published, so you build it first. Start in an empty folder, and set `REPO` to the folder of this README:
+There is no package yet, so you build it first. Start in an empty folder, and set `REPO` to the folder of this README:
 
 ```sh
 REPO=/path/to/this/repository
